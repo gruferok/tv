@@ -1,0 +1,285 @@
+# API v1 — полный контракт (orc ⇄ ТВ-клиент)
+
+**Базовый URL:** `http://<IP ПК>:8000` (LAN). **Формат:** JSON (UTF-8), кроме потоков/плейлистов/субтитров.
+**Версия:** пути `/api/v1/...`; при несовместимых изменениях — `/api/v2/...` и обе версии живут параллельно, пока клиенты на ТВ не обновятся (ADR-9 позволяет обновлять бандл без переустановки, но совместимость всё равно держим).
+
+---
+
+## 1. Общие правила
+
+### 1.1 Авторизация
+```
+Authorization: Bearer <token>
+```
+* Токен — 32+ hex-символа, генерируется при первом старте orc, хранится в `config/orc.config.json` (поле `auth.token`), вводится один раз в настройках приложения на ТВ (`Settings → Сервер → Токен`).
+* Все эндпоинты кроме `GET /api/v1/health` требуют токен.
+* Неверный токен → `401 AUTH_FAILED`.
+
+### 1.2 Ошибки
+```json
+{ "error": { "code": "TV_UNSUPPORTED_CODEC", "message": "MKV/VP9 не поддерживается", "details": { "vcodec": "vp9" } } }
+```
+| HTTP | `code` | Когда |
+|---|---|---|
+| 400 | `BAD_REQUEST` | некорректные параметры |
+| 401 | `AUTH_FAILED` | нет/неверный токен |
+| 404 | `NOT_FOUND` | нет объекта (media/torrent/session) |
+| 409 | `CONFLICT` | раздача уже добавлена; файл занят |
+| 409 | `TV_UNSUPPORTED_CODEC` | кодек/контейнер не поддержан ТВ и не подлежит ремуксу |
+| 409 | `BITRATE_TOO_HIGH` | битрейт выше бюджета канала и транскод недоступен |
+| 424 | `SOURCE_NOT_READY` | нет пиров/первых секунд у торрента (UI: «подготовка…») |
+| 424 | `TORRENT_NO_PIECES` | куски недоступны (нет сидов) |
+| 500 | `INTERNAL` | ошибка сервера (см. логи) |
+| 503 | `NET_RULE_BLOCKED` | правило сети заблокировало запрос |
+| 503 | `UPSTREAM_DOWN` | TorrServer/ядро/ffmpeg не запущены |
+
+### 1.3 Идемпотентность и таймауты
+* `GET`/`DELETE` — идемпотентны; `POST /play` можно вызывать повторно при сбое (orc вернёт ту же/новую сессию по `Retry-After`).
+* Таймауты клиента: JSON-запросы — 10 с; `/play` — 30 с (сервер может ждать первых кусков); плейлисты — 15 с.
+* Долгие операции (`library/scan`, `torrents/{hash}/preload`) возвращают `jobId` и опрашиваются `GET /api/v1/jobs/{id}`.
+
+---
+
+## 2. Служебные
+
+### `GET /api/v1/health` — без токена
+```json
+{ "orc":"ok", "torrserver":"ok", "core":"ok", "dns":"ok", "version":"1.0.0",
+  "net": { "link_mbps": 94, "forwarding": "enabled", "lan_if": "Ethernet" },
+  "uptime_sec": 12834 }
+```
+Значения `"ok" | "degraded" | "down"`. Клиент показывает красный/жёлтый/зелёный индикатор на экране «Настройки → Диагностика».
+
+### `GET /api/v1/tv-profile`
+```json
+{ "model": "Samsung UE49MU6100", "tizen": "3.0", "maxLinkMbps": 90,
+  "containers": ["mkv","mp4","ts"], "video": {"h264":true,"hevc":true,"hdr10":"unknown","maxBitrateMbps":70},
+  "audio": {"aac":true,"ac3":true,"eac3":true,"dts":"unknown","transcode":["dts","truehd","flac"]},
+  "hls": {"preferred":"ts","segmentSec":4,"keyframeAligned":true},
+  "subtitles": {"mode":"overlay"}, "network": {"gatewayMode":"pc","dnsMode":"pc"} }
+```
+Профиль создаётся по итогам Sprint 0 (`04-hardware-verification.md`) и правится в веб-морде без пересборки клиента.
+
+### `GET /api/v1/jobs/{id}`
+```json
+{ "id":"j_12", "kind":"library_scan", "state":"running", "progress":0.42, "message":"Сканирую D:\\Movies", "result":null }
+```
+`state`: `queued|running|done|failed|cancelled`.
+
+---
+
+## 3. Каталог и библиотека
+
+### `GET /api/v1/home`
+```json
+{ "sections": [
+  { "id":"continue", "title":"Продолжить", "items":[ { "id":"m_101","title":"Дюна","year":2021,"poster":"/api/v1/art/p_101.jpg","progress":0.34 } ] },
+  { "id":"trending",  "title":"Сейчас популярно", "items":[ … ] },
+  { "id":"library_new","title":"Новое в библиотеке", "items":[ … ] },
+  { "id":"torrents_new","title":"Новые раздачи", "items":[ … ] }
+] }
+```
+
+### `GET /api/v1/catalog/movie|tv?page=1&genre=…`
+Список карточек (пагинация по 20): `{id,title,year,poster,rating,overviewShort}`.
+
+### `GET /api/v1/catalog/{id}`
+Детали + источники + сезоны:
+```json
+{ "id":"m_101","kind":"movie","title":"Дюна","year":2021,"overview":"…","poster":"…","backdrop":"…",
+  "runtimeSec":9300,"rating":8.0,
+  "sources":[
+    {"type":"file","id":"f_55","path":"D:\\Movies\\Dune.2021.mkv","size":48234127360,"vcodec":"hevc","acodec":"eac3","hdr":"hdr10","bitrateMbps":62},
+    {"type":"torrent","hash":"9f8a…","title":"Dune.2021.2160p.WEB-DL","seeds":34,"fileId":2,"size":19327352832,"vcodec":"hevc","acodec":"eac3","bitrateMbps":24}
+  ] }
+```
+Для сериалов: `"seasons":[{"n":1,"episodes":[{"n":3,"title":"…","sources":[…]}]}]`.
+
+### `GET /api/v1/search?q=dune&scope=all|tmdb|torrents|files&page=1`
+```json
+{ "tmdb":[ … ], "torrents":[ {"hash":…,"title":"…","size":…,"seeds":34,"quality":"2160p WEB-DL","audio":["eac3","aac"]} ],
+  "files":[ {"id":"f_55","name":"Dune.2021.mkv","path":"D:\\Movies","size":…} ] }
+```
+`torrents` берутся из Jackett/Prowlarr (Torznab) и/или TorrServer-поиска; поля `seeds/quality` — лучшие усилия, могут быть `null`.
+
+### `GET /api/v1/files?path=D:\\Movies&sort=name|date|size`
+Листинг для «полки»: `{ "path":"D:\\Movies", "entries":[ {"type":"dir"|"file","name":"…","id":"f_55","size":…,"mtime":…} ] }`
+Ограничение: orc отдаёт только разрешённые корни (`config.files.roots`), попытка выйти за них → `400 BAD_REQUEST`.
+
+### `POST /api/v1/library/scan { "roots": ["D:\\Movies","D:\\Series"], "mode":"full|incremental" }`
+→ `{ "jobId":"j_12" }`.
+
+---
+
+## 4. Торренты
+
+### `GET /api/v1/torrents`
+```json
+[ { "hash":"9f8a…","title":"Dune.2021.2160p","state":"downloading","progress":0.12,
+    "downMbps":12.4,"upMbps":0.0,"seeds":34,"peers":8,
+    "files":[ {"id":2,"path":"Dune.2021.2160p.mkv","size":19327352832,"selected":true} ],
+    "addedAt":"2026-10-15T10:20:00Z" } ]
+```
+
+### `POST /api/v1/torrents { "magnet": "magnet:?xt=…", "saveToDb": true }`
+→ `201` с объектом раздачи (как выше). Если метаданные ещё не получены — `state":"metadata"` и клиент опрашивает раз в 1–2 с (до 30 с), затем `424 TORRENT_NO_PIECES`, если сидов нет.
+
+### `GET /api/v1/torrents/{hash}`
+То же, что элемент списка, но с деталями файлов и дорожек (после ffprobe/probe).
+
+### `POST /api/v1/torrents/{hash}/preload { "fileId": 2, "seconds": 60 }`
+Просит TorrServer приоритезировать первую минуту (deadline/preload). → `{ "jobId":"j_13" }` или `202` без тела.
+
+### `DELETE /api/v1/torrents/{hash}?dropCache=true`
+Удаление раздачи; `dropCache=true` — вместе с файлами кэша.
+
+---
+
+## 5. Воспроизведение
+
+### `POST /api/v1/play`
+```json
+// запрос
+{ "source": { "type":"torrent", "hash":"9f8a…", "fileId":2 },
+  "audioTrack": 0, "subsTrack": "ru", "startPositionSec": 1420 }
+// или
+{ "source": { "type":"file", "id":"f_55" }, "audioTrack": 1 }
+```
+```json
+// ответ 200
+{ "session":"s_7f3a", "mode":"remux",
+  "stream":"http://192.168.1.10:8001/api/v1/hls/s_7f3a/master.m3u8",
+  "durationSec":9300, "startPositionSec":1420, "reason":"audio dts→aac",
+  "audio":[ {"idx":0,"lang":"rus","codec":"dts","channels":6,"chosen":false},
+            {"idx":1,"lang":"eng","codec":"aac","channels":2,"chosen":true} ],
+  "subs":[ {"lang":"ru","title":"Форсированные","url":"http://192.168.1.10:8001/api/v1/subs/s_7f3a/ru.vtt","default":true} ],
+  "files":[ {"id":2,"path":"Dune.2021.2160p.mkv"} ] }
+```
+Поведение:
+* `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS).
+* Если первых кусков ещё нет — сервер держит запрос до `playTimeoutSec` (по умолчанию 20 с), затем `424 SOURCE_NOT_READY` (клиент показывает «Подготавливаю поток…» и повторяет).
+* `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах).
+
+### `GET /api/v1/hls/{session}/master.m3u8`
+Плейлист, сгенерированный/переписанный orc; сегменты указывают на `seg-<n>.ts` на `:8001`. Заголовки: `Cache-Control: no-store`.
+
+### `GET /api/v1/hls/{session}/{file}`
+`seg-*.ts`, `init.mp4` (если fMP4), `index.m3u8`. Если сегмент ещё не готов (торрент не докачал) — сервер держит соединение до 15 с, затем `503 SOURCE_NOT_READY`.
+
+### `POST /api/v1/play/{session}/heartbeat`
+Каждые 10 с: `{ "positionSec": 845.2, "bufferedSec": 12.0, "droppedFrames": 0, "state":"playing|paused|buffering|stopped" }`
+→ `{ "action":"none|switch_mode|stop", "mode":"transcode", "reason":"bitrate drop" }` — сервер может попросить клиента перезапустить сессию в другом режиме (плавный переход ADR-1/3.4).
+
+### `POST /api/v1/play/{session}/stop`
+`{ "positionSec": 845.2, "reason":"user|error|end" }` → `204`. Пишет в `playback`, останавливает ffmpeg/TorrServer-стрим, освобождает сессию.
+
+### `POST /api/v1/play/{session}/error`
+`{ "code":"AVPLAY_ERROR", "message":"…", "details":{…} }` — для авто-фолбэка и логов.
+
+### `GET /api/v1/subs/{session}/{lang}.vtt`
+WebVTT (внешний файл, извлечённые из контейнера или сконвертированные). `Content-Type: text/vtt; charset=utf-8`.
+
+### `GET /api/v1/subs/{session}/{lang}.json` (опционально, для отладки)
+Массив реплик `{start,end,text}` — используется, если клиент захочет рисовать субтитры сам без VTT-парсера.
+
+---
+
+## 6. Прогресс, история, избранное
+
+| Метод | Путь | Тело/Ответ |
+|---|---|---|
+| `GET` | `/api/v1/history?limit=50` | последние просмотры |
+| `GET` | `/api/v1/continue` | «продолжить» (топ-10) |
+| `POST` | `/api/v1/favorites { "mediaId":"m_101", "on":true }` | `204` |
+| `GET` | `/api/v1/favorites` | список |
+
+---
+
+## 7. Сеть и политика (ADR-8, ADR-11)
+
+### `GET /api/v1/net/status`
+```json
+{ "forwarding":"enabled", "core":{"state":"running","since":"2026-10-15T09:00:00Z","restarts":0},
+  "dns":{"state":"running","queriesLastHour":412},
+  "clients":[ {"ip":"192.168.1.60","name":"TV","rules":"default"} ],
+  "defaults":{"unknown":"direct"}, "lastSwitch":{"at":"…","reason":"core restart → forwarding off"} }
+```
+
+### `GET /api/v1/net/rules`
+```json
+{ "version":1, "groups":[ … ], "rules":[ … ], "defaults": { "lan":"direct", "unknown":"direct" } }
+```
+(формат = `rules.json`, см. `09-network-policy-spec.md` §6.3)
+
+### `PUT /api/v1/net/rules`
+Принимает полный объект `rules.json`; валидирует и **применяет**: генерирует конфиг ядра, перезапускает его, отвечает:
+```json
+{ "applied":true, "coreRestarted":true, "warnings":[ {"code":"DNS_VPN_OVERLAP","message":"Домен в двух группах — приоритет у первой"} ] }
+```
+Некорректные правила → `400 BAD_REQUEST`, конфиг не применяется (атомарность: сначала валидация, потом запись, потом рестарт ядра).
+
+### `GET /api/v1/net/rules/presets`
+Шаблоны групп (стриминг/банки/реклама/торренты/игры) — заготовки для UI.
+
+### `POST /api/v1/net/check { "target":"netflix.com" }`
+```json
+{ "target":"netflix.com", "matchedRule":"r1", "via":"vpn", "exitIp":"203.0.113.9", "dns":"vpn", "ms":142 }
+```
+Дополнительно поддерживается `{"target":"8.8.8.8"}` и `{"target":"http://…", "method":"GET"}`.
+
+### `GET /api/v1/net/connections?limit=100&filter=vpn|direct|block`
+Последние соединения из `logs/connections.jsonl` (для UI «что куда ходило»).
+
+### `POST /api/v1/net/forwarding { "state":"enabled"|"disabled" }`
+Ручное управление транзитом ПК (кнопка «Пауза маршрутизации»). При `disabled` ТВ теряет интернет — UI предупреждает.
+
+---
+
+## 8. Веб-морда (для ПК)
+
+Статика на `:8000/` (`app.js`, `app.css`, `index.html`), использует тот же API плюс:
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| `POST` | `/api/v1/auth/token/rotate` | перегенерировать токен (нужно заново ввести на ТВ) |
+| `GET` | `/api/v1/logs?tail=200&level=…` | хвост логов для админки |
+| `GET` | `/api/v1/config` / `PUT /api/v1/config` | конфиг orc (порты, пути, политика транскода) |
+| `POST` | `/api/v1/torrents/upload` | загрузка `.torrent`-файла (multipart) |
+| `GET` | `/api/v1/art/{posterId}.jpg?w=1280` | постеры/фоны с ресайзом под ТВ |
+
+---
+
+## 9. Потоковые эндпоинты (не JSON)
+
+| Путь | Тип | Особенности |
+|---|---|---|
+| `GET /api/v1/file/{id}` (на `:8002`) | `video/*`, `application/octet-stream` | `Range` обязателен; `Accept-Ranges: bytes`; отдаём чанками 1 МБ; поддержка `HEAD` |
+| `GET /api/v1/hls/{session}/master.m3u8` | `application/vnd.apple.mpegurl` | `no-store` |
+| `GET /api/v1/hls/{session}/seg-*.ts` | `video/mp2t` | кэшируем последние N сегментов на диск в `data/cache/hls/<session>/` |
+| `GET /api/v1/subs/…vtt` | `text/vtt` | UTF-8, BOM удалён |
+| `GET /api/v1/art/…jpg` | `image/jpeg` | `Cache-Control: max-age=86400` |
+
+---
+
+## 10. Версионирование и совместимость
+
+1. Клиент при старте запрашивает `/health` и сравнивает `version` с локально зашитой `minApiVersion`; если сервер старее — экран «Обновите сервер».
+2. Изменения, ломающие совместимость (удаление полей, смена семантики), — только через `/api/v2/` + 3 месяца жизни старой версии.
+3. Все новые поля — опциональные; клиент обязан игнорировать неизвестные.
+4. `GET /api/v1/meta/schema` (опционально) — JSON-схемы моделей, чтобы клиент мог валидировать в отладке.
+
+---
+
+## 11. Примеры (curl)
+
+```bash
+TOKEN=…; HOST=http://192.168.1.10:8000
+curl -s $HOST/api/v1/health
+curl -s -H "Authorization: Bearer $TOKEN" $HOST/api/v1/home
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"magnet":"magnet:?xt=urn:btih:9f8a…"}' $HOST/api/v1/torrents
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"source":{"type":"torrent","hash":"9f8a…","fileId":2}}' $HOST/api/v1/play
+curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
+     "$HOST:8001/api/v1/hls/s_7f3a/master.m3u8"
+```
