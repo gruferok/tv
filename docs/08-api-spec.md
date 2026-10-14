@@ -1,9 +1,23 @@
 # API v1 — полный контракт (orc ⇄ ТВ-клиент)
 
+
+**Статус:** контракт v1 (прошёл независимое ревью); изменения — через версионирование (см. §10).
 **Базовый URL:** `http://<IP ПК>:8000` (LAN). **Формат:** JSON (UTF-8), кроме потоков/плейлистов/субтитров.
 **Версия:** пути `/api/v1/...`; при несовместимых изменениях — `/api/v2/...` и обе версии живут параллельно, пока клиенты на ТВ не обновятся (ADR-9 позволяет обновлять бандл без переустановки, но совместимость всё равно держим).
 
 ---
+
+## 0. Карта портов и эндпоинтов
+
+| Порт | Кто слушает | Что обслуживает |
+|---|---|---|
+| **8000** | orc (API) | всё `/api/v1/...` (JSON), веб-морда `/`, клиентский бандл `/client/*` |
+| **8001** | orc (потоки) | `/api/v1/hls/{session}/…` (манифест и сегменты), `/api/v1/subs/…vtt` |
+| **8002** | orc (файлы) | `/api/v1/file/{id}` — Range-отдача локальных файлов |
+| 53 (UDP+TCP) | orc (DNS) | DNS для ТВ (не HTTP) |
+| 8090 | TorrServer | только loopback, наружу не выходит |
+| 26101 | ТВ (sdb) | установка/запуск приложения через Tizen Studio (`tizen install/run`) — участвует только в развёртывании |
+| 8080 | тестовый HTTP-сервер | только Sprint 0 (замер скорости, T-2); в проде не используется |
 
 ## 1. Общие правила
 
@@ -53,7 +67,7 @@ Authorization: Bearer <token>
 ### `GET /api/v1/tv-profile`
 ```json
 { "model": "Samsung UE49MU6100", "tizen": "3.0", "maxLinkMbps": 90,
-  "containers": ["mkv","mp4","ts"], "video": {"h264":true,"hevc":true,"hdr10":"unknown","maxBitrateMbps":70},
+  "containers": ["mkv","mp4","ts"], "video": {"h264":true,"hevc":true,"hdr10":"unknown","maxBitrateMbps":63},
   "audio": {"aac":true,"ac3":true,"eac3":true,"dts":"unknown","transcode":["dts","truehd","flac"]},
   "hls": {"preferred":"ts","segmentSec":4,"keyframeAligned":true},
   "subtitles": {"mode":"overlay"}, "network": {"gatewayMode":"pc","dnsMode":"pc"} }
@@ -166,6 +180,13 @@ Authorization: Bearer <token>
 ### `GET /api/v1/hls/{session}/{file}`
 `seg-*.ts`, `init.mp4` (если fMP4), `index.m3u8`. Если сегмент ещё не готов (торрент не докачал) — сервер держит соединение до 15 с, затем `503 SOURCE_NOT_READY`.
 
+### `POST /api/v1/progress`
+Батч прогресса (клиент шлёт раз в 10 с, можно пачкой за оффлайн-период):
+```json
+{ "items": [ { "session":"s_7f3a", "positionSec":845.2, "durationSec":9300, "state":"playing" } ] }
+```
+→ `200 { "saved": 1 }`. Сессия может быть уже закрыта — сервер сохраняет позицию в историю и не считает это ошибкой.
+
 ### `POST /api/v1/play/{session}/heartbeat`
 Каждые 10 с: `{ "positionSec": 845.2, "bufferedSec": 12.0, "droppedFrames": 0, "state":"playing|paused|buffering|stopped" }`
 → `{ "action":"none|switch_mode|stop", "mode":"transcode", "reason":"bitrate drop" }` — сервер может попросить клиента перезапустить сессию в другом режиме (плавный переход ADR-1/3.4).
@@ -227,6 +248,13 @@ WebVTT (внешний файл, извлечённые из контейнер�
 ```
 Дополнительно поддерживается `{"target":"8.8.8.8"}` и `{"target":"http://…", "method":"GET"}`.
 
+### `GET /api/v1/net/whoami?target=netflix.com`
+Диагностика «какой у меня внешний IP»: сервер выполняет запрос через контур **по правилам** и возвращает:
+```json
+{ "target":"netflix.com", "via":"vpn", "exitIp":"203.0.113.9", "matchedRule":"r1", "ms":142 }
+```
+Без параметра — через `direct`; используется экраном «Сеть» и тестом утечек.
+
 ### `GET /api/v1/net/connections?limit=100&filter=vpn|direct|block`
 Последние соединения из `logs/connections.jsonl` (для UI «что куда ходило»).
 
@@ -248,6 +276,14 @@ WebVTT (внешний файл, извлечённые из контейнер�
 | `GET` | `/api/v1/art/{posterId}.jpg?w=1280` | постеры/фоны с ресайзом под ТВ |
 
 ---
+
+## 8.1 Диагностика и метрики (для веб-морды и отчётов)
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| `GET` | `/api/v1/debug/metrics` | активные сессии, кэш HLS, CPU/RAM процессов, гистограмма старта видео, перезапуски ядра |
+| `POST` | `/api/v1/debug/bundle` | zip для разбора проблем: конфиги, хвост логов, `net/status`, версии. **Токены, ключ TMDB, пароли и VPN-профили вырезаются** |
+| `GET` | `/api/v1/jobs/{id}` | статус фоновых задач (скан, постеры, preload) |
 
 ## 9. Потоковые эндпоинты (не JSON)
 

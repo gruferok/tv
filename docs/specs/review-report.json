@@ -1,0 +1,26 @@
+{
+ "started_at": "2026-10-14 23:54:06",
+ "repo": "/home/user/tv",
+ "agents": [
+  "A01-structure",
+  "A02-hardware-facts",
+  "A03-network-facts",
+  "A04-plan-and-adr",
+  "A05-api-contract",
+  "A06-engine-syntax",
+  "A07-client-es5",
+  "A08-security",
+  "A09-ops",
+  "A10-requirements",
+  "A11-ux-remote",
+  "A12-web-verify"
+ ],
+ "counts": {
+  "blocker": 0,
+  "major": 0,
+  "minor": 0,
+  "info": 0
+ },
+ "findings": [],
+ "errors": []
+}

@@ -1,5 +1,7 @@
 # Инструкции: развёртывание, эксплуатация, восстановление
 
+
+**Статус:** инструкции для эксплуатации (обновляются по итогам Sprint 7).
 **Для кого:** для заказчика (и для нас «по памяти») — как поднять систему с нуля, как ей пользоваться и что делать, когда что-то сломалось.
 **Допущения:** ПК с Windows 10/11, ТВ Samsung UE49MU6100, они в одной LAN, есть права администратора на ПК и доступ к меню ТВ.
 
@@ -28,8 +30,8 @@
 3. **Разрешение установки:** Tizen Studio → `Device Manager` → правый клик по ТВ → **Permit to install applications**.
 4. **Установка:** на ПК:
    ```powershell
-   sdb connect <IP ТВ>
-   .\tools\deploy.ps1        # сборка (если нужно) + упаковка + install + run
+   # адрес ТВ хранится в tools\tv.env (TV_IP=192.168.1.60) — правится один раз
+   .\tools\deploy.ps1        # sdb connect $TV_IP + сборка (если нужно) + упаковка + install + run
    ```
    Приложение `orc-tv` появится в Smart Hub (раздел «Недавние»/все приложения).
 5. **Проверка:** запустите приложение, на экране «Подключение» введите адрес сервера и токен (см. §3.4).
@@ -51,7 +53,7 @@ C:\tv\config\   orc.config.json, rules.json, vpn-profiles\, tv-profile.json
 C:\tv\data\     library.db, posters\, subtitles\, cache\
 C:\tv\client\   app.js, app.css, index.html, version.json
 C:\tv\logs\
-C:\tv\tools\    build-client.ps1, deploy.ps1, install-services.ps1, net-check.ps1
+C:\tv\tools\    build-client.ps1, deploy.ps1, install-services.ps1, net-check.ps1, backup.ps1, tv.env
 ```
 
 ### 3.2 Первичная настройка `config\orc.config.json`
@@ -64,7 +66,7 @@ C:\tv\tools\    build-client.ps1, deploy.ps1, install-services.ps1, net-check.ps
 
 ### 3.3 Установка как служба Windows (автозапуск)
 ```powershell
-# от администратора
+# от администратора — ЭТО ОСНОВНОЙ СПОСОБ (nssm/sc create ниже — только альтернатива)
 .\tools\install-services.ps1 -OrcPath C:\tv\bin\orc.exe -Config C:\tv\config\orc.config.json
 # проверка
 Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
@@ -170,6 +172,9 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 | «Раздача не находится» | DHT/трекеры/файрвол | в TorrServer включить DHT, проверить порт; попробовать другой релиз (больше сидов) |
 | Правила не применяются | не нажали «Применить» / ядро упало | «Сеть → Применить»; Статус ядра; логи `core.log` |
 | ТВ после перезагрузки «забыл» шлюз | прошивка сбрасывает ручные настройки | повторить настройку; в будущем — вариант ICS (план Б) |
+| **Роутер перезагрузился / раздал адреса заново** | IP ПК изменился (если он был не закреплён) → ТВ смотрит в никуда | закрепить IP ПК в роутере; проверить `net/status`; при смене адреса — поправить шлюз/DNS на ТВ |
+| **Упал TorrServer** | потоки рвутся, `/health` жёлтый | служба поднимает его сама (watchdog, ≤5 с); если повторяется — «Торренты → Перезапустить движок», логи `logs/torrserver.log` |
+| **Упал/перезапустился orc** | ТВ на пару секунд теряет сервер; маршрутизация кратко отключается (fail-closed) | служба Windows перезапускает автоматически (`restart on failure`); проверить `Get-Service orc` и `logs/orc-<дата>.log` |
 
 ---
 
@@ -213,9 +218,9 @@ netsh interface portproxy show all
 # клиент
 .\tools\build-client.ps1 -Version 0.5.0
 .\tools\deploy.ps1
-sdb connect 192.168.1.60; sdb devices; sdb shell
-tizen install -n orc-tv.wgt -s 192.168.1.60:26101 -t .\client\dist
-tizen run -p OrcTv00.App -s 192.168.1.60:26101
+sdb connect $env:TV_IP; sdb devices; sdb shell    # TV_IP задан в tools\tv.env (192.168.1.60)
+tizen install -n orc-tv.wgt -s ${env:TV_IP}:26101 -t .\client\dist
+tizen run -p OrcTv00.App -s ${env:TV_IP}:26101
 
 # логи ТВ (в реальном времени)
 sdb dlog | Select-String -Pattern OrcTv00

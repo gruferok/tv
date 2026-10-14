@@ -17,6 +17,8 @@
 | **[docs/09-network-policy-spec.md](docs/09-network-policy-spec.md)** | сетевой контур «шлюз = ПК»: настройки ТВ/Windows, `rules.json`, sing-box, kill-switch, диагностика |
 | **[docs/10-operations-manual.md](docs/10-operations-manual.md)** | инструкции: установка, эксплуатация, обслуживание, «симптом → лечение», шпаргалка команд |
 | **[docs/11-roadmap.md](docs/11-roadmap.md)** | фазы, контрольные точки, зависимости, риски сроков, что после первой версии |
+| **[docs/specs/review-report.md](docs/specs/review-report.md)** | отчёт независимого ревью документации (12 агентов) — финальный прогон: 0 блокеров / 0 важных / 0 мелких |
+| **[docs/specs/review-summary.md](docs/specs/review-summary.md)** | сводка ревью для заказчика: как устроено, что нашли и исправили, проверка чувствительности |
 | [docs/03-implementation-plan.md](docs/03-implementation-plan.md) | план реализации: «железные» факты, ADR-1…11, спринты 0–7, матрица тестов, **чеклист ревью (34 пункта)** |
 | [docs/02-thin-client-app.md](docs/02-thin-client-app.md) | исследование v2: тонкий клиент + сервер, TorrServer, AVPlay, схемы сетевого контроля N1–N4 |
 | [docs/01-mirroring-and-control.md](docs/01-mirroring-and-control.md) | справочник прошлой постановки: трансляция экрана, HDMI-CEC, Android TV Remote, ICS |
@@ -25,7 +27,7 @@
 
 ```
 ТВ (Samsung UE49MU6100, .wgt: ES5-UI + AVPlay + субтитры-оверлей)
-      │  HTTP/JSON + HLS, одна LAN (1 Гбит), шлюз и DNS ТВ → ПК
+      │  HTTP/JSON + HLS, одна LAN (шлюз и DNS ТВ → ПК; порт ТВ — 100 Мбит/с)
       ▼
 ПК (Windows): orc — единая точка входа (:8000 API/UI, :8001 HLS, :8002 файлы, :53 DNS)
               ├─ TorrServer  — торренты, ремукс/транскод на лету (:8090 только loopback)

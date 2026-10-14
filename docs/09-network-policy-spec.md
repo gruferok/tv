@@ -1,6 +1,6 @@
 # Спецификация сетевой политики и маршрутизации ТВ
 
-**Статус:** черновик для ревью. Реализация — не раньше Sprint 6; документ можно править.
+**Статус:** прошёл независимое ревью (отчёт: [`docs/specs/review-report.md`](specs/review-report.md)); правки по замечаниям внесены. Реализация — не раньше Sprint 6, документ продолжает уточняться.
 **Базовый контур (решение от 15.10.2026):** ТВ остаётся в основной LAN, **шлюз ТВ = ПК**, DNS ТВ = ПК. ICS не используется.
 **Что решаем этим документом:** как физически пустить весь трафик ТВ через ПК, как управлять правилами из приложения, как не потерять LAN-поток 4K и как не допустить утечек мимо политики.
 
@@ -24,7 +24,7 @@
 
 | Контур | Плюсы | Минусы | Вердикт |
 |---|---|---|---|
-| **A. Шлюз = ПК в одной LAN** *(база)* | одна подсеть; multicast/DLNA/discovery работают; LAN-скорость не ограничена ICS; ядро sing-box может работать в TUN без конфликта с ICS | Windows должен форвардить (не роутер): нет ICMP-ответов «как надо», нужен MTU-тюнинг, у некоторых прошивок ТВ нельзя задать шлюз вручную (проверка T-10) | ✅ |
+| **A. Шлюз = ПК в одной LAN** *(база)* | одна подсеть; multicast/DLNA/discovery работают; скорость LAN не ограничена (ICS не используется — он остаётся планом Б); ядро sing-box работает в TUN без конфликта с ICS | Windows должен форвардить (не роутер): нет ICMP-ответов «как надо», нужен MTU-тюнинг, у некоторых прошивок ТВ нельзя задать шлюз вручную (проверка T-10) | ✅ |
 | **B. ICS + TUN** | «одна галка», NAT/маршруты делает Windows | ТВ в `192.168.137.0/24`: пропадает discovery и (часто) multicast; конфликт TUN-режима с ICS; два адаптера/адреса | ⚠️ план Б |
 | **C. DNS-фильтр + SNI-релей (TCP 80/443)** | не требует ручного шлюза | не покрывает UDP/QUIC и произвольные порты; «обход» без VPN; работает как перехват, ломает часть сайтов | ⚠️ план Б |
 | **D. Прокси в настройках ТВ** | просто | покрывает лишь браузер/часть приложений; у системных сервисов ТВ прокси не применяется | ❌ как основа |
@@ -98,7 +98,8 @@ New-NetFirewallRule -DisplayName 'orc API (LAN)'  -Direction Inbound -Protocol T
 New-NetFirewallRule -DisplayName 'orc DNS (LAN)'  -Direction Inbound -Protocol UDP -LocalPort 53  -RemoteAddress 192.168.1.0/24 -Action Allow
 New-NetFirewallRule -DisplayName 'orc DNS TCP(LAN)' -Direction Inbound -Protocol TCP -LocalPort 53 -RemoteAddress 192.168.1.0/24 -Action Allow
 
-# 3. (План Б, только если 53 занят другой службой) — проксирование DNS средствами Windows
+# 3. (Только если 53 занят другой службой) — TCP-фолбэк. ВАЖНО: `portproxy` умеет ТОЛЬКО TCP,
+#    обычный DNS по UDP через него не пойдёт — для UDP придётся освободить 53 или использовать DoT/DoH
 netsh interface portproxy add v4tov4 listenaddress=192.168.1.10 listenport=53 connectaddress=127.0.0.1 connectport=15353
 ```
 
@@ -122,33 +123,62 @@ netsh interface portproxy add v4tov4 listenaddress=192.168.1.10 listenport=53 co
 
 ### 6.2 Ключевые куски конфига (эскиз)
 ```jsonc
+// Эскиз. Сверен со схемой sing-box (option/tun.go, option/rule.go, option/route.go)
+// на 15.10.2026; версию ядра фиксируем в bin/ и в config/core.generated.json (поле "version").
 {
   "log": { "level": "info", "output": "logs/core.log" },
+
   "inbounds": [
     { "type": "tun", "tag": "tun-in", "interface_name": "orc-tun",
-      "inet4_address": "172.19.0.1/30", "auto_route": true, "strict_route": true,
-      "stack": "system", "sniff": true, "sniff_override_destination": false },
-    { "type": "direct", "tag": "dns-in", "listen": "192.168.1.10", "listen_port": 53 }   // если DNS делаем в ядре, а не в orc
+      "address": ["172.19.0.1/30"],          // в 1.10+ вместо inet4_address
+      "mtu": 1500,
+      "auto_route": true,                    // подхватывает маршруты хоста и транзит с LAN
+      "strict_route": true,                  // на Windows дополнительно закрывает DNS-утечки
+      "route_exclude_address": ["192.168.1.0/24", "224.0.0.0/4"],  // LAN/мультикаст — мимо TUN
+      "dns_mode": "disabled" }               // DNS ТВ обслуживает наш сервис (см. §6.4); снифинг — НЕ здесь, а в route-правиле action:sniff
   ],
+
   "outbounds": [
     { "type": "direct", "tag": "direct" },
-    { "type": "vpn-out", "tag": "vpn", "detour": "…", "profiles": ["…"] },
-    { "type": "block", "tag": "block" }
+    // VPN-профили: генератор разворачивает каждый профиль из config/vpn-profiles в реальный
+    // outbound (vless / vmess / trojan / shadowsocks / hysteria2 / wireguard / …),
+    // а поверх строит группы выбора:
+    { "type": "selector", "tag": "vpn", "outbounds": ["vpn-1", "vpn-2", "direct"], "default": "vpn-1" },
+    { "type": "urltest",  "tag": "vpn-auto", "outbounds": ["vpn-1", "vpn-2"], "interval": "5m" },
+    { "type": "block", "tag": "block" }      // для правил «блок»; альтернатива — действие reject
   ],
+
   "route": {
+    "rule_set": [                            // наборы правил определяются ОДИН раз
+      { "type": "remote", "tag": "geo-ads",      "format": "binary", "url": "https://…/ads.srs",          "update_interval": "7d" },
+      { "type": "remote", "tag": "geosite-ru",   "format": "binary", "url": "https://…/geosite-ru.srs",   "update_interval": "7d" }
+    ],
     "rules": [
-      { "ip_is_private": true, "outbound": "direct" },              // LAN/ПК — никогда в VPN
+      { "action": "sniff" },                                            // 1) снифинг (в актуальной схеме — действие, а не поле инбаунда)
+      { "ip_is_private": true, "outbound": "direct" },                  // 2) LAN/ПК — НИКОГДА в VPN (жёстко, не редактируется)
       { "ip_cidr": ["192.168.1.0/24", "224.0.0.0/4"], "outbound": "direct" },
-      { "domain_suffix": ["…из rules.json…"], "outbound": "vpn" },
+      { "domain_suffix": ["…из rules.json, группа vpn…"], "outbound": "vpn" },
+      { "domain_suffix": ["…из rules.json, группа direct…"], "outbound": "direct" },
       { "rule_set": ["geo-ads"], "outbound": "block" },
-      { "protocol": "quic", "outbound": "block" }                   // опционально: заставить ТВ не лезть в QUIC мимо правил
+      { "protocol": "quic", "outbound": "block" }                       // 3) опционально: QUIC режем, чтобы правила не обходились по UDP
     ],
     "final": "direct",
     "auto_detect_interface": true
   }
 }
 ```
-> Замечание по `auto_route`/`strict_route`: включаем и **проверяем** на живом ПК. Если ядро не видит трафик ТВ (частая причина — трафик не попадает в TUN, либо у ПК несколько интерфейсов/виртуалок), см. §9 «Диагностика». В конфиге всегда держим `route_exclude_address`/`ip_is_private` для LAN.
+
+**Чего в конфиге быть не должно** (частые ошибки, которые ловят наши агенты ревью):
+* `inet4_address` / `inet6_address` — устарело, актуально `address` (список CIDR);
+* `sniff` / `sniff_override_destination` внутри TUN-инбаунда — снифинг живёт в route-правиле с `action: sniff`;
+* `stack` — объявлен устаревшим (удаляется в 1.17), не задаём;
+* `auto_redirect` — только Linux, в Windows-контуре не используем;
+* `type: "vpn-out"`, поле `profiles` — таких сущностей в sing-box нет (это была выдуманная схема; реальные профили — outbound-объекты и группы `selector`/`urltest`).
+
+> Замечания по Windows, которые надо проверить в T-11:
+> 1. `strict_route` в Windows дополнительно блокирует DNS-трафик (port 53), идущий мимо TUN (защита от «multihomed»-утечек). Наш DNS-сервис отвечает на LAN-адрес ПК — это локальная доставка, TUN её не касается; но **обязательно проверяем** `nslookup`/«проверить сервис» на ТВ при `strict_route: true` и, если DNS не проходит, откатываемся на `strict_route: false` (с записью в журнал решения).
+> 2. `route_exclude_address` держим всегда: LAN, multicast и адрес ПК должны быть вне туннеля, иначе сломается 4K-поток.
+> 3. Если ядро не видит трафик ТВ (трафик не попадает в TUN, несколько интерфейсов/виртуалок) — см. §9 «Диагностика».
 
 ### 6.3 `rules.json` — наш формат (управляется из приложения)
 
@@ -183,8 +213,16 @@ netsh interface portproxy add v4tov4 listenaddress=192.168.1.10 listenport=53 co
 4. Проверка на конфликт: если домен попадает и в `vpn`, и в `direct` — предупреждение и приоритет по порядку (сверху вниз).
 5. Проверка на «сломанный интернет»: правило «block» не должно матчить домены, нужные for orc/TorrServer/TMDB (предупреждение в UI).
 
+### 6.3.1 Границы с Throne (проверено по исходникам, 15.10.2026)
+
+* Throne — **Qt-приложение с собственным форком sing-box** (`core/`, отдельный `go.mod`) плюс поддержка Xray; он умеет и TUN, и системный прокси (mixed-inbound по умолчанию на **2080**), а наборы правил тянет из репозитория `throneproj/routeprofiles`.
+* Отсюда два правила, обязательные к соблюдению:
+  1. **В контуре маршрутизацией владеет ровно одно ядро.** Наш orc запускает апстрим sing-box и генерирует конфиг; Throne держим как менеджер профилей (экспорт/подписки) и **не запускаем его TUN/системный прокси одновременно** с нашим ядром — иначе два TUN-интерфейса борются за маршруты, и диагностика превращается в угадайку.
+  2. **Профиль попадает к нам файлом.** Порядок: Throne → профиль (share-ссылка/JSON) → конвертация в outbound нашего конфига → проверка `/api/v1/net/check` → «Применить». Наборы правил можно брать из `throneproj/routeprofiles` (формат .srs/geosite) — они подходят как `rule_set` для ядра.
+* Если решено жить на ядре Throne (а не на апстриме) — это **меняет ADR-11**, и документ нужно править отдельно: у форка своя схема конфигурации и свой набор возможностей.
+
 ### 6.4 DNS-сервис orc
-* Слушает `192.168.1.10:53` (UDP+TCP), принимает только из `192.168.1.0/24` (иначе — `REFUSED`), логирует с фильтром.
+* Слушает `0.0.0.0:53` (UDP+TCP) — так же, как в конфиге сервера (`dns.listen`), но **принимает запросы только из своей LAN** (`allowCidr`, иначе — `REFUSED`); логирует с фильтром.
 * Логика для запроса: (1) локальные записи (`orc.local`, имена ПК) → (2) фильтр рекламы/телеметрии → (3) если домен попадает под группу `vpn` → резолв через VPN-выход → (4) иначе — резолв через системный/провайдерский резолвер → кэш (TTL по DNS-ответу, минимум 30 с, максимум 1 ч).
 * Если orc не поднялся — ТВ останется без интернета (важно для инструкции; в UI большой индикатор «DNS не работает»).
 * Формат логов: `time, client, qname, qtype, answer, rule, ms` — таблица в UI с фильтром «почему этот домен пошёл в VPN».

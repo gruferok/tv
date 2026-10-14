@@ -1,5 +1,7 @@
 # Протокол проверок «железной правды» (Sprint 0)
 
+
+**Статус:** форма протокола, ожидает прогона на живом ТВ (Sprint 0); результаты пишем в [`docs/specs/hardware-verification.md`](specs/hardware-verification.md).
 **Назначение:** до написания кода выяснить, что реально умеет конкретный ТВ (Samsung UE49MU6100, Tizen 3.0) и конкретный ПК. Заполненные ответы становятся входными данными для `tv-profile.json` и определяют режимы воспроизведения.
 
 **Как пользоваться:** пройти тесты T-1…T-12, для каждого заполнить поля *Факт* и *Вердикт*. Итоги перенести в `docs/specs/hardware-verification.md` (создать) и в код `config/tv-profile.json`.
@@ -29,6 +31,7 @@ python -m http.server 8080 --bind 0.0.0.0 --directory ./testdata
 # 1) 4K HEVC 10-bit, 25 Мбит/с, AAC  — «хороший» 4K WEB-DL
 ffmpeg -f lavfi -i testsrc2=size=3840x2160:rate=60 -t 300 -c:v libx265 -b:v 25M \
        -pix_fmt yuv420p10le -c:a aac -b:a 192k t_4k_hevc_mp4.mp4
+# 4) HLS: TS-сегменты и fMP4 (fMP4 — только эксперимент: у Tizen 3.0 предпочтителен TS, решается тестом T-5)
 #    → тот же поток, но в MKV
 ffmpeg -i t_4k_hevc_mp4.mp4 -c copy t_4k_hevc_mkv.mkv
 # 2) 4K HEVC 60 Мбит/с — «тяжёлый» remux-профиль
@@ -37,7 +40,7 @@ ffmpeg -f lavfi -i testsrc2=size=3840x2160:rate=24 -t 300 -c:v libx265 -b:v 60M 
 # 3) DTS-дорожка (проверка аудио)
 ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=25 -t 120 -c:v libx264 \
        -c:a dca -b:a 768k t_1080p_dts.mkv
-# 4) HLS: TS-сегменты и fMP4 (по 4 с)
+# 4) HLS: TS-сегменты и fMP4 (по 4 с; fMP4 — эксперимент: у Tizen 3.0 ожидаемо хуже, решает T-5)
 ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_playlist_type vod \
        -hls_segment_filename ts%03d.ts ts.m3u8
 ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_segment_type fmp4 \
@@ -60,10 +63,10 @@ ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_segment_type fmp4 \
 
 **Шаги**
 1. ТВ: Home → Apps → набрать `12345` → Developer Mode = **On**, Host PC IP = `192.168.1.10` → перезагрузить ТВ (удерживать Power).
-2. ПК: `sdb connect 192.168.1.50` (IP ТВ), затем `sdb devices` — ТВ должен быть в списке.
+2. ПК: `sdb connect 192.168.1.60` (IP ТВ; тот же адрес, что в `docs/09`), затем `sdb devices` — ТВ должен быть в списке.
 3. Tizen Studio → Device Manager → правый клик по ТВ → **Permit to install applications**.
 4. Сертификат: Certificate Manager → Samsung → TV → новый профиль; Distributor = **Partner**; DUID подставляется автоматически (иначе: Меню → Поддержка → Свяжитесь с Samsung → Unique Device ID).
-5. `tizen package -t wgt -s <profile> -- ./testapp` → `tizen install -n test.wgt -s 192.168.1.50:26101 -- ./testapp` → `tizen run -p <appid>`.
+5. `tizen package -t wgt -s <profile> -- ./testapp` → `tizen install -n test.wgt -s 192.168.1.60:26101 -- ./testapp` → `tizen run -p <appid>`.
 
 **Ожидаемо:** приложение появляется в Smart Hub и запускается с пульта.
 **План Б при ошибке:** проверить, что Dev Mode **включён** и Host PC IP = IP ПК; повторно «Permit to install»; пересоздать сертификат; попробовать установщик **Apps2Samsung** (галочки *Force Samsung Certificate* + *Partner Signing*).
@@ -111,7 +114,7 @@ ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_segment_type fmp4 \
 ## T-5. AVPlay: HLS — TS-сегменты vs fMP4 (+ перемотка)
 
 **Шаги:** открыть `ts.m3u8`, затем `fm.m3u8`. Проверить: старт, перемотку ±10 с и на 2 минуты вперёд, поведение после seek (нет ли «снега»/зависания).
-**Ожидаемо:** TS играет стабильнее (у Tizen 3.0 известны проблемы с fMP4-HLS); seek работает.
+**Ожидаемо:** TS играет стабильнее (у Tizen 3.0 известны проблемы с fMP4-HLS, поэтому fMP4 — эксперимент, а не план); seek работает. Помним: смена режима потока = **новая сессия AVPlay** (`stop()` → `open()`), иначе плеер останется на старом URL.
 **План Б:** зафиксировать в профиле ТВ «только TS»; для транскода — `-hls_segment_type mpegts`, GOP = длительность сегмента (keyframe-aligned).
 
 *Факт:* TS …, fMP4 …, перемотка …  *Вердикт:* …
@@ -221,9 +224,9 @@ ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_segment_type fmp4 \
   "model": "Samsung UE49MU6100",
   "tizen": "3.0",
   "chromium": "M47",
-  "maxLinkMbps": 90,
+  "maxLinkMbps": 90,          // измеренная скорость (T-2); бюджет = 70 % (docs/06 linkBudgetPercent) = 63
   "containers": ["mkv", "mp4", "ts"],
-  "video": { "h264": true, "hevc": true, "hdr10": "unknown", "maxBitrateMbps": 70 },
+  "video": { "h264": true, "hevc": true, "hdr10": "unknown", "maxBitrateMbps": 63 },   // = 90 Мбит/с (T-2) × 70 % (linkBudgetPercent)
   "audio": { "aac": true, "ac3": true, "eac3": true, "dts": "unknown", "transcode": ["dts", "truehd", "flac?"] },
   "hls": { "preferred": "ts", "segmentSec": 4, "keyframeAligned": true },
   "subtitles": { "mode": "overlay" },

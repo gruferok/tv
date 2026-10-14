@@ -1,5 +1,7 @@
 # Спецификация серверной части (orc, Go)
 
+
+**Статус:** спецификация к реализации (Sprint 1+); прошла независимое ревью, схема sing-box/TorrServer сверена с исходниками 15.10.2026.
 **Что это:** ПК-сервис, который делает «всю тяжёлую работу»: торренты без полной загрузки, каталог, локальные файлы, субтитры, ремукс/транскод, маршрутизация и политика трафика ТВ.
 **Стек:** Go 1.22+ (ADR-4), `net/http`, `database/sql` + SQLite (ADR-5), `os/exec` для ffmpeg/TorrServer/sing-box. Один бинарник `orc.exe`, служба Windows.
 
@@ -65,6 +67,8 @@ web/                       # веб-морда (статика, вшита че�
   "files": { "roots": ["D:\\Movies", "D:\\Series"], "excludeGlobs": ["**/sample/**"], "extensions": [".mkv",".mp4",".avi",".ts",".m4v",".mov"] },
   "catalog": { "tmdbKey": "…", "language": "ru-RU", "posterWidth": 1280, "cacheDir": "data/posters" },
   "search": { "torznab": [ { "name":"Jackett", "url":"http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api", "apiKey":"…" } ] },
+  // бюджет битрейта = maxLinkMbps × linkBudgetPercent/100 = 90 × 70 % = 63 Мбит/с
+  // (ровно это значение стоит в tv-profile.maxBitrateMbps; менять оба поля только вместе)
   "playback": { "linkBudgetPercent": 70, "segmentSec": 4, "playTimeoutSec": 20, "hlsCacheSegments": 12 },
   "jobs": { "scanCron": "0 4 * * *", "posterPrefetch": true, "cacheCleanupDays": 14 },
   "log": { "level": "info", "dir": "logs", "keepDays": 14, "connectionsLog": true }
@@ -100,6 +104,8 @@ net_rule_log(id INTEGER PK, ts TEXT, client_ip TEXT, domain TEXT, dst TEXT, port
              protocol TEXT, rule_id TEXT, group_id TEXT, outbound TEXT, bytes INT);
 net_event(id INTEGER PK, ts TEXT, kind TEXT, message TEXT, details_json TEXT);  -- рестарты ядра, kill-switch
 setting(key TEXT PK, value_json TEXT);
+job(id TEXT PK, kind TEXT, state TEXT, progress REAL, message TEXT,
+    started_at TEXT, finished_at TEXT, result_json TEXT);
 schema_version(version INT, applied_at TEXT);
 ```
 
@@ -111,7 +117,7 @@ schema_version(version INT, applied_at TEXT);
 ## 5. Playback Resolver (ядро логики)
 
 ### 5.1 Входы
-`source` (файл/торрент-файл), дорожки (из ffprobe или TorrServer-probe), `tvProfile` (док. 04), текущая загрузка канала/CPU, предпочтения пользователя (качество/экономия).
+`source` (файл/торрент-файл), дорожки (из `ffprobe` локально или через TorrServer `/ffp/<hash>/<id>`), `tvProfile` (док. 04), текущая загрузка канала/CPU, предпочтения пользователя (качество/экономия).
 
 ### 5.2 Алгоритм
 ```
@@ -146,7 +152,7 @@ schema_version(version INT, applied_at TEXT);
 1. **Сессия** = (source, mode, audioTrack, subs, startPosition, generation). Живёт до `/stop` или 30 с без heartbeat.
 2. **Плейлист** от TorrServer (`/gst/<hash>/master.m3u8`) или от ffmpeg (`-f hls`) переписывается на наши URL; добавляется `#EXT-X-MEDIA` для дорожек/субтитров, если несколько языков.
 3. **Сегменты**: отдаём по HTTP из кэша сессии (`data/cache/hls/<session>/`), храним последние `hlsCacheSegments` (12 = ~48 с) + не удаляем текущий.
-4. **Keyframe-выравнивание**: для transcode задаём `-force_key_frames expr:gte(t,n_forced*4)` и `-hls_time 4`, для remux — либо нарезку по keyframe (ffmpeg `-c copy -hls_time 4` даёт неточные границы → режем по реальным keyframe через `-hls_flags split_by_time` / предварительное сканирование), либо точные TS-сегменты TorrServer.
+4. **Keyframe-выравнивание**: для **transcode** задаём `-force_key_frames expr:gte(t,n_forced*4)` + `-hls_time 4` (флаги действуют только при перекодировании). Для **remux** (`-c copy`) границы сегментов берём от существующих keyframe: предварительно сканируем позиции (`ffprobe -show_frames -select_streams v -skip_frame nokey`), режем по ним, либо используем готовые TS-сегменты TorrServer (`/gst/<hash>/...`). Вариант `-hls_flags split_by_time` при `-c copy` даёт «дырявые» границы — применяем только осознанно и проверяем на ТВ (T-5).
 5. **Задержка старта**: сессия считается «прогретой», когда есть первых 2 сегмента; до этого `/play` может вернуть 424 → клиент ждёт.
 6. **Ошибки**: нет сегмента → держим запрос до 15 с → 503 `SOURCE_NOT_READY` (клиент показывает «буферизация», не роняет AVPlay); фатальная ошибка ffmpeg → 500 + событие в `net_event`/`playback.errors`.
 
@@ -158,12 +164,16 @@ schema_version(version INT, applied_at TEXT);
 |---|---|
 | добавить magnet/torrent | REST API TorrServer (`/torrents`, action=add), затем ожидание метаданных (поллинг с backoff до 30 с) |
 | список раздач/статистика | `/torrents` (state, прогресс, скорости, пиры) |
-| список файлов/дорожек | метаданные + `/gst/<hash>/probe` (`ffprobe`-подобный JSON) |
-| HLS-ремукс/транскод | `/gst/<hash>/master.m3u8`, `init.mp4`, `seg/*`, `subs/*.m3u8` |
+| список файлов/дорожек | метаданные раздачи (`GET /torrents`) + **ffprobe по файлу**: `GET /ffp/<hash>/<id>` (статус — `/ffp/status`) |
+| HLS-ремукс/транскод | `/gst/<hash>/master.m3u8`, `video.m3u8`, `init.mp4`, `seg/*.m4s`, `subs/*.m3u8`, `/gst/<hash>/heartbeat` |
 | прямой поток | `/stream`, `/play` (используем только для проверок; ТВ всегда ходит через наш прокси) |
 | удаление | `/torrents` (action=remove) с/без очистки кэша |
-| настройки (битрейт, HW, HDR→SDR) | `/gst/settings` (устанавливаем при старте и по запросу UI) |
-| health | `/gst/echo`, heartbeat |
+| настройки (битрейт, HW, HDR→SDR) | `GET/POST /gst/settings`, `GET/POST /settings`, `GET/POST /storage/settings` |
+| управление сессиями GStreamer | `/gst/remove`, `/gst/echo` |
+| загрузка `.torrent`-файла | `POST /torrent/upload` |
+| очистка кэша кусков | `POST /cache` (action) |
+| отметка «просмотрено» | `POST /viewed` |
+| health | `/gst/echo`, `/gst/<hash>/heartbeat` |
 | поиск | Torznab-эндпоинты TorrServer/Jackett |
 
 Обязательства:
@@ -232,7 +242,7 @@ schema_version(version INT, applied_at TEXT);
 | `cache_cleanup` | крон | кэш постеров/субтитров/логов | по `cacheCleanupDays` |
 | `core_healthcheck` | таймер 30 с | см. §8.6 | — |
 
-Все задачи пишут статус в память + `job`-таблицу (не показана выше, добавляется к схеме v1: `job(id, kind, state, progress, message, started_at, finished_at, result_json)`).
+Все задачи пишут статус в память и в таблицу `job` из схемы §4 (её же использует `GET /api/v1/jobs/{id}`).
 
 ---
 
@@ -240,7 +250,8 @@ schema_version(version INT, applied_at TEXT);
 
 * **Логи:** `logs/orc-YYYYMMDD.log`, JSON-строки (`slog`): `time, level, msg, component, reqId, …`; `logs/connections.jsonl` (если `connectionsLog`) — из ядра; `logs/ffmpeg-<job>.log`.
 * **Метрики (в `/api/v1/debug/metrics`, для веб-морды):** активные сессии, кэш HLS (МБ), RAM/CPU процессов (orc/TorrServer/ffmpeg/sing-box), время старта видео (гистограмма), доля дропов, число перезапусков ядра, топ доменов по правилам.
-* **Диагностический бандл** (`POST /api/v1/debug/bundle`): zip с конфигами (без токенов/ключей), хвостом логов, `net/status`, версиями — для разбора проблем.
+* **Диагностический бандл** (`POST /api/v1/debug/bundle`): zip с конфигами, хвостом логов, `net/status`, версиями — **токены, ключ TMDB, пароли TorrServer и содержимое VPN-профилей вырезаются/маскируются** (см. §16).
+* **Миграции БД:** только вперёд (`--migrate`), автоматически при старте службы; перед любой миграцией orc сам делает копию `library.db` в `data/backup/` (последние 5 копий).
 * **Трассировка запроса:** заголовок `X-Req-Id` от клиента попадает во все логи, включая вызовы TorrServer/ffmpeg.
 
 ---
