@@ -1,0 +1,225 @@
+/* js/app.js — старт приложения, роутер, боковое меню, глобальные ошибки (docs/07 §4).
+   Экраны регистрируются фабрикой: {title, mount(ctx), unmount(), onKey(code, ev), refresh()}.
+   Стек экранов даёт кнопку Back: наверх по стеку, из корня — выход с подтверждением. */
+(function () {
+  var ORC = (window.ORC = window.ORC || {});
+
+  var views = {};
+  var stack = [];
+  var booted = false;
+
+  function viewLayer() { return document.getElementById('layer-view'); }
+  function menuLayer() { return document.getElementById('layer-menu'); }
+
+  function current() {
+    return stack.length ? stack[stack.length - 1] : null;
+  }
+
+  function boot() {
+    if (booted) { return; }
+    booted = true;
+
+    ORC.theme.applyFromSettings(ORC.store.settings());
+    ORC.keys.init();
+
+    window.onerror = function (message, source, line) {
+      ORC.app.onUiError({ message: message, source: source, line: line }, 'window');
+      return false;
+    };
+
+    ORC.keys.on(function (code, ev) {
+      var top = current();
+
+      if (code === ORC.keys.CODES.MENU) {
+        ORC.app.toggleMenu();
+        return true;
+      }
+      if (ORC.vkbd.isOpen()) {
+        /* Клавиатура — модальная: стрелки и OK обрабатывает её группа фокуса. */
+        return ORC.focus.key(code, ev);
+      }
+      if (code === ORC.keys.CODES.RETURN) {
+        if (menuLayer() && menuLayer().className.indexOf('hidden') < 0) { ORC.app.toggleMenu(false); return true; }
+        return ORC.app.back();
+      }
+      if (code === ORC.keys.CODES.EXIT) { ORC.app.exit(); return true; }
+      if (code === ORC.keys.CODES.INFO && top && top.instance && top.instance.onKey) {
+        if (top.instance.onKey(code, ev) === true) { return true; }
+      }
+      if (ORC.focus.key(code, ev)) { return true; }
+      if (top && top.instance && top.instance.onKey) { return top.instance.onKey(code, ev) === true; }
+      return false;
+    });
+
+    if (!ORC.store.isConfigured()) {
+      ORC.ui.toast('Укажите адрес и токен сервера orc (Настройки → Сервер)', 'warn', 8000);
+      ORC.app.go('settings');
+      return;
+    }
+    var last = ORC.store.lastView();
+    ORC.app.go(views[last] && last !== 'player' ? last : 'home');
+  }
+
+  function menuGroup() {
+    var items = [
+      { id: 'home', label: 'Главная' },
+      { id: 'files', label: 'Файлы' },
+      { id: 'downloads', label: 'Загрузки' },
+      { id: 'catalog', label: 'Каталог' },
+      { id: 'search', label: 'Поиск' },
+      { id: 'settings', label: 'Настройки' },
+      { id: 'net', label: 'Сеть и диагностика' },
+      { id: 'exit', label: 'Выход' }
+    ];
+    return items;
+  }
+
+  ORC.app = {
+    /* register(name, factory) — фабрика получает params и возвращает объект экрана. */
+    register: function (name, factory) {
+      views[name] = factory;
+    },
+
+    views: function () { return views; },
+
+    go: function (name, params) {
+      var factory = views[name];
+      if (!factory) {
+        ORC.ui.toast('Экран «' + name + '» ещё не реализован', 'warn');
+        return false;
+      }
+      var layer = viewLayer();
+      if (!layer) { return false; }
+      var top = current();
+      if (top && top.instance && top.instance.unmount) {
+        try { top.instance.unmount(); } catch (e) { ORC.app.onUiError(e, 'unmount ' + top.name); }
+      }
+      ORC.ui.clear(layer);
+      ORC.focus.clear();
+      var instance = factory(params || {});
+      stack.push({ name: name, params: params || {}, instance: instance });
+      ORC.store.setLastView(name === 'player' ? 'home' : name);
+      try {
+        instance.mount(layer, params || {});
+      } catch (e) {
+        ORC.app.onUiError(e, 'mount ' + name);
+      }
+      ORC.focus.focusFirst();
+      return true;
+    },
+
+    /* replace(name, params) — заменить текущий экран (без роста стека). */
+    replace: function (name, params) {
+      if (stack.length) { stack.pop(); }
+      return ORC.app.go(name, params);
+    },
+
+    back: function () {
+      if (stack.length <= 1) { return ORC.app.exit(); }
+      var top = current();
+      if (top && top.instance && top.instance.unmount) {
+        try { top.instance.unmount(); } catch (e) { ORC.app.onUiError(e, 'unmount ' + top.name); }
+      }
+      stack.pop();
+      var layer = viewLayer();
+      ORC.ui.clear(layer);
+      ORC.focus.clear();
+      var prev = current();
+      if (prev && prev.instance) {
+        try {
+          prev.instance.mount(layer, prev.params);
+        } catch (e) {
+          ORC.app.onUiError(e, 'remount ' + prev.name);
+        }
+      }
+      ORC.focus.focusFirst();
+      return true;
+    },
+
+    /* toggleMenu(show) — боковое меню. Открытое меню — своя группа фокуса. */
+    toggleMenu: function (show) {
+      var layer = menuLayer();
+      if (!layer) { return; }
+      var wantShow = show === undefined ? layer.className.indexOf('hidden') >= 0 : show;
+      if (!wantShow) {
+        ORC.ui.clear(layer);
+        layer.className = 'hidden';
+        ORC.focus.pop('menu');
+        return;
+      }
+      ORC.ui.clear(layer);
+      layer.className = '';
+      var head = ORC.ui.el('div', 'menu-head', 'orc TV');
+      layer.appendChild(head);
+
+      var items = menuGroup();
+      var nodes = [];
+      var i;
+      for (i = 0; i < items.length; i += 1) {
+        var node = ORC.ui.el('div', 'menu-item', items[i].label);
+        node.__target = items[i].id;
+        layer.appendChild(node);
+        nodes.push(node);
+      }
+
+      var group = {
+        id: 'menu',
+        nodes: nodes,
+        onEnter: function (node) {
+          var target = node.__target;
+          ORC.app.toggleMenu(false);
+          if (target === 'exit') { ORC.app.exit(); return; }
+          if (current() && current().name === target) { return; }
+          ORC.app.go(target);
+        }
+      };
+      ORC.focus.push(group);
+      ORC.focus.focusFirst();
+    },
+
+    /* exit() — выход из приложения: при активной сессии сначала пауза и подтверждение. */
+    exit: function () {
+      var session = ORC.player.session();
+      var doExit = function () {
+        try {
+          if (window.tizen && tizen.application) {
+            tizen.application.getCurrentApplication().exit();
+          } else {
+            ORC.ui.toast('Выход доступен только на телевизоре', 'warn');
+          }
+        } catch (e) {
+          ORC.ui.toast('Не удалось выйти: ' + e.message, 'error');
+        }
+      };
+      if (session) {
+        ORC.player.pause();
+        ORC.ui.confirm('Выход из приложения', 'Просмотр будет остановлен, позиция сохранится.', doExit);
+        return true;
+      }
+      ORC.ui.confirm('Выход из приложения', 'Закрыть orc TV?', doExit);
+      return true;
+    },
+
+    /* onUiError(err, where) — ошибки интерфейса: тост + отправка на сервер, если есть сессия. */
+    onUiError: function (err, where) {
+      var message = err && err.message ? err.message : String(err);
+      var line = err && err.line ? (' строка ' + err.line) : '';
+      if (window.console && console.warn) { console.warn('UI error [' + where + ']: ' + message + line); }
+      ORC.ui.toast('Ошибка интерфейса (' + where + '): ' + message, 'error');
+      var session = ORC.player.session();
+      if (session) {
+        ORC.api.playError(session, {
+          code: 'UI_ERROR',
+          message: message,
+          details: { where: where, line: err && err.line ? err.line : 0, source: err && err.source ? err.source : '' }
+        }).catch(function () { /* отчёт не должен порождать новые ошибки */ });
+      }
+    },
+
+    currentView: function () { return current() ? current().name : ''; },
+    stackSize: function () { return stack.length; },
+    boot: boot
+  };
+
+  document.addEventListener('DOMContentLoaded', boot, false);
+}());

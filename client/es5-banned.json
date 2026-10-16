@@ -1,0 +1,37 @@
+{
+  "_comment": "Единственный источник списка запрещённых конструкций клиента ТВ (docs/07 §2). Читается линт-гейтом client/tools/lint-es5.js и агентом C07 харнесса tools/code-review. Значения — регулярные выражения, а не подстроки: «let » внутри «outlet » — не ES6, а script.async — свойство DOM, доступное в M47.",
+  "syntax": [
+    "=>",
+    "(?<![\\w.])async\\s+(?:function|\\()",
+    "(?<![\\w.$])await\\s+[A-Za-z_$]",
+    "\\?\\.",
+    "\\?\\?",
+    "\\.\\.\\.",
+    "\\bclass\\s+[A-Za-z_$]",
+    "\\blet\\s+[A-Za-z_$]",
+    "\\bconst\\s+[A-Za-z_$]",
+    "`"
+  ],
+  "api": [
+    "Object\\.entries",
+    "Object\\.values",
+    "Object\\.assign",
+    "\\.flat\\(",
+    "\\.flatMap\\(",
+    "\\.padStart\\(",
+    "\\.padEnd\\(",
+    "\\bResizeObserver\\b",
+    "\\bIntersectionObserver\\b",
+    "(?<!XMLHttpRequest\\.)\\bfetch\\s*\\(",
+    "\\bPromise\\.allSettled\\b",
+    "\\.includes\\("
+  ],
+  "css": [
+    ":root",
+    "var\\(--",
+    "display:\\s*grid",
+    "grid-template",
+    "position:\\s*sticky",
+    "gap:"
+  ]
+}

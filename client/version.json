@@ -1,0 +1,5 @@
+{
+  "version": "0.4.2",
+  "bundle": "packaged",
+  "comment": "Версия клиента в .wgt. Подставляется сборкой (tools/build-client.ps1 -Version) и позже — обновлением бандла с orc (ADR-9, Sprint 5)."
+}

@@ -1,0 +1,193 @@
+/* js/subs.js — собственный субтитровый оверлей (docs/07 §8).
+   setExternalSubtitlePath на Tizen 3.0 стабильно не работает, поэтому: загружаем
+   VTT (окно ±10 минут от текущей позиции), парсим регулярными выражениями без
+   DOMParser и рисуем в #subs-layer со синхронизацией раз в 250 мс. */
+(function () {
+  var ORC = (window.ORC = window.ORC || {});
+
+  var TICK_MS = 250;
+  var WINDOW_SEC = 600;      /* окно выборки сегмента субтитров (±10 мин) */
+
+  var cues = [];
+  var trackUrl = '';
+  var timer = null;
+  var getTime = null;
+  var delaySec = 0;
+  var loadedFrom = 0;
+  var loadedTo = 0;
+  var lastKey = '';
+
+  function subsLayer() { return document.getElementById('subs-layer'); }
+
+  /* parseVTT(text) → [{start, end, text}] */
+  function parseVTT(text) {
+    var out = [];
+    if (!text) { return out; }
+    var blocks = String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n\n');
+    var i;
+    for (i = 0; i < blocks.length; i += 1) {
+      var lines = blocks[i].split('\n');
+      var j;
+      for (j = 0; j < lines.length; j += 1) {
+        var m = /(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/.exec(lines[j]);
+        if (!m) { continue; }
+        var start = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+        var end = Number(m[5]) * 3600 + Number(m[6]) * 60 + Number(m[7]) + Number(m[8]) / 1000;
+        var parts = lines.slice(j + 1);
+        var textPart = '';
+        var k;
+        for (k = 0; k < parts.length; k += 1) {
+          if (!parts[k].length) { break; }
+          textPart = textPart ? textPart + ' ' + parts[k] : parts[k];
+        }
+        /* Убираем разметку: ASS-оформление сервер теряет сам, а теги <i>/<b> и
+           фигурные вставки стилей оверлею не нужны. */
+        textPart = textPart.replace(/<[^>]+>/g, '').replace(/\{[^}]*\}/g, '').replace(/\s+/g, ' ');
+        textPart = textPart.replace(/^\s+|\s+$/g, '');
+        if (textPart) { out.push({ start: start, end: end, text: textPart }); }
+        break;
+      }
+    }
+    return out;
+  }
+
+  function activeAt(sec) {
+    var out = [];
+    var i;
+    for (i = 0; i < cues.length; i += 1) {
+      if (sec >= cues[i].start + delaySec && sec <= cues[i].end + delaySec) { out.push(cues[i].text); }
+    }
+    return out;
+  }
+
+  function render(linesList) {
+    var key = linesList.join('\u0001');
+    if (key === lastKey) { return; }
+    lastKey = key;
+    var layer = subsLayer();
+    if (!layer) { return; }
+    ORC.ui.clear(layer);
+    var i;
+    for (i = 0; i < linesList.length; i += 1) {
+      var line = ORC.ui.el('div', 'subs-line', linesList[i]);
+      var settings = ORC.store.settings();
+      if (settings.subsBg === false) { line.className = 'subs-line subs-bg-off'; }
+      layer.appendChild(line);
+    }
+  }
+
+  function tick() {
+    if (!getTime || !cues.length) { return; }
+    var pos = getTime();
+    /* Сегментная догрузка: подошли к краю окна — просим следующий кусок. */
+    if (trackUrl && (pos > loadedTo - 60) && loadedTo > 0) {
+      load(trackUrl, Math.floor(pos), Math.floor(pos) + WINDOW_SEC, true);
+    }
+    render(activeAt(pos));
+  }
+
+  function startTimer() {
+    if (timer) { return; }
+    timer = window.setInterval(tick, TICK_MS);
+  }
+
+  function stopTimer() {
+    if (timer) { window.clearInterval(timer); timer = null; }
+  }
+
+  function withWindow(url, fromSec, toSec) {
+    if (fromSec === undefined || fromSec === null) { return url; }
+    var sep = url.indexOf('?') >= 0 ? '&' : '?';
+    return url + sep + 'from=' + fromSec + '&to=' + toSec;
+  }
+
+  /* load(url, fromSec, toSec, append) — загрузить и распарсить VTT. */
+  function load(url, fromSec, toSec, append) {
+    if (!url) { return Promise.resolve(0); }
+    if (!append) {
+      trackUrl = url;
+      loadedFrom = fromSec || 0;
+      loadedTo = toSec || 0;
+    }
+    var target = withWindow(append ? trackUrl : url, fromSec, toSec);
+    return ORC.api.text(target).then(function (text) {
+      var parsed = parseVTT(text);
+      if (append) {
+        cues = cues.concat(parsed);
+        loadedTo = toSec || loadedTo;
+      } else {
+        cues = parsed;
+        if (toSec) { loadedTo = toSec; }
+      }
+      ORC.ui.toast('Субтитры: ' + parsed.length + ' ' + ORC.ui.plural(parsed.length, 'строка', 'строки', 'строк'), 'info', 2500);
+      return parsed.length;
+    }).catch(function (err) {
+      ORC.ui.toast('Не удалось загрузить субтитры: ' + ORC.err(err), 'warn');
+      return 0;
+    });
+  }
+
+  ORC.subs = {
+    parseVTT: parseVTT,
+    activeAt: activeAt,
+
+    /* attach(session, subsList) — запомнить дорожки из ответа /play. */
+    attach: function (session, subsList) {
+      ORC.subs.tracks = subsList || [];
+      ORC.subs.session = session || '';
+      var settings = ORC.store.settings();
+      var want = settings.subsLang || '';
+      if (!want || want === 'off') { ORC.subs.clear(); return; }
+      var i;
+      for (i = 0; i < ORC.subs.tracks.length; i += 1) {
+        if (ORC.subs.tracks[i].lang === want) {
+          ORC.subs.select(ORC.subs.tracks[i]);
+          return;
+        }
+      }
+      if (ORC.subs.tracks.length && ORC.subs.tracks[0].default) { ORC.subs.select(ORC.subs.tracks[0]); }
+    },
+
+    tracks: [],
+    session: '',
+
+    /* select(track) — включить дорожку {lang, url}. */
+    select: function (track) {
+      if (!track || !track.url) { ORC.subs.clear(); return; }
+      cues = [];
+      lastKey = '';
+      load(track.url, 0, WINDOW_SEC, false).then(function () { startTimer(); });
+      startTimer();
+    },
+
+    /* start(getTimeFn) — начать синхронизацию с плеером (getCurrentTime). */
+    start: function (getTimeFn) {
+      getTime = getTimeFn;
+      delaySec = ORC.store.settings().subsDelaySec || 0;
+      startTimer();
+    },
+
+    stop: stopTimer,
+
+    /* setDelay(sec) — смещение −5…+5 с из настроек. */
+    setDelay: function (sec) {
+      delaySec = Math.max(-5, Math.min(5, Number(sec) || 0));
+      lastKey = '';
+      ORC.store.saveSettings({ subsDelaySec: delaySec });
+    },
+
+    /* applyStyle() — пересобрать тему и перерисовать строки. */
+    applyStyle: function () {
+      ORC.theme.applyFromSettings(ORC.store.settings());
+      lastKey = '';
+    },
+
+    clear: function () {
+      cues = [];
+      lastKey = '';
+      stopTimer();
+      var layer = subsLayer();
+      if (layer) { ORC.ui.clear(layer); }
+    }
+  };
+}());

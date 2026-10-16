@@ -1,0 +1,253 @@
+/* views/downloads.js — раздачи: прогресс, скорости, сиды/пиры, выбор файла (docs/07 §5).
+   Данные — GET /api/v1/torrents (массив раздач, docs/08 §4), детали файлов —
+   GET /api/v1/torrents/{hash}. Список обновляется раз в 3 с, пока экран открыт. */
+(function () {
+  var ORC = window.ORC;
+
+  var REFRESH_MS = 3000;
+
+  function playTorrentFile(hash, f, title) {
+    var fileId = f.id !== undefined ? f.id : f.fileId;
+    ORC.api.torrentPreload(hash, fileId, 60).catch(function () { /* preload не критичен */ });
+    ORC.playback.start(
+      { type: 'torrent', hash: hash, fileId: fileId },
+      { title: title || f.path || f.name || '' }
+    );
+  }
+
+  function isVideoName(name) {
+    var lower = String(name || '').toLowerCase();
+    var exts = ['.mkv', '.mp4', '.avi', '.ts', '.m4v', '.mov'];
+    var i;
+    for (i = 0; i < exts.length; i += 1) {
+      if (lower.length > exts[i].length && lower.indexOf(exts[i], lower.length - exts[i].length) >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  ORC.app.register('downloads', function (params) {
+    var view = null;
+    var torrents = [];
+    var list = null;
+    var timer = null;
+    var lastTotal = { down: 0, up: 0 };
+
+    function sum() {
+      var down = 0;
+      var up = 0;
+      var i;
+      for (i = 0; i < torrents.length; i += 1) {
+        down += torrents[i].downBps || 0;
+        up += torrents[i].upBps || 0;
+      }
+      lastTotal = { down: down, up: up };
+    }
+
+    function render(layer) {
+      ORC.ui.clear(layer);
+      var screen = ORC.ui.el('div', 'screen');
+      screen.appendChild(ORC.ui.el('div', 'screen-title', 'Загрузки'));
+      var sub = ORC.ui.el('div', 'screen-subtitle', '');
+      sub.__live = true;
+      screen.appendChild(sub);
+      screen.__sub = sub;
+
+      var box = ORC.ui.el('div', 'list');
+      screen.appendChild(box);
+      layer.appendChild(screen);
+
+      list = ORC.ui.List(box, {
+        id: 'downloads',
+        window: 14,
+        emptyText: 'Активных раздач нет. Добавьте magnet через веб-морду orc или поиск.',
+        render: function (t) {
+          var node = ORC.ui.el('div', '');
+          node.appendChild(ORC.ui.el('span', '', t.title || t.hash));
+          var meta = ORC.ui.el('div', 'item-meta',
+            (t.state || '') + ' · ' + Math.round((t.progress || 0) * 100) + ' % · ↓ ' +
+            ORC.ui.formatSpeed(t.downBps) + ' · ↑ ' + ORC.ui.formatSpeed(t.upBps) +
+            ' · сиды ' + (t.seeds || 0) + ' / пиры ' + (t.peers || 0) +
+            (t.files && t.files.length ? ' · файлов ' + t.files.length : ''));
+          node.appendChild(meta);
+          var bar = ORC.ui.progressBar(Math.round((t.progress || 0) * 100),
+            (t.progress || 0) >= 0.999 ? '' : ((t.state === 'error' || t.state === 'metadata') ? 'warn' : ''));
+          node.appendChild(bar);
+          return node;
+        },
+        onEnter: function (t) { open(t); },
+        onKey: function (code, t) { return hotkeys(code, t); }
+      });
+      ORC.focus.push(list.group);
+
+      if (params && params.hash) {
+        var i;
+        var idx = 0;
+        for (i = 0; i < torrents.length; i += 1) {
+          if (torrents[i].hash === params.hash) { idx = i; }
+        }
+        if (torrents.length) { list.focusIndex(idx); }
+      }
+    }
+
+    function updateSub() {
+      var screen = document.querySelector('.screen');
+      if (!screen || !screen.__sub) { return; }
+      screen.__sub.textContent = 'раздач: ' + torrents.length +
+        ' · ↓ ' + ORC.ui.formatSpeed(lastTotal.down) + ' · ↑ ' + ORC.ui.formatSpeed(lastTotal.up);
+    }
+
+    function load() {
+      return ORC.api.torrents().then(function (res) {
+        torrents = res && res.length !== undefined ? res : ((res && res.torrents) || []);
+        sum();
+        updateSub();
+        if (list) { list.setItems(torrents); }
+      }).catch(function (err) {
+        ORC.ui.spinner(false);
+        if (list) { list.setItems([]); list.setEmpty('Торрент-мотор недоступен: ' + ORC.err(err)); }
+      });
+    }
+
+    function startTimer() {
+      stopTimer();
+      timer = window.setInterval(function () { load(); }, REFRESH_MS);
+    }
+
+    function stopTimer() {
+      if (timer) { window.clearInterval(timer); timer = null; }
+    }
+
+    /* open(t) — детали раздачи: выбрать файл для просмотра. */
+    function open(t) {
+      if (!t) { return; }
+      ORC.ui.spinner(true);
+      ORC.api.torrentGet(t.hash).then(function (details) {
+        ORC.ui.spinner(false);
+        var files = (details && details.files) || t.files || [];
+        chooseFile(t, files);
+      }).catch(function (err) {
+        ORC.ui.spinner(false);
+        ORC.ui.toast('Не удалось получить файлы раздачи: ' + ORC.err(err), 'error');
+      });
+    }
+
+    function chooseFile(t, files) {
+      var video = [];
+      var i;
+      for (i = 0; i < files.length; i += 1) {
+        var name = files[i].path || files[i].name || '';
+        if (isVideoName(name)) { video.push(files[i]); }
+      }
+      if (!video.length) {
+        ORC.ui.toast('В раздаче нет видеофайлов (или метаданные ещё не получены)', 'warn');
+        return;
+      }
+      if (video.length === 1) {
+        playFile(t, video[0]);
+        return;
+      }
+      /* Несколько видеофайлов (сезон сериала) — отдельный экран выбора:
+         Back вернёт к списку раздач, а не выкинет из экрана. */
+      ORC.app.go('torrent-files', { hash: t.hash, title: t.title || t.hash, files: video });
+    }
+
+    function playFile(t, f) { playTorrentFile(t.hash, f, t.title); }
+
+    function hotkeys(code, t) {
+      var C = ORC.keys.CODES;
+      if (code === C.TOOLS && t) {
+        ORC.ui.modal({
+          title: t.title || t.hash,
+          text: 'Удалить раздачу вместе с кэшем файлов?',
+          actions: [
+            { label: 'Только из списка', onSelect: function () { remove(t, false); } },
+            { label: 'Удалить с кэшем', primary: true, onSelect: function () { remove(t, true); } },
+            { label: 'Отмена' }
+          ]
+        });
+        return true;
+      }
+      if (code === C.INFO) { load(); return true; }
+      return false;
+    }
+
+    function remove(t, withCache) {
+      ORC.api.torrentDelete(t.hash, withCache).then(function () {
+        ORC.ui.toast('Раздача удалена' + (withCache ? ' вместе с кэшем' : ''), 'info');
+        load();
+      }).catch(function (err) {
+        ORC.ui.toast('Не удалось удалить: ' + ORC.err(err), 'error');
+      });
+    }
+
+    view = {
+      title: 'Загрузки',
+      mount: function (layer) {
+        render(layer);
+        ORC.ui.spinner(true);
+        load().then(function () { ORC.ui.spinner(false); });
+        startTimer();
+      },
+      unmount: function () {
+        stopTimer();
+        ORC.focus.pop(list && list.group ? list.group.id : 'list-downloads');
+      },
+      refresh: load,
+      onKey: function (code) {
+        var C = ORC.keys.CODES;
+        if (code === C.TOOLS || code === C.INFO) { return hotkeys(code, currentTorrent()); }
+        return false;
+      }
+    };
+
+    function currentTorrent() {
+      var node = ORC.focus.current();
+      if (!node || node.__index === undefined) { return null; }
+      return torrents[node.__index] || null;
+    }
+
+    return view;
+  });
+
+  /* Второй экран модуля: файлы одной раздачи (docs/07 §5, «Карточка/Загрузки»). */
+  ORC.app.register('torrent-files', function (params) {
+    var files = (params && params.files) || [];
+    var hash = (params && params.hash) || '';
+    var list = null;
+
+    return {
+      title: 'Файлы раздачи',
+      mount: function (layer) {
+        ORC.ui.clear(layer);
+        var screen = ORC.ui.el('div', 'screen');
+        screen.appendChild(ORC.ui.el('div', 'screen-title', (params && params.title) || hash));
+        screen.appendChild(ORC.ui.el('div', 'screen-subtitle',
+          'выберите файл для просмотра · BACK — к списку раздач'));
+        var box = ORC.ui.el('div', 'list');
+        screen.appendChild(box);
+        layer.appendChild(screen);
+
+        list = ORC.ui.List(box, {
+          id: 'torrent-files',
+          window: 14,
+          emptyText: 'Видеофайлов в раздаче нет',
+          render: function (f) {
+            var node = ORC.ui.el('div', '');
+            node.appendChild(ORC.ui.el('span', '', f.path || f.name || ('файл ' + f.id)));
+            node.appendChild(ORC.ui.el('div', 'item-meta', f.size ? ORC.ui.formatSize(f.size) : 'размер неизвестен'));
+            return node;
+          },
+          onEnter: function (f) { playTorrentFile(hash, f, f.path || f.name); }
+        });
+        list.setItems(files);
+        ORC.focus.push(list.group);
+        ORC.focus.focusFirst();
+      },
+      unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : 'list-torrent-files'); },
+      refresh: function () {},
+      onKey: function () { return false; }
+    };
+  });
+}());

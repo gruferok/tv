@@ -1,0 +1,498 @@
+/* js/player.js — обёртка над webapis.avplay (docs/07 §7).
+   Жизненный цикл: POST /play → open → setListener → prepareAsync → onprepared →
+   setCurrentTime(start) → play; heartbeat каждые 10 с; seek только с ожиданием
+   oncurrentplaytime; смена режима — это stop() → новый /play → open() (AVPlay
+   не меняет кодек/поток на лету). */
+(function () {
+  var ORC = (window.ORC = window.ORC || {});
+
+  var HEARTBEAT_MS = 10000;
+  var PROGRESS_EVERY_MS = 30000;
+  var PREPARE_TIMEOUT_MS = 20000;
+  var SEEK_RETRY_MS = 500;
+  var SEEK_TRIES = 3;
+  var READY_RETRY_MS = 4000;      /* повтор /play при 424 SOURCE_NOT_READY */
+  var READY_MAX_MS = 40000;
+
+  /* Коды ошибок AVPlay → человеческий текст (docs/07 §7, таблица ошибок). */
+  var AVPLAY_ERRORS = {
+    PLAYER_ERROR_INVALID_PARAMETER: 'Некорректный запрос к плееру (сообщите в диагностику)',
+    PLAYER_ERROR_NOT_SUPPORTED_FILE: 'Формат не поддерживается телевизором — попробуем другой режим',
+    PLAYER_ERROR_INVALID_OPERATION: 'Плеер занят другой операцией — повторите',
+    PLAYER_ERROR_RESOURCE_LIMIT: 'Не хватает ресурсов ТВ — уменьшите качество',
+    PLAYER_ERROR_PERMISSION_DENIED: 'Доступ к потоку запрещён',
+    PLAYER_ERROR_CONNECTION_FAILED: 'Не удалось подключиться к потоку (сеть)',
+    PLAYER_ERROR_CONNECT_TIMEOUT: 'Таймаут подключения к потоку (сеть)',
+    PLAYER_ERROR_NOT_SUPPORTED_FORMAT: 'Формат потока не поддержан — нужен другой режим',
+    PLAYER_ERROR_NOT_AVAILABLE: 'Поток недоступен',
+    PLAYER_ERROR_INVALID_STATE: 'Плеер в неподходящем состоянии (перезапускаю сессию)'
+  };
+
+  var listeners = { state: [], time: [], error: [], ended: [], buffer: [] };
+  var state = 'idle';
+  var session = null;
+  var plan = null;            /* ответ /play целиком */
+  var position = 0;           /* последняя известная позиция, сек */
+  var duration = 0;
+  var buffered = 0;
+  var dropped = 0;
+  var buffering = false;
+  var heartbeatTimer = null;
+  var progressTimer = null;
+  var lastTimeTick = 0;
+  var seekWaiter = null;
+  var prepareTimer = null;
+  var avplayAvailable = null;
+  var currentSource = null;
+
+  /* avplay() — есть ли AVPlay вообще (на ПК в браузере его нет: экран плеера
+     сообщит об этом вместо чёрного кадра). */
+  function avplay() {
+    if (avplayAvailable === null) {
+      avplayAvailable = !!(window.webapis && window.webapis.avplay);
+    }
+    return avplayAvailable ? window.webapis.avplay : null;
+  }
+
+  function emit(kind, payload) {
+    var list = listeners[kind] || [];
+    var i;
+    for (i = 0; i < list.length; i += 1) {
+      try {
+        list[i](payload);
+      } catch (e) {
+        if (window.console && console.warn) { console.warn('player listener: ' + e.message); }
+      }
+    }
+  }
+
+  function setState(next, note) {
+    if (state === next) { return; }
+    state = next;
+    emit('state', { state: state, note: note || '' });
+  }
+
+  function nowMs() { return new Date().getTime(); }
+
+  function humanError(code, extra) {
+    var text = AVPLAY_ERRORS[code] || ('Ошибка плеера: ' + (code || 'неизвестно'));
+    if (extra) { text = text + ' (' + extra + ')'; }
+    return text;
+  }
+
+  function reportError(code, message, details) {
+    if (!session) { return; }
+    var body = { code: code, message: message, details: details || {} };
+    try {
+      ORC.api.playError(session, body);
+    } catch (e) { /* отчёт об ошибке не должен сам ломать плеер */ }
+  }
+
+  /* ---- AVPlay-события ---- */
+
+  function makeListener(onPrepared) {
+    return {
+      onprepared: function () {
+        if (onPrepared) { onPrepared(); }
+      },
+      onbufferingstart: function () {
+        buffering = true;
+        setState('buffering');
+        emit('buffer', { percent: 0 });
+      },
+      onbufferingprogress: function (percent) {
+        emit('buffer', { percent: percent || 0 });
+      },
+      onbufferingcomplete: function () {
+        buffering = false;
+        if (state === 'buffering') { setState('playing'); }
+        emit('buffer', { percent: 100 });
+      },
+      oncurrentplaytime: function (ms) {
+        position = (ms || 0) / 1000;
+        if (seekWaiter) { seekWaiter(position); }
+        /* на экране обновляем прогресс не чаще 1 Гц — экономим CPU ТВ */
+        if (nowMs() - lastTimeTick > 1000) {
+          lastTimeTick = nowMs();
+          emit('time', { position: position, duration: duration });
+        }
+      },
+      onstreamcompleted: function () {
+        ORC.store.clearResume(resumeKey(currentSource));
+        setState('ended');
+        emit('ended', { position: position, duration: duration });
+        stopHeartbeat();
+        stopProgress();
+      },
+      onerror: function (err) {
+        var code = err && err.name ? err.name : 'PLAYER_ERROR_UNKNOWN';
+        var message = humanError(code, err && err.message ? err.message : '');
+        setState('error', message);
+        reportError(code, message, { mode: plan ? plan.mode : '', position: position });
+        emit('error', { code: code, message: message, position: position });
+      },
+      onevent: function (type, data) {
+        if (window.console && console.log) { console.log('avplay event ' + type + ': ' + data); }
+      }
+    };
+  }
+
+  /* resumeKey(source) — ключ локальной позиции: «продолжить» должно работать
+     даже если сервер перезапустится или ТВ потеряет связь (docs/07 §7 п.8). */
+  function resumeKey(source) {
+    if (!source) { return ''; }
+    if (source.type === 'torrent') { return 't:' + (source.hash || '') + ':' + (source.fileId || 0); }
+    return 'f:' + (source.id || '');
+  }
+
+  /* ---- сеть: /play, heartbeat, прогресс ---- */
+
+  function requestPlay(source, startPositionSec, opts) {
+    var req = {
+      source: source,
+      startPositionSec: startPositionSec || 0
+    };
+    if (opts && opts.audioTrack !== undefined) { req.audioTrack = opts.audioTrack; }
+    if (opts && opts.subsTrack) { req.subsTrack = opts.subsTrack; }
+    /* Профиль качества («До 1080p», «Экономия») сервер учитывает сам — в /play
+       передаётся только источник и стартовая позиция, как в docs/08 §5. */
+    return ORC.api.play(req);
+  }
+
+  function playWithReadyRetry(source, startPositionSec, opts, waitedMs) {
+    return requestPlay(source, startPositionSec, opts).catch(function (err) {
+      var isReady = err && (err.code === 'SOURCE_NOT_READY' || err.code === 'TORRENT_NO_PIECES');
+      if (isReady && waitedMs < READY_MAX_MS) {
+        setState('preparing', 'Ждём первых секунд потока…');
+        return new Promise(function (resolve) {
+          window.setTimeout(function () {
+            resolve(playWithReadyRetry(source, startPositionSec, opts, waitedMs + READY_RETRY_MS));
+          }, READY_RETRY_MS);
+        });
+      }
+      throw err;
+    });
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat();
+    heartbeatTimer = window.setInterval(function () {
+      if (!session) { return; }
+      ORC.api.heartbeat(session, {
+        positionSec: position,
+        bufferedSec: buffered,
+        droppedFrames: dropped,
+        state: state
+      }).then(function (res) {
+        if (!res || res.action === 'none') { return; }
+        if (res.action === 'switch_mode') {
+          switchMode(res.reason || 'сервер просит другой режим');
+        } else if (res.action === 'stop') {
+          ORC.ui.toast('Сервер остановил сессию: ' + (res.reason || 'причина не указана'), 'warn');
+          close('server');
+        }
+      }).catch(function (err) {
+        /* Нет связи — это не повод ронять просмотр, но пользователю сообщаем один раз. */
+        if (ORC.api.authFailed) {
+          ORC.ui.toast(ORC.err(err), 'error');
+        }
+      });
+    }, HEARTBEAT_MS);
+  }
+
+  function stopHeartbeat() {
+    if (heartbeatTimer) { window.clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  }
+
+  function startProgress() {
+    stopProgress();
+    progressTimer = window.setInterval(function () {
+      if (!session || position <= 0) { return; }
+      saveLocalPosition();
+      ORC.api.progress([{
+        session: session,
+        positionSec: position,
+        durationSec: duration,
+        state: state
+      }]).catch(function () { /* прогресс дошлётся следующим батчем */ });
+    }, PROGRESS_EVERY_MS);
+  }
+
+  function stopProgress() {
+    if (progressTimer) { window.clearInterval(progressTimer); progressTimer = null; }
+  }
+
+  /* saveLocalPosition() — позиция на самом ТВ: работает и без сервера. */
+  function saveLocalPosition() {
+    var key = resumeKey(currentSource);
+    if (!key || position <= 0) { return; }
+    if (duration > 0 && position > duration - 30) {
+      ORC.store.clearResume(key);   /* почти досмотрели — «продолжить» не нужно */
+      return;
+    }
+    ORC.store.setResume(key, position, duration);
+  }
+
+  /* ---- открытие/переоткрытие сессии ---- */
+
+  function openStream(streamUrl, startPositionSec) {
+    if (!avplay()) {
+      setState('error', 'AVPlay недоступен (запустите приложение на телевизоре)');
+      emit('error', { code: 'NO_AVPLAY', message: 'AVPlay недоступен', position: startPositionSec || 0 });
+      return Promise.reject(new ORC.api.ApiError(0, 'NO_AVPLAY', 'AVPlay недоступен'));
+    }
+    return new Promise(function (resolve, reject) {
+      var finished = false;
+      function fail(message) {
+        if (finished) { return; }
+        finished = true;
+        if (prepareTimer) { window.clearTimeout(prepareTimer); }
+        reject(new Error(message));
+      }
+
+      prepareTimer = window.setTimeout(function () {
+        fail('AVPlay не подготовил поток за ' + (PREPARE_TIMEOUT_MS / 1000) + ' с');
+      }, PREPARE_TIMEOUT_MS);
+
+      try {
+        webapis.avplay.open(streamUrl);
+        if (webapis.avplay.setDisplayRect) { webapis.avplay.setDisplayRect(0, 0, 1920, 1080); }
+        webapis.avplay.setListener(makeListener(function () {
+          if (finished) { return; }
+          finished = true;
+          if (prepareTimer) { window.clearTimeout(prepareTimer); }
+          try {
+            if (startPositionSec > 0) {
+              webapis.avplay.setCurrentTime(Math.floor(startPositionSec * 1000));
+            }
+            webapis.avplay.play();
+            setState('playing');
+          } catch (e) {
+            reject(new Error('AVPlay play: ' + e.message));
+            return;
+          }
+          resolve(true);
+        }));
+        /* prepareAsync() запускает подготовку; onprepared придёт в слушатель выше. */
+        webapis.avplay.prepareAsync();
+      } catch (e) {
+        fail('AVPlay: ' + e.message);
+      }
+    });
+  }
+
+  /* ---- публичный интерфейс ---- */
+
+  function stopAvplay() {
+    if (!avplay()) { return; }
+    try {
+      if (!webapis.avplay.getState || webapis.avplay.getState() !== 'IDLE') {
+        webapis.avplay.stop();
+      }
+    } catch (e) { /* уже остановлен */ }
+    try {
+      if (webapis.avplay.close) { webapis.avplay.close(); }
+    } catch (e) { /* нечего закрывать */ }
+  }
+
+  function startSession(source, opts) {
+    opts = opts || {};
+    currentSource = source;
+    var resumeFrom = opts.startPositionSec || 0;
+    if (!resumeFrom) {
+      var local = ORC.store.resume(resumeKey(source));
+      if (local && local.pos > 5) {
+        resumeFrom = local.pos;
+        ORC.ui.toast('Продолжаю с ' + ORC.ui.formatTime(local.pos), 'info', 3000);
+      }
+    }
+    setState('preparing', 'Отправляю запрос на сервер…');
+    return playWithReadyRetry(source, resumeFrom, opts, 0).then(function (res) {
+      if (!res || !res.stream) {
+        throw new ORC.api.ApiError(500, 'BAD_PLAY_RESPONSE', 'Сервер не вернул поток');
+      }
+      plan = res;
+      session = res.session;
+      duration = res.durationSec || 0;
+      position = res.startPositionSec || resumeFrom;
+      if (ORC.subs && res.subs) { ORC.subs.attach(res.session, res.subs); }
+      setState('preparing', res.mode === 'direct' ? 'Готовлю поток…' : 'Подготавливаю поток (' + res.mode + ')…');
+      return openStream(res.stream, position).then(function () {
+        startHeartbeat();
+        startProgress();
+        return plan;
+      });
+    });
+  }
+
+  /* switchMode(reason) — AVPlay не меняет кодек/поток на лету, поэтому жёсткая
+     последовательность docs/07 §7 п.7: stop() → POST /play с той же позицией →
+     открытие нового потока (open в openStream) → play(). */
+  function switchMode(reason) {
+    var at = position;
+    var src = currentSource;
+    if (!src) { return Promise.resolve(false); }
+    ORC.ui.toast('Перестраиваю поток: ' + reason, 'warn');
+    stopHeartbeat();
+    stopProgress();
+    stopAvplay();                             /* avplay.stop() — закрываем старый поток */
+    var prev = session;
+    session = null;
+    if (prev) { ORC.api.stop(prev, at).catch(function () { /* сессия всё равно закрыта */ }); }
+    setState('preparing', 'Перестраиваю поток…');
+
+    return requestPlay(src, at, {}).then(function (res) {
+      plan = res;
+      session = res.session;
+      duration = res.durationSec || 0;
+      position = res.startPositionSec || at;
+      return openStream(res.stream, position); /* новый поток на той же позиции */
+    }).then(function () {
+      startHeartbeat();
+      startProgress();
+      return true;
+    }).catch(function (err) {
+      setState('error', ORC.err(err));
+      ORC.ui.toast('Не удалось перестроить поток: ' + ORC.err(err), 'error');
+      throw err;
+    });
+  }
+
+  function seekTo(targetSec) {
+    if (!avplay() || !session) { return Promise.resolve(false); }
+    var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
+    var tries = 0;
+
+    function attempt() {
+      tries += 1;
+      return new Promise(function (resolve) {
+        var done = false;
+        seekWaiter = function (pos) {
+          if (done) { return; }
+          if (Math.abs(pos - target) <= 2) {
+            done = true;
+            seekWaiter = null;
+            position = pos;
+            resolve(true);
+          }
+        };
+        try {
+          webapis.avplay.setCurrentTime(Math.floor(target * 1000));
+        } catch (e) {
+          seekWaiter = null;
+          resolve(false);
+          return;
+        }
+        window.setTimeout(function () {
+          if (done) { return; }
+          done = true;
+          seekWaiter = null;
+          if (tries < SEEK_TRIES) {
+            resolve(attempt());
+          } else {
+            resolve(false);
+          }
+        }, SEEK_RETRY_MS);
+      });
+    }
+
+    setState('buffering', 'Перематываю…');
+    return attempt().then(function (ok) {
+      setState(state === 'paused' ? 'paused' : 'playing');
+      if (ok) { emit('time', { position: position, duration: duration }); }
+      return ok;
+    });
+  }
+
+  function close(reason) {
+    stopHeartbeat();
+    stopProgress();
+    saveLocalPosition();
+    var at = position;
+    var prev = session;
+    session = null;
+    stopAvplay();
+    setState('idle', reason || '');
+    if (prev && at > 0) {
+      ORC.api.stop(prev, at).catch(function () { /* оффлайн-остановка не критична */ });
+    }
+    if (ORC.subs) { ORC.subs.clear(); }
+    return Promise.resolve(true);
+  }
+
+  ORC.player = {
+    HEARTBEAT_MS: HEARTBEAT_MS,
+    AVPLAY_ERRORS: AVPLAY_ERRORS,
+
+    /* start(source, opts) — основной вход: {type:'file'|'torrent', id|hash+fileId}. */
+    start: function (source, opts) {
+      if (!avplay()) {
+        ORC.ui.toast('Плеер доступен только на телевизоре (нет webapis.avplay)', 'error');
+        return Promise.reject(new Error('AVPlay недоступен'));
+      }
+      stopAvplay();
+      return startSession(source, opts || {});
+    },
+
+    pause: function () {
+      if (!avplay()) { return false; }
+      try {
+        webapis.avplay.pause();
+        setState('paused');
+        return true;
+      } catch (e) {
+        return false;
+      }
+    },
+
+    resume: function () {
+      if (!avplay()) { return false; }
+      try {
+        webapis.avplay.play();
+        setState('playing');
+        return true;
+      } catch (e) {
+        return false;
+      }
+    },
+
+    togglePause: function () {
+      return state === 'paused' ? ORC.player.resume() : ORC.player.pause();
+    },
+
+    seek: seekTo,
+
+    /* seekBy(deltaSec) — кнопки -15/-10/+10/+30. */
+    seekBy: function (deltaSec) {
+      return seekTo(position + deltaSec);
+    },
+
+    switchMode: switchMode,
+    close: close,
+
+    /* stop() — пользователь вышел из плеера. */
+    stop: function () { return close('user'); },
+
+    state: function () { return state; },
+    session: function () { return session; },
+    plan: function () { return plan; },
+    position: function () { return position; },
+    duration: function () { return duration; },
+    buffered: function () { return buffered; },
+    setBuffered: function (v) { buffered = Number(v) || 0; },
+    setDroppedFrames: function (v) { dropped = Number(v) || 0; },
+    droppedFrames: function () { return dropped; },
+    isBuffering: function () { return buffering; },
+    humanError: humanError,
+
+    /* on(kind, fn) — kind: state|time|error|ended|buffer. Возвращает функцию отписки. */
+    on: function (kind, fn) {
+      if (!listeners[kind]) { listeners[kind] = []; }
+      listeners[kind].push(fn);
+      return function off() {
+        var i = listeners[kind].indexOf(fn);
+        if (i >= 0) { listeners[kind].splice(i, 1); }
+      };
+    }
+  };
+}());
