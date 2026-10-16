@@ -1,0 +1,175 @@
+#Requires -Version 5.1
+<#
+  build-client.ps1 — сборка клиента ТВ в .wgt (docs/07 §3, Sprint 1).
+
+  Что делает по шагам:
+    1. читает tools/tv.env: адрес ПК для allow-navigation и порты orc;
+    2. прогоняет линт-гейт ES5 — node client/tools/lint-es5.js (список запретов из client/es5-banned.json);
+    3. при ключе -Bundle собирает бандл esbuild и babel под chrome 47 и снова гоняет линт-гейт;
+    4. готовит каталог client/dist/package, подставляя версию и адрес сервера в config.xml;
+    5. пакует .wgt через tizen CLI, результат — client/dist/orc-tv.wgt.
+
+  Примеры:
+    .\tools\build-client.ps1 -Version 0.4.2
+    .\tools\build-client.ps1 -Version 0.5.0 -Bundle -Minify
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = '0.4.2',
+    [string]$Profile = 'orc',
+    [switch]$Bundle,
+    [switch]$Minify,
+    [switch]$KeepPackage
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$repoRoot  = Split-Path -Parent $PSScriptRoot
+$clientDir = Join-Path $repoRoot 'client'
+$distDir   = Join-Path $clientDir 'dist'
+$pkgDir    = Join-Path $distDir 'package'
+$wgtPath   = Join-Path $distDir 'orc-tv.wgt'
+$envFile   = Join-Path $PSScriptRoot 'tv.env'
+
+function Read-TvEnv {
+    param([string]$Path)
+    $values = @{}
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $values
+    }
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+        $trimmed = $line.Trim()
+        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) { continue }
+        $idx = $trimmed.IndexOf('=')
+        if ($idx -lt 1) { continue }
+        $key = $trimmed.Substring(0, $idx).Trim()
+        $val = $trimmed.Substring($idx + 1)
+        $comment = $val.IndexOf(' #')
+        if ($comment -ge 0) { $val = $val.Substring(0, $comment) }
+        $values[$key] = $val.Trim()
+    }
+    return $values
+}
+
+function Require-Command {
+    param([string]$Name, [string]$Hint)
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if (-not $cmd) {
+        throw "Не найдена команда '$Name'. $Hint"
+    }
+    return $cmd
+}
+
+Write-Output "== сборка клиента orc TV, версия $Version =="
+
+if (-not (Test-Path -LiteralPath $clientDir)) {
+    throw "Нет каталога client — запустите скрипт из репозитория orc."
+}
+
+$tvEnv = Read-TvEnv -Path $envFile
+if ($tvEnv.Count -eq 0) {
+    Write-Warning "tools\tv.env не найден — скопируйте tools\tv.env.example в tools\tv.env (docs\10 §1)."
+}
+$orcHost = $tvEnv['ORC_HOST']
+if (-not $orcHost) {
+    throw "В tools\tv.env не задан ORC_HOST (адрес ПК с orc из tv.env.example) — без него нельзя заполнить allow-navigation."
+}
+$allowNavigation = 'http://' + $orcHost
+
+# --- шаг 2: линт-гейт ES5 (обязателен всегда) ---
+Require-Command -Name 'node' -Hint 'Установите Node.js 18+ для сборки клиента.' | Out-Null
+$lint = Join-Path $clientDir 'tools\lint-es5.js'
+& node $lint $clientDir
+if ($LASTEXITCODE -ne 0) {
+    throw "Линт-гейт ES5 не пройден — сборка остановлена (docs\07 §2)."
+}
+Write-Output 'ES5-гейт: пройден'
+
+# --- шаг 3: сборка бандла, если попросили ---
+if ($Bundle) {
+    Require-Command -Name 'npm' -Hint 'Нужен npm для esbuild/babel (client/package.json).' | Out-Null
+    Push-Location $clientDir
+    try {
+        if (-not (Test-Path -LiteralPath (Join-Path $clientDir 'node_modules'))) {
+            Write-Output 'npm install (первый раз, может занять минуту)'
+            & npm install --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'npm install завершился с ошибкой.' }
+        }
+        $esbuildArgs = @('esbuild', 'loader.js', '--bundle', '--format=iife', '--target=chrome47',
+                         '--outfile=dist/bundle.js')
+        if ($Minify) { $esbuildArgs += '--minify' }
+        & npx @esbuildArgs
+        if ($LASTEXITCODE -ne 0) { throw 'esbuild завершился с ошибкой.' }
+        & npx babel dist/bundle.js --out-file dist/bundle.es5.js --presets @babel/preset-env
+        if ($LASTEXITCODE -ne 0) { throw 'babel завершился с ошибкой.' }
+        & node $lint $clientDir
+        if ($LASTEXITCODE -ne 0) { throw 'Линт-гейт не пройден после сборки бандла.' }
+    } finally {
+        Pop-Location
+    }
+    Write-Output 'Бандл собран: client\dist\bundle.es5.js'
+}
+
+# --- шаг 4: подготовка каталога пакета ---
+if (Test-Path -LiteralPath $pkgDir) { Remove-Item -LiteralPath $pkgDir -Recurse -Force }
+New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
+
+$copyMap = @(
+    @{ From = 'index.html';    To = 'index.html' },
+    @{ From = 'loader.js';     To = 'loader.js' },
+    @{ From = 'css';           To = 'css' },
+    @{ From = 'js';            To = 'js' },
+    @{ From = 'assets';        To = 'assets' },
+    @{ From = 'config.xml';    To = 'config.xml' },
+    @{ From = 'version.json';  To = 'version.json' }
+)
+foreach ($item in $copyMap) {
+    $src = Join-Path $clientDir $item.From
+    if (-not (Test-Path -LiteralPath $src)) {
+        Write-Warning "в client нет $($item.From) — пропускаю"
+        continue
+    }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $pkgDir $item.To) -Recurse -Force
+}
+
+# Если бандл собран — кладём его рядом, загрузчик подхватит в Sprint 5 (ADR-9).
+$bundleFile = Join-Path $distDir 'bundle.es5.js'
+if (Test-Path -LiteralPath $bundleFile) {
+    Copy-Item -LiteralPath $bundleFile -Destination (Join-Path $pkgDir 'js\bundle.es5.js') -Force
+}
+
+# Подстановка версии и адреса сервера в манифест (docs/07 §3).
+$configPath = Join-Path $pkgDir 'config.xml'
+$configText = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8
+$configText = $configText.Replace('__VERSION__', $Version).Replace('__ORC_HOST__', $allowNavigation)
+Set-Content -LiteralPath $configPath -Value $configText -Encoding UTF8 -NoNewline
+if ($configText.Contains('__VERSION__') -or $configText.Contains('__ORC_HOST__')) {
+    throw 'В config.xml остались неподставленные заглушки — проверьте шаблон.'
+}
+$versionJson = Join-Path $pkgDir 'version.json'
+Set-Content -LiteralPath $versionJson -Encoding UTF8 -Value ('{"version":"' + $Version + '","host":"' + $orcHost + '"}')
+Write-Output "Пакет подготовлен: $pkgDir (allow-navigation $allowNavigation)"
+
+# --- шаг 5: упаковка .wgt ---
+Require-Command -Name 'tizen' -Hint 'Установите Tizen Studio CLI и создайте профиль подписи (см. docs\10 §1).' | Out-Null
+Push-Location $distDir
+try {
+    & tizen package -t wgt -s $Profile -- $pkgDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "tizen package не смог собрать .wgt (профиль '$Profile' создан? сертификат партнёра установлен?)."
+    }
+} finally {
+    Pop-Location
+}
+
+$produced = Get-ChildItem -LiteralPath $pkgDir -Filter '*.wgt' -File | Select-Object -First 1
+if (-not $produced) {
+    throw "tizen package не создал .wgt в $pkgDir — проверьте вывод команды."
+}
+Move-Item -LiteralPath $produced.FullName -Destination $wgtPath -Force
+if (-not $KeepPackage) {
+    Remove-Item -LiteralPath $pkgDir -Recurse -Force
+}
+Write-Output ("Готово: " + $wgtPath + " (" + [Math]::Round((Get-Item -LiteralPath $wgtPath).Length / 1KB, 1) + " КБ)")
+Write-Output 'Установка на ТВ: .\tools\deploy.ps1'
