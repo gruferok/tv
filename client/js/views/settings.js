@@ -263,7 +263,7 @@
             ', лимит ' + profile.video.maxBitrateMbps + ' Мбит/с, HDR10 ' + (profile.video.hdr10 || '?')
           : '—'),
         'Контейнеры: ' + (profile && profile.containers ? profile.containers.join(', ') : '—'),
-        'Звук DTS: ' + (profile && profile.audio ? profile.audio.dts : '?') + ' (тест T-7)', 
+        'Звук DTS: ' + (profile && profile.audio ? profile.audio.dts : '?') + ' (тест T-7)',
         'Субтитры: ' + ORC.store.settings().subsFontPx + ' px, ' +
           (ORC.store.settings().subsBg ? 'с плашкой' : 'без фона') + ', задержка ' +
           ORC.store.settings().subsDelaySec.toFixed(1) + ' с',
