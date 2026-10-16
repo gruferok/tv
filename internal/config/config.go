@@ -323,7 +323,13 @@ func (c *Config) EnsureToken() (string, error) {
 	return c.Auth.Token, c.Save(c.Path)
 }
 
-// BaseDir — каталог конфига: от него считаются относительные пути (bin/, data/, logs/, client/).
+// BaseDir — корень установки: от него считаются относительные пути из конфига
+// (bin/, data/, logs/, client/, config/*.generated.json).
+//
+// Раскладка зафиксирована в docs/05 §5: конфиг лежит в <корень>\config\orc.config.json,
+// рядом с ним — bin\, data\, logs\. Поэтому корнем считается родитель каталога с конфигом.
+// Если конфиг положили в другой каталог (или прямо в корень установки) — корнем становится
+// сам этот каталог, поведение остаётся предсказуемым.
 func (c *Config) BaseDir() string {
 	if c.Path == "" {
 		return "."
@@ -331,6 +337,11 @@ func (c *Config) BaseDir() string {
 	base := filepath.Dir(c.Path)
 	if base == "" {
 		base = "."
+	}
+	if filepath.Base(base) == "config" {
+		if parent := filepath.Dir(base); parent != "" {
+			return parent
+		}
 	}
 	return base
 }

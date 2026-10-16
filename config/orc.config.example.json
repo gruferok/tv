@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "auth": {
+    "token": "",
+    "allowLanOnly": true
+  },
+  "http": {
+    "apiPort": 8000,
+    "hlsPort": 8001,
+    "filesPort": 8002,
+    "bind": "0.0.0.0"
+  },
+  "dns": {
+    "enabled": true,
+    "listen": "0.0.0.0:53",
+    "allowCidr": [
+      "192.168.1.0/24"
+    ],
+    "upstreams": [
+      "192.168.1.1",
+      "1.1.1.1"
+    ],
+    "blocklist": [
+      "ads",
+      "telemetry"
+    ],
+    "cacheSec": 600,
+    "policyMode": "direct"
+  },
+  "core": {
+    "kind": "singbox",
+    "binary": "bin/sing-box.exe",
+    "configPath": "config/core.generated.json",
+    "rulesPath": "config/rules.json",
+    "profilesDir": "config/vpn-profiles",
+    "autoStart": true,
+    "killSwitch": {
+      "enabled": true,
+      "action": "disable-forwarding"
+    }
+  },
+  "torrserver": {
+    "binary": "bin/torrserver.exe",
+    "addr": "127.0.0.1:8090",
+    "user": "orc",
+    "pass": "",
+    "cacheSizeMb": 512,
+    "diskCacheMb": 4096,
+    "preloadPercent": 5,
+    "disableUpload": true
+  },
+  "ffmpeg": {
+    "path": "bin/ffmpeg.exe",
+    "hwaccel": "auto",
+    "h264Encoder": "auto",
+    "maxConcurrent": 2
+  },
+  "files": {
+    "roots": [],
+    "excludeGlobs": [],
+    "extensions": [
+      ".mkv",
+      ".mp4",
+      ".avi",
+      ".ts",
+      ".m4v",
+      ".mov"
+    ]
+  },
+  "catalog": {
+    "tmdbKey": "",
+    "language": "ru-RU",
+    "posterWidth": 1280,
+    "cacheDir": "data/posters"
+  },
+  "search": {
+    "torznab": []
+  },
+  "playback": {
+    "linkBudgetPercent": 70,
+    "segmentSec": 4,
+    "playTimeoutSec": 20,
+    "hlsCacheSegments": 12
+  },
+  "jobs": {
+    "scanCron": "0 4 * * *",
+    "posterPrefetch": true,
+    "cacheCleanupDays": 14
+  },
+  "log": {
+    "level": "info",
+    "dir": "logs",
+    "keepDays": 14,
+    "connectionsLog": true
+  }
+}

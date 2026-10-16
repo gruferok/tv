@@ -102,10 +102,8 @@
       state.value += char;
     } else if (service === 'layout') {
       state.layout = state.layout === 'lat' ? 'cyr' : 'lat';
-      var node = state.inputNode;
-      /* Перерисовка ломает фокус, поэтому возвращаем его на ту же кнопку. */
+      /* Перерисовка ломает фокус — render() заново собирает сетку и ставит фокус на ту же клавишу. */
       render();
-      if (node) { /* новый input уже отрисован */ }
       return;
     } else if (service === 'space') {
       state.value += ' ';
