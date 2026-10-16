@@ -1,0 +1,542 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"orc/internal/fsmedia"
+	"orc/internal/hls"
+	"orc/internal/jobs"
+	"orc/internal/playback"
+	"orc/internal/store"
+	"orc/internal/torrent"
+)
+
+// handleFiles — GET /api/v1/files?path=...&sort=name|date|size
+func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
+	if s.d.Files == nil {
+		s.writeError(w, r, errInternal(errors.New("раздатчик файлов не инициализирован")))
+		return
+	}
+	path := r.URL.Query().Get("path")
+	sortBy := r.URL.Query().Get("sort")
+	entries, err := s.d.Files.List(path, sortBy)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	out := make([]fileEntryDTO, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, fileEntryDTO{
+			Type: e.Type, Name: e.Name, Path: e.Path, ID: e.ID, Size: e.Size, MTime: e.MTime, Media: e.Media,
+		})
+	}
+	writeJSON(w, http.StatusOK, FilesResponse{Path: path, Roots: s.d.Files.Roots(), Entries: out})
+}
+
+// handleFileByID — GET /api/v1/file/{id} на порту :8002 (Range-раздача для режима direct).
+func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
+	if s.d.Files == nil {
+		s.writeError(w, r, errInternal(errors.New("раздатчик файлов не инициализирован")))
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		s.writeError(w, r, errBadRequest("не указан идентификатор файла"))
+		return
+	}
+	if err := s.d.Files.ServeBySourceID(w, r, id); err != nil {
+		// Заголовки уже могли уйти (Range-ответ начался) — тогда просто пишем в лог.
+		if errors.Is(err, fsmedia.ErrOutsideRoots) || w.Header().Get("Content-Type") == "" {
+			s.writeError(w, r, err)
+		} else if s.d.Log != nil {
+			s.d.Log.Warn("раздача файла прервалась", "id", id, "err", err.Error())
+		}
+	}
+}
+
+// handleScanStart — POST /api/v1/library/scan {roots, mode} → {jobId}.
+//
+// Реализация полноценного сканера — Sprint 4; здесь уже настоящая фоновая задача,
+// которая считает файлы в корнях и обновляет прогресс (клиент видит прогрессбар).
+func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Roots []string `json:"roots"`
+		Mode  string   `json:"mode"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Jobs == nil {
+		s.writeError(w, r, errInternal(errNoJobs))
+		return
+	}
+	roots := req.Roots
+	if len(roots) == 0 && s.d.Files != nil {
+		roots = s.d.Files.Roots()
+	}
+	for _, root := range roots {
+		if s.d.Files != nil && !s.d.Files.Allowed(root) {
+			s.writeError(w, r, errBadRequest("корень %q вне разрешённых (config.files.roots)", root))
+			return
+		}
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = "incremental"
+	}
+	files := s.d.Files
+	jobID := s.d.Jobs.Submit("library_scan", func(ctx context.Context, rep jobs.Reporter) (any, error) {
+		if files == nil {
+			return nil, errors.New("раздатчик файлов не инициализирован")
+		}
+		found, dirs := 0, 0
+		for i, root := range roots {
+			entries, err := files.List(root, "name")
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range entries {
+				if e.Type == "dir" {
+					dirs++
+				} else if e.Media {
+					found++
+				}
+			}
+			rep.Progress(float64(i+1)/float64(len(roots)), "Сканирую "+root)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
+		// Точные метаданные (ffprobe) и сопоставление с TMDB — Sprint 4;
+		// сейчас задача честно сообщает, что нашла.
+		return map[string]any{"files": found, "dirs": dirs, "mode": mode, "roots": roots}, nil
+	})
+	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": jobID})
+}
+
+// handleTorrentsList — GET /api/v1/torrents
+func (s *Server) handleTorrentsList(w http.ResponseWriter, r *http.Request) {
+	if s.d.Torrent == nil {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "торрент-мотор не сконфигурирован"})
+		return
+	}
+	list, err := s.d.Torrent.List(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	// Ответ — массив раздач, как в docs/08 §4 (итоговые скорости клиент считает сам).
+	out := make([]TorrentDTO, 0, len(list))
+	for _, t := range list {
+		out = append(out, TorrentDTO{
+			Hash: t.Hash, Title: t.Title, State: t.State, Progress: t.Progress,
+			DownBPS: t.DownBPS, UpBPS: t.UpBPS, Seeds: t.Seeds, Peers: t.Peers, Files: t.Files,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleTorrentsAdd — POST /api/v1/torrents {magnet} (страница добавления с ПК/телефона).
+func (s *Server) handleTorrentsAdd(w http.ResponseWriter, r *http.Request) {
+	if s.d.Torrent == nil {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "торрент-мотор не сконфигурирован"})
+		return
+	}
+	var req AddTorrentRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if !strings.HasPrefix(req.Magnet, "magnet:") {
+		s.writeError(w, r, errBadRequest("ожидается поле magnet с magnet-ссылкой"))
+		return
+	}
+	info, err := s.d.Torrent.Add(r.Context(), req.Magnet, req.Title, req.SaveToDB)
+	if err != nil && !errors.Is(err, torrent.ErrNotReady) {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Store != nil {
+		_ = s.d.Store.Torrents.Upsert(r.Context(), store.Torrent{
+			Hash: info.Hash, Magnet: req.Magnet, Title: info.Title, AddedAt: time.Now().UTC(),
+			LastSeen: time.Now().UTC(), State: info.State, Progress: info.Progress,
+			DownBPS: info.DownBPS, Seeds: info.Seeds, Peers: info.Peers,
+		})
+	}
+	status := http.StatusCreated
+	if errors.Is(err, torrent.ErrNotReady) {
+		status = http.StatusAccepted // метаданные ещё собираются — клиент опросит статус
+	}
+	writeJSON(w, status, AddTorrentResponse{
+		Hash: info.Hash, Title: info.Title, State: info.State, Progress: info.Progress,
+		Files: len(info.Files), Ready: len(info.Files) > 0,
+	})
+}
+
+// handleTorrentGet — GET /api/v1/torrents/{hash}
+func (s *Server) handleTorrentGet(w http.ResponseWriter, r *http.Request) {
+	hash := strings.ToLower(r.PathValue("hash"))
+	if s.d.Torrent == nil {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "торрент-мотор не сконфигурирован"})
+		return
+	}
+	info, err := s.d.Torrent.Get(r.Context(), hash)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, TorrentDTO{
+		Hash: info.Hash, Title: info.Title, State: info.State, Progress: info.Progress,
+		DownBPS: info.DownBPS, UpBPS: info.UpBPS, Seeds: info.Seeds, Peers: info.Peers, Files: info.Files,
+	})
+}
+
+// handleTorrentPreload — POST /api/v1/torrents/{hash}/preload
+func (s *Server) handleTorrentPreload(w http.ResponseWriter, r *http.Request) {
+	hash := strings.ToLower(r.PathValue("hash"))
+	var req PreloadRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Torrent == nil {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "торрент-мотор не сконфигурирован"})
+		return
+	}
+	if err := s.d.Torrent.Preload(r.Context(), hash, req.FileID, req.Seconds); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"hash": hash, "fileId": req.FileID, "preloading": true})
+}
+
+// handleTorrentDelete — DELETE /api/v1/torrents/{hash}?dropCache=true
+func (s *Server) handleTorrentDelete(w http.ResponseWriter, r *http.Request) {
+	hash := strings.ToLower(r.PathValue("hash"))
+	if s.d.Torrent == nil {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "торрент-мотор не сконфигурирован"})
+		return
+	}
+	drop := r.URL.Query().Get("dropCache") == "true"
+	if err := s.d.Torrent.Remove(r.Context(), hash, drop); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Store != nil {
+		_ = s.d.Store.Torrents.Delete(r.Context(), hash)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePlay — POST /api/v1/play: главный эндпоинт воспроизведения (docs/08 §5).
+func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
+	var req PlayRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Resolver == nil || s.d.Registry == nil || s.d.HLS == nil {
+		s.writeError(w, r, errNotImplemented("воспроизведение (Sprint 2)"))
+		return
+	}
+	ctx := r.Context()
+	host := hostOf(r)
+
+	switch req.Source.Type {
+	case "torrent":
+		if s.d.Torrent == nil {
+			s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+				Message: "торрент-мотор не сконфигурирован"})
+			return
+		}
+		info, err := s.d.Torrent.Get(ctx, strings.ToLower(req.Source.Hash))
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		if len(info.Files) == 0 {
+			s.writeError(w, r, torrent.ErrNotReady)
+			return
+		}
+		plan, err := s.d.Resolver.PlanTorrent(ctx, info, req.Source.FileID, sourceFromRequest(req))
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		session := s.d.Registry.New(playback.Session{
+			Mode: plan.Mode, SourceType: "torrent", Hash: info.Hash, FileID: plan.FileID,
+			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
+			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
+		})
+		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8"
+		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{}); err != nil {
+			s.d.Registry.Remove(session.ID)
+			s.writeError(w, r, err)
+			return
+		}
+		s.persistPlaybackStart(r, session, plan, "")
+		writeJSON(w, http.StatusOK, PlayResponse{
+			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
+			Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
+		})
+	case "file":
+		src, err := s.d.Store.Media.Source(ctx, req.Source.ID)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		duration := 0.0
+		if item, ierr := s.d.Store.Media.Item(ctx, src.MediaItemID); ierr == nil {
+			duration = float64(item.DurationSec)
+		}
+		session := s.d.Registry.New(playback.Session{
+			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,
+			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
+			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
+		})
+		if plan.Mode == playback.ModeDirect {
+			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
+			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID)
+			session.State = "playing"
+			s.persistPlaybackStart(r, session, plan, src.ID)
+			writeJSON(w, http.StatusOK, PlayResponse{
+				Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+				DurationSec: duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
+			})
+			return
+		}
+		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8"
+		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec}); err != nil {
+			s.d.Registry.Remove(session.ID)
+			s.writeError(w, r, err)
+			return
+		}
+		s.persistPlaybackStart(r, session, plan, src.ID)
+		writeJSON(w, http.StatusOK, PlayResponse{
+			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+			DurationSec: duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
+		})
+	default:
+		s.writeError(w, r, errBadRequest("source.type должен быть torrent или file"))
+	}
+}
+
+func (s *Server) persistPlaybackStart(r *http.Request, session *playback.Session, plan playback.Plan, sourceID string) {
+	if s.d.Store == nil {
+		return
+	}
+	mediaID := session.MediaID
+	if err := s.d.Store.Playback.Start(r.Context(), store.Playback{
+		MediaItemID: mediaID, MediaSourceID: sourceID, Session: session.ID, Mode: plan.Mode,
+		StartedAt: time.Now().UTC(), PositionSec: plan.StartSec, DurationSec: plan.Duration,
+	}); err != nil && s.d.Log != nil {
+		s.d.Log.Warn("не удалось записать начало сессии", "session", session.ID, "err", err.Error())
+	}
+}
+
+// handleHLSFile — GET /api/v1/hls/{session}/{file} на порту :8001.
+func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
+	if s.d.HLS == nil || s.d.Registry == nil {
+		s.writeError(w, r, errNotImplemented("HLS (Sprint 2)"))
+		return
+	}
+	sessionID := r.PathValue("session")
+	file := r.PathValue("file")
+	session, ok := s.d.Registry.Get(sessionID)
+	if !ok {
+		s.writeError(w, r, errNotFound("сессия "+sessionID))
+		return
+	}
+	var (
+		body        []byte
+		contentType string
+		err         error
+	)
+	if file == "master.m3u8" {
+		body, err = s.d.HLS.MasterPlaylist(r.Context(), session)
+		contentType = "application/vnd.apple.mpegurl"
+	} else {
+		body, contentType, err = s.d.HLS.File(r.Context(), session, file)
+	}
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	// Плейлисты не кэшируем вообще: иначе ТВ застрянет на старом списке сегментов.
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+// handleProgress — POST /api/v1/progress (батч, можно пачкой за оффлайн-период).
+func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
+	var req ProgressRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if len(req.Items) > 500 {
+		s.writeError(w, r, errBadRequest("слишком большой батч: %d (максимум 500)", len(req.Items)))
+		return
+	}
+	saved := 0
+	for _, it := range req.Items {
+		if it.Session == "" {
+			continue
+		}
+		if s.d.Registry != nil {
+			s.d.Registry.Update(it.Session, func(sess *playback.Session) {
+				if it.PositionSec > 0 {
+					sess.PositionSec = it.PositionSec
+				}
+				if it.State != "" {
+					sess.State = it.State
+				}
+			})
+		}
+		if s.d.Store != nil {
+			if err := s.d.Store.Playback.SaveProgress(r.Context(), it.Session, it.PositionSec, it.DurationSec); err != nil {
+				if s.d.Log != nil {
+					s.d.Log.Warn("не удалось сохранить прогресс", "session", it.Session, "err", err.Error())
+				}
+				continue
+			}
+			saved++
+		}
+	}
+	writeJSON(w, http.StatusOK, ProgressResponse{Saved: saved})
+}
+
+// handleHeartbeat — POST /api/v1/play/{session}/heartbeat
+func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("session")
+	var req HeartbeatRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Registry == nil {
+		s.writeError(w, r, errNotFound("сессия "+sessionID))
+		return
+	}
+	droppedDelta := 0.0
+	session, ok := s.d.Registry.Update(sessionID, func(sess *playback.Session) {
+		if req.PositionSec > 0 {
+			sess.PositionSec = req.PositionSec
+		}
+		sess.BufferedSec = req.BufferedSec
+		droppedDelta = float64(req.DroppedFrames - sess.Dropped)
+		sess.Dropped = req.DroppedFrames
+		if req.State != "" {
+			sess.State = req.State
+		}
+	})
+	if !ok {
+		s.writeError(w, r, errNotFound("сессия "+sessionID))
+		return
+	}
+	decision := playback.DecideHeartbeat(session, req.BufferedSec, droppedDelta)
+	if decision.Action == "stop" {
+		// Клиент уже остановился — закрываем сессию и освобождаем ресурсы.
+		if s.d.HLS != nil {
+			s.d.HLS.Stop(sessionID)
+		}
+		s.d.Registry.Remove(sessionID)
+	}
+	if s.d.Torrent != nil && session.Hash != "" {
+		// Продлеваем жизнь GStreamer-сессии TorrServer, иначе он её закроет и поток оборвётся.
+		_ = s.d.Torrent.Heartbeat(r.Context(), session.Hash)
+	}
+	writeJSON(w, http.StatusOK, HeartbeatResponse{Action: decision.Action, Mode: decision.Mode, Reason: decision.Reason})
+}
+
+// handlePlayStop — POST /api/v1/play/{session}/stop
+func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("session")
+	var req StopRequest
+	if r.ContentLength > 0 {
+		if err := decodeBody(w, r, &req); err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+	}
+	if s.d.HLS != nil {
+		s.d.HLS.Stop(sessionID)
+	}
+	if s.d.Registry != nil {
+		dropped := 0
+		if session, ok := s.d.Registry.Get(sessionID); ok {
+			dropped = session.Dropped
+		}
+		if s.d.Store != nil {
+			if err := s.d.Store.Playback.Finish(r.Context(), sessionID, req.PositionSec, dropped); err != nil && s.d.Log != nil {
+				s.d.Log.Warn("не удалось закрыть сессию в БД", "session", sessionID, "err", err.Error())
+			}
+		}
+		s.d.Registry.Remove(sessionID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handlePlayError — POST /api/v1/play/{session}/error
+func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("session")
+	var req PlayerErrorRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Log != nil {
+		// Ошибки плеера — самое ценное для разбора проблем на ТВ, пишем всегда.
+		s.d.Log.Warn("ошибка плеера на ТВ", "session", sessionID, "code", req.Code, "msg", req.Message)
+	}
+	if s.d.Store != nil {
+		if err := s.d.Store.Playback.AddError(r.Context(), sessionID, req.Code, req.Message); err != nil && s.d.Log != nil {
+			s.d.Log.Warn("не удалось записать ошибку плеера", "session", sessionID, "err", err.Error())
+		}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
+}
+
+// webUI отдаёт веб-морду (:8000) — статику из web/ (вшивается в бинарник через embed).
+func (s *Server) webUI() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			s.writeError(w, r, errNotFound("эндпоинт "+r.URL.Path))
+			return
+		}
+		s.serveWebAsset(w, r)
+	})
+}
+
+func streamURLFile(host string, port int, sourceID string) string {
+	return "http://" + host + ":" + itoa(port) + "/api/v1/file/" + sourceID
+}
+
+func sourceFromRequest(req PlayRequest) playback.Source {
+	return playback.Source{
+		Type: req.Source.Type, Hash: req.Source.Hash, FileID: req.Source.FileID, MediaID: req.Source.ID,
+		AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack, StartSec: req.StartPositionSec,
+	}
+}
+
+// гарантируем, что интерфейсы не разойдутся: io.Reader нужен для multipart-загрузки .torrent
+var _ = io.Discard

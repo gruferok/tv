@@ -1,0 +1,224 @@
+// Package api — HTTP-слой orc: роутер, мидлварь, обработчики (docs/08 — контракт целиком).
+//
+// Три порта (docs/08 §0):
+//
+//	:8000 — API и веб-морда (всё, кроме потоков);
+//	:8001 — HLS-плейлисты и сегменты;
+//	:8002 — раздача файлов (Range) для режима direct.
+//
+// Реальность: HLS и файлы отдаются теми же обработчиками, но на своих портах —
+// так клиент и TorrServer не мешают друг другу, а на ТВ можно включить раздельные таймауты.
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"orc/internal/config"
+	"orc/internal/fsmedia"
+	"orc/internal/hls"
+	"orc/internal/jobs"
+	"orc/internal/log"
+	"orc/internal/playback"
+	"orc/internal/store"
+	"orc/internal/torrent"
+	"orc/internal/version"
+)
+
+// Deps — зависимости API-слоя.
+type Deps struct {
+	Cfg      *config.Config
+	Store    *store.Store
+	Log      *log.Logger
+	Jobs     *jobs.Manager
+	Files    *fsmedia.Server
+	Torrent  torrent.Engine
+	Registry *playback.Registry
+	Resolver *playback.Resolver
+	HLS      *hls.Proxy
+	TV       config.TVProfile
+	Started  time.Time
+}
+
+// Server — HTTP-сервер API.
+type Server struct {
+	d       *Deps
+	mux     *http.ServeMux
+	handler http.Handler
+
+	apiSrv   *http.Server
+	hlsSrv   *http.Server
+	filesSrv *http.Server
+
+	startedAt time.Time
+	requests  int64
+	errors    int64
+}
+
+// New собирает сервер и маршруты.
+func New(d *Deps) *Server {
+	if d.Started.IsZero() {
+		d.Started = time.Now().UTC()
+	}
+	s := &Server{d: d, mux: http.NewServeMux(), startedAt: d.Started}
+	s.routes()
+	return s
+}
+
+// routes — таблица маршрутов. Порядок и набор соответствуют docs/08.
+func (s *Server) routes() {
+	m := s.mux
+
+	// 2. Служебные
+	m.HandleFunc("GET /api/v1/health", s.handleHealth)        // без токена
+	m.HandleFunc("GET /api/v1/tv-profile", s.handleTVProfile)
+	m.HandleFunc("GET /api/v1/jobs/{id}", s.handleJob)
+	m.HandleFunc("GET /api/v1/meta/schema", s.handleMetaSchema)
+	m.HandleFunc("GET /api/v1/config", s.handleConfigGet)
+	m.HandleFunc("PUT /api/v1/config", s.handleConfigPut)
+
+	// 3. Каталог и библиотека
+	m.HandleFunc("GET /api/v1/home", s.notImplemented("каталог (Sprint 4)"))
+	m.HandleFunc("GET /api/v1/catalog/{kind}", s.notImplemented("каталог (Sprint 4)"))
+	m.HandleFunc("GET /api/v1/search", s.notImplemented("поиск (Sprint 4)"))
+	m.HandleFunc("GET /api/v1/files", s.handleFiles)
+	m.HandleFunc("POST /api/v1/library/scan", s.handleScanStart)
+	m.HandleFunc("GET /api/v1/continue", s.handleContinue)
+	m.HandleFunc("GET /api/v1/history", s.handleHistory)
+	m.HandleFunc("GET /api/v1/favorites", s.handleFavoritesGet)
+	m.HandleFunc("POST /api/v1/favorites", s.handleFavoritesSet)
+
+	// 4. Торренты
+	m.HandleFunc("GET /api/v1/torrents", s.handleTorrentsList)
+	m.HandleFunc("POST /api/v1/torrents", s.handleTorrentsAdd)
+	m.HandleFunc("GET /api/v1/torrents/{hash}", s.handleTorrentGet)
+	m.HandleFunc("POST /api/v1/torrents/{hash}/preload", s.handleTorrentPreload)
+	m.HandleFunc("DELETE /api/v1/torrents/{hash}", s.handleTorrentDelete)
+	m.HandleFunc("POST /api/v1/torrents/upload", s.handleTorrentUpload)
+
+	// 5. Воспроизведение
+	m.HandleFunc("POST /api/v1/play", s.handlePlay)
+	m.HandleFunc("POST /api/v1/progress", s.handleProgress)
+	m.HandleFunc("POST /api/v1/play/{session}/heartbeat", s.handleHeartbeat)
+	m.HandleFunc("POST /api/v1/play/{session}/stop", s.handlePlayStop)
+	m.HandleFunc("POST /api/v1/play/{session}/error", s.handlePlayError)
+
+	// 7. Сеть и политика — реализуются вместе с сетевым контуром (Sprint 6, docs/09)
+	m.HandleFunc("GET /api/v1/net/status", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("GET /api/v1/net/rules", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("PUT /api/v1/net/rules", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("GET /api/v1/net/rules/presets", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("POST /api/v1/net/check", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("GET /api/v1/net/whoami", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("GET /api/v1/net/connections", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("POST /api/v1/net/forwarding", s.notImplemented("сетевой контур (Sprint 6)"))
+
+	// 8.1 Диагностика
+	m.HandleFunc("GET /api/v1/logs", s.handleLogs)
+	m.HandleFunc("POST /api/v1/auth/token/rotate", s.handleRotateToken)
+	m.HandleFunc("GET /api/v1/debug/metrics", s.handleDebugMetrics)
+	m.HandleFunc("POST /api/v1/debug/bundle", s.handleDebugBundle)
+
+	// Постеры каталога (статика из data/posters) — на :8000.
+	m.HandleFunc("GET /api/v1/art/{name}", s.handleArt)
+
+	// 9. Потоковые эндпоинты (тех же сессий, но на портах :8001/:8002)
+	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID)         // :8002, Range
+	m.HandleFunc("GET /api/v1/hls/{session}/{file}", s.handleHLSFile) // :8001
+	m.HandleFunc("GET /api/v1/subs/{session}/{lang}", s.notImplemented("субтитры (Sprint 2)"))
+
+	// Веб-морда (статика) — на :8000
+	m.Handle("/", s.webUI())
+
+	// Общий обработчик с мидлварями.
+	s.handler = s.chain(m)
+}
+
+// chain навешивает мидлварь: recover → лог → CORS → авторизация.
+func (s *Server) chain(h http.Handler) http.Handler {
+	return s.recoverMW(s.logMW(s.corsMW(s.authMW(h))))
+}
+
+// Start поднимает три листенера.
+func (s *Server) Start() error {
+	apiAddr := net.JoinHostPort(s.d.Cfg.HTTP.Bind, strconv.Itoa(s.d.Cfg.HTTP.APIPort))
+	hlsAddr := net.JoinHostPort(s.d.Cfg.HTTP.Bind, strconv.Itoa(s.d.Cfg.HTTP.HLSPort))
+	filesAddr := net.JoinHostPort(s.d.Cfg.HTTP.Bind, strconv.Itoa(s.d.Cfg.HTTP.FilesPort))
+
+	apiLn, err := net.Listen("tcp", apiAddr)
+	if err != nil {
+		return fmt.Errorf("порт %d занят (%v) — проверьте: Get-NetTCPConnection -LocalPort %d", s.d.Cfg.HTTP.APIPort, err, s.d.Cfg.HTTP.APIPort)
+	}
+	hlsLn, err := net.Listen("tcp", hlsAddr)
+	if err != nil {
+		_ = apiLn.Close()
+		return fmt.Errorf("порт %d занят: %w", s.d.Cfg.HTTP.HLSPort, err)
+	}
+	filesLn, err := net.Listen("tcp", filesAddr)
+	if err != nil {
+		_ = apiLn.Close()
+		_ = hlsLn.Close()
+		return fmt.Errorf("порт %d занят: %w", s.d.Cfg.HTTP.FilesPort, err)
+	}
+
+	s.apiSrv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+	s.hlsSrv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+	s.filesSrv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+
+	go func() { s.serve(s.apiSrv, apiLn, "api") }()
+	go func() { s.serve(s.hlsSrv, hlsLn, "hls") }()
+	go func() { s.serve(s.filesSrv, filesLn, "files") }()
+
+	if s.d.Log != nil {
+		s.d.Log.Info("HTTP-серверы запущены",
+			"api", apiAddr, "hls", hlsAddr, "files", filesAddr, "version", version.String())
+	}
+	return nil
+}
+
+func (s *Server) serve(srv *http.Server, ln net.Listener, name string) {
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && s.d.Log != nil {
+		s.d.Log.Error("HTTP-сервер остановился", "role", name, "err", err.Error())
+	}
+}
+
+// Shutdown останавливает все листенеры.
+func (s *Server) Shutdown(ctx context.Context) {
+	for _, srv := range []*http.Server{s.apiSrv, s.hlsSrv, s.filesSrv} {
+		if srv == nil {
+			continue
+		}
+		_ = srv.Shutdown(ctx)
+	}
+}
+
+// Requests — счётчик обработанных запросов (для /debug/metrics).
+func (s *Server) Requests() int64 { return atomic.LoadInt64(&s.requests) }
+
+// Errors — счётчик ответов 5xx.
+func (s *Server) Errors() int64 { return atomic.LoadInt64(&s.errors) }
+
+// hostOf определяет адрес ПК, по которому к нам пришёл клиент (для ссылок на потоки).
+// ТВ приходит на конкретный IP ПК, поэтому именно этот адрес и нужно писать в ссылки.
+func hostOf(r *http.Request) string {
+	if h, _, err := net.SplitHostPort(r.Host); err == nil && h != "" {
+		return h
+	}
+	if r.Host != "" && !strings.Contains(r.Host, ":") {
+		return r.Host
+	}
+	// За прокси/в тестах: берём адрес локального интерфейса, к которому подключились.
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if h, _, err := net.SplitHostPort(addr.String()); err == nil {
+			return h
+		}
+	}
+	return "127.0.0.1"
+}
