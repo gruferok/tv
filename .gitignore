@@ -1,1 +1,27 @@
 tools/review/.last-run/
+# сборки и данные orc
+bin/
+data/
+logs/
+config/orc.config.json
+config/core.generated.json
+config/rules.json
+tools/tv.env
+tools/code-review/.last-run/
+client/dist/
+client/node_modules/
+
+# Python-кэш харнессов верификации
+__pycache__/
+*.pyc
+
+# Сборки сервера и клиента, данные и логи (docs/05 §5)
+server.log
+
+# Готовые архивы для передачи (zip клиента/сервера)
+artifacts/
+*.zip
+_push/
+delivery/
+tv-sprint1/
+.claude/

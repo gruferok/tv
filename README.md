@@ -2,12 +2,15 @@
 
 Домашняя связка **ПК ↔ Smart TV (Samsung, UE49MU6100 / Tizen 3.0)**: тонкое приложение на ТВ (UI + плеер), вся тяжёлая часть и сетевая политика — на ПК.
 
-> **Статус:** проектирование. Реализация не начата — по решению заказчика сначала полностью документируем и проводим ревью (15.10.2026).
+> **Статус (16.10.2026):** этап документации закрыт, **идёт код**. Готов **Sprint 1** — сервер `orc` (Go), клиент ТВ (ES5/`.wgt`), скрипты сборки/деплоя/сетевого контура, харнессы верификации. Каталог/поиск, транскод и сетевой контур (DNS + sing-box) — Sprint 2–6 по `docs/11-roadmap.md`.
+>
+> **Разворачивать с нуля — [DEPLOY.md](DEPLOY.md)**: полная инструкция от чистого Windows до работающего приложения на телевизоре (Go, TorrServer, ffmpeg, Tizen Studio, сертификат, `.wgt`, службы Windows, проверка приёмки, диагностика).
 
 ## Документация
 
 | Документ | О чём |
 |---|---|
+| **[DEPLOY.md](DEPLOY.md)** | **развёртывание с нуля на своём железе**: требования, сборка сервера и клиента, Tizen Studio и сертификат, установка на ТВ, службы Windows, чеклист приёмки, «симптом → лечение» |
 | **[docs/00-index.md](docs/00-index.md)** | карта документации, обозначения, ключевые ограничения |
 | **[docs/04-hardware-verification.md](docs/04-hardware-verification.md)** | протокол проверок на живом ТВ: тесты T-1…T-12 + подготовка тестовых файлов |
 | **[docs/05-architecture-final.md](docs/05-architecture-final.md)** | зафиксированная архитектура: процессы/порты, потоки данных, бюджеты, безопасность |
@@ -17,11 +20,34 @@
 | **[docs/09-network-policy-spec.md](docs/09-network-policy-spec.md)** | сетевой контур «шлюз = ПК»: настройки ТВ/Windows, `rules.json`, sing-box, kill-switch, диагностика |
 | **[docs/10-operations-manual.md](docs/10-operations-manual.md)** | инструкции: установка, эксплуатация, обслуживание, «симптом → лечение», шпаргалка команд |
 | **[docs/11-roadmap.md](docs/11-roadmap.md)** | фазы, контрольные точки, зависимости, риски сроков, что после первой версии |
-| **[docs/specs/review-report.md](docs/specs/review-report.md)** | отчёт независимого ревью документации (12 агентов) — финальный прогон: 0 блокеров / 0 важных / 0 мелких |
-| **[docs/specs/review-summary.md](docs/specs/review-summary.md)** | сводка ревью для заказчика: как устроено, что нашли и исправили, проверка чувствительности |
+| **[docs/specs/sprint1-status.md](docs/specs/sprint1-status.md)** | статус Sprint 1: что реализовано, как проверялось, что осталось заглушками |
+| [docs/specs/code-review-report.md](docs/specs/code-review-report.md) | отчёт харнесса верификации кода (15 агентов) — 0 блокеров / 0 важных / 0 мелких |
+| [docs/specs/review-report.md](docs/specs/review-report.md) | отчёт независимого ревью документации (12 агентов) — 0 блокеров / 0 важных / 0 мелких |
+| [docs/specs/review-summary.md](docs/specs/review-summary.md) | сводка ревью для заказчика: как устроено, что нашли и исправили, проверка чувствительности |
 | [docs/03-implementation-plan.md](docs/03-implementation-plan.md) | план реализации: «железные» факты, ADR-1…11, спринты 0–7, матрица тестов, **чеклист ревью (34 пункта)** |
 | [docs/02-thin-client-app.md](docs/02-thin-client-app.md) | исследование v2: тонкий клиент + сервер, TorrServer, AVPlay, схемы сетевого контроля N1–N4 |
 | [docs/01-mirroring-and-control.md](docs/01-mirroring-and-control.md) | справочник прошлой постановки: трансляция экрана, HDMI-CEC, Android TV Remote, ICS |
+
+## Быстрый старт (кратко, подробно — [DEPLOY.md](DEPLOY.md))
+
+```powershell
+# 1. сервер: Windows + Go 1.22+, проект распакован в C:\tv
+cd C:\tv
+go mod tidy
+go build -ldflags "-X orc/internal/version.Version=0.4.2" -o bin\orc.exe .\cmd\orc
+.\bin\orc.exe --config config\orc.config.json      # создаст конфиг и напечатает токен
+
+# 2. TorrServer и ffmpeg -> C:\tv\bin\  (см. DEPLOY.md §4)
+
+# 3. адреса стенда и сборка приложения ТВ (нужны Node.js 18+ и Tizen Studio)
+Copy-Item tools\tv.env.example tools\tv.env        # указать TV_IP и ORC_HOST
+.\tools\build-client.ps1 -Version 0.4.2            # -> client\dist\orc-tv.wgt
+.\tools\deploy.ps1                                 # установить и запустить на ТВ (sdb + tizen install)
+
+# 4. службы Windows и проверка контура (от администратора)
+.\tools\install-services.ps1 -OrcPath C:\tv\bin\orc.exe -Config C:\tv\config\orc.config.json -SkipForwarding
+.\tools\net-check.ps1
+```
 
 ## Кратко о целевом варианте
 
@@ -36,3 +62,6 @@
 ```
 
 Ключевые решения: плеер — AVPlay (не браузер), торрент-мотор — TorrServer, правила и ядро — под управлением нашего приложения, контур — «шлюз ТВ = ПК внутри одной LAN» без ICS.
+
+> В текущей версии (`Sprint 1`) DNS и ядро sing-box ещё не подняты — шлюз и DNS телевизора
+> остаются роутером (см. `DEPLOY.md` §0.2 и §13).

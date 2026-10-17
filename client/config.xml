@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Манифест приложения или ТВ-клиента orc (docs/07 §3, Sprint 1).
+  Версию и адрес сервера подставляет сборка: tools/build-client.ps1 заменяет
+  __VERSION__ и __ORC_HOST__ (из tools/tv.env). Проверить после сборки:
+  client/dist/package/config.xml.
+-->
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://orc.local/tv" version="__VERSION__" viewmodes="maximized">
+  <tizen:application id="OrcTv00.App" package="OrcTv00" required_version="3.0"/>
+  <content src="index.html"/>
+  <feature name="http://tizen.org/feature/screen.size.all"/>
+  <icon src="assets/icon.png"/>
+  <name>orc TV</name>
+  <description>Тонкий клиент orc: торренты, файлы, 4K через AVPlay</description>
+
+  <tizen:privilege name="http://developer.samsung.com/privilege/tv.inputdevice"/>
+  <tizen:privilege name="http://tizen.org/privilege/network.get"/>
+  <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
+  <tizen:privilege name="http://tizen.org/privilege/application.exit"/>
+
+  <tizen:setting screen-orientation="landscape" context-menu="disable"
+                 background-support="disable" encryption="disable" install-location="auto"
+                 hwkey-event="enable"/>
+
+  <access origin="*" subdomains="true"/>
+  <tizen:allow-navigation>__ORC_HOST__</tizen:allow-navigation>
+</widget>

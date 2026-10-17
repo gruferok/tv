@@ -1,0 +1,97 @@
+/* Веб-морда orc — простая тёмная тема, без внешних шрифтов и библиотек. */
+:root { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 0 0 40px;
+  background: #14161a;
+  color: #e8eaf0;
+  font: 15px/1.5 -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 24px;
+  background: #1c1f26;
+  border-bottom: 1px solid #2a2f3a;
+  position: sticky;
+  top: 0;
+}
+
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 16px; margin: 0 0 10px; font-weight: 600; color: #cfd4e0; }
+
+main {
+  padding: 20px 24px;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  align-items: start;
+}
+
+section {
+  background: #1a1d24;
+  border: 1px solid #2a2f3a;
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.muted { color: #8f97a8; }
+.status { font-size: 14px; padding: 4px 10px; border-radius: 999px; background: #2a2f3a; }
+.status.ok { background: #1d3a26; color: #9fe3b4; }
+.status.warn { background: #3a3320; color: #f0d998; }
+.status.bad { background: #3d2020; color: #f2a2a2; }
+
+input[type="text"], input[type="password"] {
+  flex: 1 1 220px;
+  padding: 9px 11px;
+  background: #12141a;
+  border: 1px solid #333a48;
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  padding: 9px 14px;
+  background: #2b6cb0;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { background: #3182ce; }
+button.del { background: #5a2b2b; }
+button.del:hover { background: #7a3535; }
+
+.row { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #262b34; }
+th { color: #8f97a8; font-weight: 500; }
+#health-table th { width: 40%; }
+
+ul { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; }
+li { padding: 6px 4px; border-bottom: 1px solid #22262e; }
+a { color: #8ab4f8; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+pre {
+  background: #12141a;
+  border: 1px solid #2a2f3a;
+  border-radius: 8px;
+  padding: 10px;
+  overflow: auto;
+  max-height: 240px;
+  font-size: 13px;
+}
+
+footer { padding: 12px 24px; font-size: 13px; }
+
+code { background: #22262e; padding: 1px 5px; border-radius: 4px; }

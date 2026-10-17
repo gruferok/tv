@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>orc — панель управления</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>orc <span id="version" class="muted"></span></h1>
+    <div id="status" class="status">проверяю состояние…</div>
+  </header>
+
+  <main>
+    <section id="auth-panel">
+      <h2>Доступ</h2>
+      <p class="muted">Токен из <code>config\orc.config.json</code> (поле <code>auth.token</code>) — тот же, что вводится на телевизоре.</p>
+      <input id="token" type="password" placeholder="токен доступа" autocomplete="off">
+      <button id="save-token">Сохранить в браузере</button>
+    </section>
+
+    <section id="health-panel">
+      <h2>Состояние</h2>
+      <table id="health-table">
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section id="torrent-panel">
+      <h2>Раздачи</h2>
+      <div class="row">
+        <input id="magnet" type="text" placeholder="magnet:?xt=urn:btih:…" autocomplete="off">
+        <button id="add-magnet">Добавить</button>
+      </div>
+      <p id="torrents-total" class="muted"></p>
+      <table id="torrents-table">
+        <thead>
+          <tr><th>Название</th><th>Состояние</th><th>Прогресс</th><th>↓</th><th>↑</th><th>Сиды</th><th></th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section id="files-panel">
+      <h2>Файлы на ПК</h2>
+      <div class="row">
+        <input id="path" type="text" placeholder="D:\Movies (пусто — разрешённые корни)">
+        <button id="browse">Открыть</button>
+        <button id="scan">Пересканировать</button>
+      </div>
+      <ul id="files-list"></ul>
+    </section>
+
+    <section id="net-panel">
+      <h2>Сеть и правила</h2>
+      <p class="muted">Сетевой контур (шлюз = ПК, правила VPN/напрямую/блок) — Sprint 6. Пока состояние недоступно.</p>
+      <button id="net-status">Проверить состояние</button>
+      <pre id="net-out"></pre>
+    </section>
+  </main>
+
+  <footer class="muted">
+    <span id="ports"></span>
+  </footer>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+﻿#Requires -Version 5.1
+<#
+  deploy.ps1 — установка клиента на телевизор (docs/07 §3, docs/10 §1, Sprint 1).
+
+  Что делает:
+    1. читает TV_IP, SDB_PORT, TV_APP_ID и TV_PACKAGE из tools/tv.env;
+    2. при необходимости собирает .wgt (ключ -Build или отсутствующий файл);
+    3. подключается к ТВ через sdb, показывает список устройств;
+    4. ставит .wgt через tizen install;
+    5. запускает приложение на ТВ и сообщает, как смотреть логи.
+
+  Примеры:
+    .\tools\deploy.ps1                # поставить уже собранный .wgt
+    .\tools\deploy.ps1 -Build         # собрать и поставить
+    .\tools\deploy.ps1 -Build -Version 0.5.0
+#>
+[CmdletBinding()]
+param(
+    [switch]$Build,
+    [string]$Version = '0.4.2',
+    [string]$WgtPath,
+    [switch]$NoRun
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$envFile = Join-Path $PSScriptRoot 'tv.env'
+$defaultWgt = Join-Path $repoRoot 'client\dist\orc-tv.wgt'
+
+function Read-TvEnv {
+    param([string]$Path)
+    $values = @{}
+    if (-not (Test-Path -LiteralPath $Path)) { return $values }
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+        $trimmed = $line.Trim()
+        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) { continue }
+        $idx = $trimmed.IndexOf('=')
+        if ($idx -lt 1) { continue }
+        $values[$trimmed.Substring(0, $idx).Trim()] = $trimmed.Substring($idx + 1).Trim()
+    }
+    return $values
+}
+
+$tvEnv = Read-TvEnv -Path $envFile
+$tvIp = $tvEnv['TV_IP']
+if (-not $tvIp) {
+    throw "В tools\tv.env не задан TV_IP. Скопируйте tools\tv.env.example в tools\tv.env и укажите адрес телевизора (docs\10 §1)."
+}
+$sdbPort = $tvEnv['SDB_PORT']
+if (-not $sdbPort) { $sdbPort = '26101' }
+$appId = $tvEnv['TV_APP_ID']
+if (-not $appId) { $appId = 'OrcTv00.App' }
+$package = $tvEnv['TV_PACKAGE']
+if (-not $package) { $package = 'OrcTv00' }
+
+if (-not $WgtPath) { $WgtPath = $defaultWgt }
+
+if (-not (Get-Command sdb -ErrorAction SilentlyContinue)) {
+    throw 'Не найдена команда sdb. Установите Tizen Studio CLI и добавьте tools\ide\bin в PATH (docs\10 §1).'
+}
+
+if ($Build -or -not (Test-Path -LiteralPath $WgtPath)) {
+    $buildScript = Join-Path $PSScriptRoot 'build-client.ps1'
+    Write-Output 'Собираю клиент...'
+    & $buildScript -Version $Version
+    if ($LASTEXITCODE -ne 0) { throw 'Сборка клиента не удалась.' }
+}
+if (-not (Test-Path -LiteralPath $WgtPath)) {
+    throw "Нет файла $WgtPath — сначала соберите клиент: .\tools\build-client.ps1"
+}
+
+$target = $tvIp + ':' + $sdbPort
+
+Write-Output "== установка на ТВ $tvIp =="
+& sdb connect $target
+if ($LASTEXITCODE -ne 0) {
+    throw "sdb не подключился к $target. Проверьте: Dev Mode включён, ТВ и ПК в одной сети (docs\10 §12)."
+}
+& sdb devices
+Write-Output "Цель: $target"
+
+$tizen = Get-Command tizen -ErrorAction SilentlyContinue
+if ($tizen) {
+    & tizen install -n $WgtPath -t $target
+    if ($LASTEXITCODE -ne 0) {
+        throw 'tizen install завершился с ошибкой — смотрите вывод выше (подпись, версия, Dev Mode).'
+    }
+} else {
+    Write-Warning 'tizen CLI не найден — ставлю через sdb install.'
+    & sdb -s $target install $WgtPath
+    if ($LASTEXITCODE -ne 0) { throw 'sdb install завершился с ошибкой.' }
+}
+
+if (-not $NoRun) {
+    Write-Output "Запускаю $appId"
+    if ($tizen) {
+        & tizen run -p $package -s $target
+    } else {
+        & sdb -s $target shell 0 app_launcher -s $appId
+    }
+}
+
+Write-Output 'Готово. Полезное:'
+Write-Output ("  логи приложения: sdb -s " + $target + " dlog -a " + $appId)
+Write-Output ("  список приложений: sdb -s " + $target + " shell 0 vd_applist")
+Write-Output '  диагностика сети: .\tools\net-check.ps1'

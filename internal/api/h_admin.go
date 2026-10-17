@@ -1,0 +1,187 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"orc/internal/torrent"
+)
+
+// handleRotateToken — POST /api/v1/auth/token/rotate.
+//
+// Токен меняется по кнопке в веб-морде: после этого ТВ нужно один раз ввести новый токен.
+// Возвращаем новый токен один раз в ответе (в логи он не попадает).
+func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
+	old := s.d.Cfg.Auth.Token
+	s.d.Cfg.Auth.Token = ""
+	token, err := s.d.Cfg.EnsureToken()
+	if err != nil {
+		s.d.Cfg.Auth.Token = old
+		s.writeError(w, r, errInternal(err))
+		return
+	}
+	if err := s.d.Cfg.Save(s.d.Cfg.Path); err != nil {
+		s.writeError(w, r, errInternal(err))
+		return
+	}
+	if s.d.Log != nil {
+		// В лог — только факт смены, сам токен не пишем.
+		s.d.Log.Warn("токен доступа перегенерирован через веб-морду")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": token,
+		"note":  "введите новый токен в настройках приложения на ТВ (Настройки → Сервер → Токен)",
+	})
+}
+
+// handleLogs — GET /api/v1/logs?tail=200&level=warn: хвост логов для админки.
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	tail := queryInt(r, "tail", 200, 1, 500)
+	level := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("level")))
+	entries := []LogEntryDTO{}
+	if s.d.Log != nil {
+		for _, e := range s.d.Log.Recent(tail) {
+			if level != "" && !strings.EqualFold(e.Level, level) {
+				continue
+			}
+			entries = append(entries, LogEntryDTO{Time: e.Time, Level: e.Level, Msg: e.Msg, Attrs: e.Attrs})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries": entries,
+		"file":    s.d.LogFilePath(),
+	})
+}
+
+// handleTorrentUpload — POST /api/v1/torrents/upload: загрузка .torrent-файла (multipart).
+func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
+	if s.d.Torrent == nil {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "торрент-мотор не сконфигурирован"})
+		return
+	}
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		s.writeError(w, r, errBadRequest("не удалось разобрать multipart: %v", err))
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		s.writeError(w, r, errBadRequest("нужно поле file с .torrent-файлом"))
+		return
+	}
+	defer func() { _ = file.Close() }()
+	if !strings.HasSuffix(strings.ToLower(header.Filename), ".torrent") {
+		s.writeError(w, r, errBadRequest("ожидается файл с расширением .torrent"))
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 8<<20))
+	if err != nil {
+		s.writeError(w, r, errInternal(err))
+		return
+	}
+	info, err := s.d.Torrent.AddFile(r.Context(), header.Filename, data)
+	if err != nil && !errors.Is(err, torrent.ErrNotReady) {
+		s.writeError(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if len(info.Files) == 0 {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, AddTorrentResponse{
+		Hash: info.Hash, Title: info.Title, State: info.State, Progress: info.Progress,
+		Files: len(info.Files), Ready: len(info.Files) > 0,
+	})
+}
+
+// handleFavoritesGet — GET /api/v1/favorites: избранное (хранится в setting как JSON-массив).
+func (s *Server) handleFavoritesGet(w http.ResponseWriter, r *http.Request) {
+	raw, ok, err := s.d.Store.Settings.Get(r.Context(), "favorites")
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if !ok || raw == "" {
+		raw = "[]"
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"items":` + raw + `}`))
+}
+
+// handleFavoritesSet — POST /api/v1/favorites {mediaId, on}: добавить/убрать из избранного.
+// Контракт из docs/08 §6: одна ручка на оба действия, ответ 204.
+func (s *Server) handleFavoritesSet(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MediaID string `json:"mediaId"`
+		On      bool   `json:"on"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if req.MediaID == "" {
+		s.writeError(w, r, errBadRequest("нужно поле mediaId"))
+		return
+	}
+	list, err := s.favorites(r)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	next := make([]string, 0, len(list)+1)
+	found := false
+	for _, id := range list {
+		if id == req.MediaID {
+			found = true
+			if !req.On {
+				continue
+			}
+		}
+		next = append(next, id)
+	}
+	if req.On && !found {
+		next = append(next, req.MediaID)
+	}
+	if (req.On && found) || (!req.On && !found) {
+		w.WriteHeader(http.StatusNoContent) // состояние уже такое, как просили — идемпотентно
+		return
+	}
+	if err := s.saveFavorites(r, next); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) favorites(r *http.Request) ([]string, error) {
+	raw, ok, err := s.d.Store.Settings.Get(r.Context(), "favorites")
+	if err != nil {
+		return nil, err
+	}
+	if !ok || raw == "" {
+		return nil, nil
+	}
+	var list []string
+	if err := jsonUnmarshal(raw, &list); err != nil {
+		// Битое значение избранного не должно ломать API: считаем список пустым и пишем в лог.
+		if s.d.Log != nil {
+			s.d.Log.Warn("избранное повреждено, сбрасываю список", "err", err.Error())
+		}
+		return nil, nil
+	}
+	return list, nil
+}
+
+func (s *Server) saveFavorites(r *http.Request, list []string) error {
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return s.d.Store.Settings.Set(r.Context(), "favorites", string(b))
+}
+
+func jsonUnmarshal(raw string, v any) error { return json.Unmarshal([]byte(raw), v) }

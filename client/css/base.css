@@ -1,0 +1,486 @@
+/* Базовая тема клиента ТВ orc (docs/07 §2-3).
+   Правила: без CSS-переменных, без CSS Grid, без sticky, размеры в px,
+   всё, что меняется пользователем (размер субтитров, фон), подставляет js/theme.js.
+   Панель ТВ — 1920x1080 логических пикселей (для 4K масштаб задаёт JS-scale). */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #0b0d10;
+  color: #f2f4f7;
+  font-family: "Samsung One", "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 24px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hidden { display: none; }
+
+/* ---------- слои ---------- */
+
+#video {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  background-color: #000;
+  z-index: 1;
+}
+
+#av-player {
+  width: 1920px;
+  height: 1080px;
+}
+
+#layer-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+#layer-view {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  z-index: 20;
+  background-color: #0b0d10;
+}
+
+/* Экран плеера не заслоняет видео (docs/07 §4: #video — самый нижний слой). */
+#layer-view.transparent { background-color: transparent; }
+
+#layer-menu {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 420px;
+  height: 1080px;
+  background-color: #12161c;
+  border-right: 1px solid #232a33;
+  z-index: 30;
+  -webkit-box-shadow: 8px 0 24px rgba(0, 0, 0, 0.6);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.6);
+}
+
+#layer-modal {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  background-color: rgba(0, 0, 0, 0.72);
+  z-index: 40;
+}
+
+/* ---------- субтитры ---------- */
+
+#subs-layer {
+  position: absolute;
+  left: 0;
+  bottom: 120px;
+  width: 1920px;
+  text-align: center;
+}
+
+.subs-line {
+  display: inline-block;
+  max-width: 1600px;
+  margin: 4px auto;
+  padding: 6px 18px;
+  background-color: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  font-size: 40px;
+  line-height: 1.25;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9);
+}
+
+.subs-line.subs-bg-off { background-color: transparent; }
+
+/* ---------- общие блоки ---------- */
+
+.screen {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  padding: 48px 64px 40px 64px;
+  -webkit-box-sizing: border-box;
+  box-sizing: border-box;
+}
+
+.screen-title {
+  font-size: 44px;
+  font-weight: 600;
+  margin: 0 0 24px 0;
+}
+
+.screen-subtitle {
+  font-size: 24px;
+  color: #9aa4b2;
+  margin: 0 0 24px 0;
+}
+
+.row {
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-box-align: center;
+  -webkit-align-items: center;
+  align-items: center;
+}
+
+.row-space {
+  -webkit-box-pack: justify;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+}
+
+.col { display: block; }
+
+/* ---------- фокус ---------- */
+
+.focusable {
+  outline: none;
+  border: 3px solid transparent;
+  -webkit-border-radius: 10px;
+  border-radius: 10px;
+  -webkit-transition: -webkit-transform 120ms ease-out, border-color 120ms ease-out;
+  transition: transform 120ms ease-out, border-color 120ms ease-out;
+}
+
+.focusable.focused {
+  border-color: #4dabf7;
+  -webkit-transform: scale(1.03);
+  transform: scale(1.03);
+  background-color: #1a2130;
+}
+
+/* ---------- постеры и карточки ---------- */
+
+.carousel {
+  overflow: hidden;
+  white-space: nowrap;
+  height: 320px;
+}
+
+.carousel-track {
+  white-space: nowrap;
+  -webkit-transition: -webkit-transform 160ms ease-out;
+  transition: transform 160ms ease-out;
+}
+
+.poster {
+  position: relative;
+  display: inline-block;
+  width: 200px;
+  height: 300px;
+  margin-right: 20px;
+  background-color: #1a2130;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  vertical-align: top;
+  overflow: hidden;
+}
+
+.poster-caption {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 200px;
+  padding: 6px 8px;
+  background-color: rgba(0, 0, 0, 0.72);
+  font-size: 20px;
+  white-space: normal;
+  line-height: 1.2;
+  max-height: 76px;
+  overflow: hidden;
+}
+
+.poster-badge {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  padding: 2px 8px;
+  background-color: rgba(0, 0, 0, 0.78);
+  border: 1px solid #4dabf7;
+  -webkit-border-radius: 6px;
+  border-radius: 6px;
+  font-size: 18px;
+}
+
+.poster-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 6px;
+  background-color: #4dabf7;
+  width: 0;
+}
+
+.cover {
+  position: relative;
+  width: 360px;
+  height: 540px;
+  background-color: #1a2130;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+/* ---------- списки ---------- */
+
+.list { display: block; }
+
+.list-item {
+  display: block;
+  position: relative;
+  padding: 18px 24px;
+  margin-bottom: 10px;
+  background-color: #12161c;
+  border: 3px solid transparent;
+  -webkit-border-radius: 10px;
+  border-radius: 10px;
+  font-size: 26px;
+}
+
+.list-item .item-meta {
+  display: block;
+  color: #9aa4b2;
+  font-size: 20px;
+  margin-top: 4px;
+}
+
+.list-item.focused {
+  border-color: #4dabf7;
+  background-color: #1a2130;
+}
+
+/* ---------- прогресс-бар ---------- */
+
+.bar {
+  position: relative;
+  height: 10px;
+  background-color: #232a33;
+  -webkit-border-radius: 5px;
+  border-radius: 5px;
+  overflow: hidden;
+  margin: 10px 0;
+}
+
+.bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 10px;
+  width: 0;
+  background-color: #4dabf7;
+}
+
+.bar-fill.warn { background-color: #ffb020; }
+.bar-fill.bad { background-color: #ff5c5c; }
+
+/* ---------- оверлей плеера ---------- */
+
+.player-panel {
+  position: absolute;
+  left: 120px;
+  bottom: 60px;
+  width: 1680px;
+  padding: 24px 32px;
+  background-color: rgba(10, 12, 16, 0.86);
+  -webkit-border-radius: 14px;
+  border-radius: 14px;
+  pointer-events: auto;
+}
+
+.player-panel .title { font-size: 32px; margin-bottom: 8px; }
+.player-panel .time-row { font-size: 22px; color: #9aa4b2; }
+
+.player-buttons { margin-top: 16px; }
+
+.pbtn {
+  display: inline-block;
+  min-width: 120px;
+  padding: 12px 20px;
+  margin-right: 14px;
+  background-color: #1a2130;
+  border: 3px solid transparent;
+  -webkit-border-radius: 10px;
+  border-radius: 10px;
+  font-size: 24px;
+  text-align: center;
+}
+
+.pbtn.focused { border-color: #4dabf7; -webkit-transform: scale(1.03); transform: scale(1.03); }
+
+/* ---------- статусы ---------- */
+
+.status-ok { color: #4ad991; }
+.status-degraded { color: #ffb020; }
+.status-down { color: #ff5c5c; }
+
+.pill {
+  display: inline-block;
+  padding: 4px 12px;
+  margin-right: 10px;
+  background-color: #1a2130;
+  -webkit-border-radius: 999px;
+  border-radius: 999px;
+  font-size: 20px;
+}
+
+/* ---------- спиннер и тосты ---------- */
+
+#spinner {
+  position: absolute;
+  left: 860px;
+  top: 480px;
+  width: 200px;
+  text-align: center;
+}
+
+.spinner-dot {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  margin: 0 8px;
+  background-color: #4dabf7;
+  -webkit-border-radius: 50%;
+  border-radius: 50%;
+  -webkit-animation: orc-pulse 900ms infinite alternate;
+  animation: orc-pulse 900ms infinite alternate;
+}
+
+.spinner-dot:nth-child(2) { -webkit-animation-delay: 150ms; animation-delay: 150ms; }
+.spinner-dot:nth-child(3) { -webkit-animation-delay: 300ms; animation-delay: 300ms; }
+
+@-webkit-keyframes orc-pulse { from { opacity: 0.25; } to { opacity: 1; } }
+@keyframes orc-pulse { from { opacity: 0.25; } to { opacity: 1; } }
+
+#toast-area {
+  position: absolute;
+  right: 48px;
+  top: 48px;
+  width: 720px;
+  text-align: right;
+}
+
+.toast {
+  display: inline-block;
+  max-width: 700px;
+  margin-bottom: 12px;
+  padding: 16px 22px;
+  background-color: #12161c;
+  border-left: 6px solid #4dabf7;
+  -webkit-border-radius: 10px;
+  border-radius: 10px;
+  font-size: 24px;
+  text-align: left;
+  white-space: normal;
+}
+
+.toast.error { border-left-color: #ff5c5c; }
+.toast.warn { border-left-color: #ffb020; }
+
+/* ---------- модальные окна ---------- */
+
+.modal-box {
+  position: absolute;
+  left: 460px;
+  top: 300px;
+  width: 1000px;
+  padding: 40px 48px;
+  background-color: #12161c;
+  border: 1px solid #232a33;
+  -webkit-border-radius: 14px;
+  border-radius: 14px;
+  pointer-events: auto;
+}
+
+.modal-title { font-size: 36px; margin-bottom: 18px; }
+.modal-text { font-size: 26px; color: #cfd6df; margin-bottom: 24px; white-space: normal; }
+.modal-actions { text-align: right; }
+
+/* ---------- виртуальная клавиатура ---------- */
+
+.vkbd { position: absolute; left: 260px; top: 180px; width: 1400px; }
+
+.vkbd-row { text-align: center; margin-bottom: 12px; }
+
+.vkbd-key {
+  display: inline-block;
+  min-width: 92px;
+  padding: 16px 0;
+  margin: 0 6px;
+  background-color: #1a2130;
+  border: 3px solid transparent;
+  -webkit-border-radius: 10px;
+  border-radius: 10px;
+  font-size: 28px;
+  text-align: center;
+}
+
+.vkbd-key.focused { border-color: #4dabf7; background-color: #243147; }
+.vkbd-key.wide { min-width: 220px; }
+.vkbd-input {
+  display: block;
+  margin: 0 auto 22px auto;
+  padding: 16px 22px;
+  min-width: 900px;
+  background-color: #0b0d10;
+  border: 1px solid #4dabf7;
+  -webkit-border-radius: 10px;
+  border-radius: 10px;
+  font-size: 30px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.vkbd-caret {
+  display: inline-block;
+  width: 3px;
+  height: 32px;
+  background-color: #4dabf7;
+  vertical-align: middle;
+}
+
+/* ---------- боковое меню ---------- */
+
+.menu-item {
+  display: block;
+  padding: 22px 28px;
+  font-size: 30px;
+  border-left: 6px solid transparent;
+}
+
+.menu-item.focused { background-color: #1a2130; border-left-color: #4dabf7; }
+
+.menu-head { padding: 32px 28px 12px 28px; font-size: 26px; color: #9aa4b2; }
+
+/* ---------- таблицы диагностики ---------- */
+
+.kv-table { display: block; width: 100%; }
+
+.kv-row {
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  padding: 12px 0;
+  border-bottom: 1px solid #1c232c;
+  font-size: 24px;
+}
+
+.kv-key { width: 520px; color: #9aa4b2; }
+.kv-val { -webkit-box-flex: 1; -webkit-flex: 1; flex: 1; }

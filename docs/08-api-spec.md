@@ -271,9 +271,10 @@ WebVTT (внешний файл, извлечённые из контейнер�
 |---|---|---|
 | `POST` | `/api/v1/auth/token/rotate` | перегенерировать токен (нужно заново ввести на ТВ) |
 | `GET` | `/api/v1/logs?tail=200&level=…` | хвост логов для админки |
-| `GET` | `/api/v1/config` / `PUT /api/v1/config` | конфиг orc (порты, пути, политика транскода) |
+| `GET` | `/api/v1/config` | конфиг orc без секретов (порты, пути, бюджет битрейта) |
+| `PUT` | `/api/v1/config` | правка «живых» настроек: корни файлов, бюджет битрейта, логи |
 | `POST` | `/api/v1/torrents/upload` | загрузка `.torrent`-файла (multipart) |
-| `GET` | `/api/v1/art/{posterId}.jpg?w=1280` | постеры/фоны с ресайзом под ТВ |
+| `GET` | `/api/v1/art/{name}` | постеры/фоны из `data/posters` (ресайз под ТВ — Sprint 4) |
 
 ---
 
@@ -282,7 +283,7 @@ WebVTT (внешний файл, извлечённые из контейнер�
 | Метод | Путь | Назначение |
 |---|---|---|
 | `GET` | `/api/v1/debug/metrics` | активные сессии, кэш HLS, CPU/RAM процессов, гистограмма старта видео, перезапуски ядра |
-| `POST` | `/api/v1/debug/bundle` | zip для разбора проблем: конфиги, хвост логов, `net/status`, версии. **Токены, ключ TMDB, пароли и VPN-профили вырезаются** |
+| `POST` | `/api/v1/debug/bundle` | **zip** для разбора проблем: конфиг без секретов, хвост логов, сессии, задачи, состояние торрент-мотора. **Токены, ключ TMDB, пароли и VPN-профили вырезаются** |
 | `GET` | `/api/v1/jobs/{id}` | статус фоновых задач (скан, постеры, preload) |
 
 ## 9. Потоковые эндпоинты (не JSON)
@@ -292,8 +293,8 @@ WebVTT (внешний файл, извлечённые из контейнер�
 | `GET /api/v1/file/{id}` (на `:8002`) | `video/*`, `application/octet-stream` | `Range` обязателен; `Accept-Ranges: bytes`; отдаём чанками 1 МБ; поддержка `HEAD` |
 | `GET /api/v1/hls/{session}/master.m3u8` | `application/vnd.apple.mpegurl` | `no-store` |
 | `GET /api/v1/hls/{session}/seg-*.ts` | `video/mp2t` | кэшируем последние N сегментов на диск в `data/cache/hls/<session>/` |
-| `GET /api/v1/subs/…vtt` | `text/vtt` | UTF-8, BOM удалён |
-| `GET /api/v1/art/…jpg` | `image/jpeg` | `Cache-Control: max-age=86400` |
+| `GET /api/v1/subs/{session}/{lang}.vtt` | `text/vtt` | UTF-8, BOM удалён; клиент рисует субтитры сам (свой оверлей) |
+| `GET /api/v1/art/{name}` | `image/jpeg` | из `data/posters`, `Cache-Control: max-age=86400` |
 
 ---
 

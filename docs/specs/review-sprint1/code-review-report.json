@@ -1,0 +1,143 @@
+{
+ "started_at": "2026-10-15 00:16:17",
+ "repo": "/home/user/tv",
+ "counts": {
+  "blocker": 0,
+  "major": 0,
+  "minor": 0,
+  "info": 13
+ },
+ "findings": [
+  {
+   "severity": "info",
+   "path": "client/",
+   "line": 0,
+   "title": "Клиент ТВ ещё не написан",
+   "detail": "docs/07 §3 описывает состав client/ (index.html, js/*.js, config.xml, loader.js).",
+   "recommendation": "Писать клиент после серверного каркаса (Sprint 1: Hello-экран + навигация).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "client/",
+   "line": 0,
+   "title": "Клиент ТВ ещё не написан",
+   "detail": "Проверки C07 включатся, когда появятся client/js/*.js и client/css/*.css.",
+   "recommendation": "Писать клиент по docs/07 §3 (ES5, без фреймворков).",
+   "confidence": "high",
+   "agent": "C07-es5"
+  },
+  {
+   "severity": "info",
+   "path": "client/js/player.js",
+   "line": 0,
+   "title": "Клиентский player.js ещё не написан",
+   "detail": "Проверка AVPlay-цикла включится вместе с клиентом (docs/07 §7).",
+   "recommendation": "Реализовать обёртку над webapis.avplay: open/prepareAsync/setCurrentTime/stop.",
+   "confidence": "high",
+   "agent": "C13-avplay"
+  },
+  {
+   "severity": "info",
+   "path": "internal/api/server.go",
+   "line": 88,
+   "title": "Часть эндпоинтов — заглушки 501",
+   "detail": "Заглушки: GET /api/v1/home, GET /api/v1/catalog/{kind}, GET /api/v1/search, GET /api/v1/net/status, GET /api/v1/net/rules, PUT /api/v1/net/rules, GET /api/v1/net/rules/presets, POST /api/v1/net/check, GET /api/v1/net/whoami, GET /api/v1/net/connections, POST /api/v1/net/forwarding, GET /api/v1/subs/{session}/{lang}",
+   "recommendation": "Хранить список в docs/08 (раздел «статус реализации»), чтобы клиент знал, чего ждать.",
+   "confidence": "high",
+   "agent": "C04-routes"
+  },
+  {
+   "severity": "info",
+   "path": "internal/catalog",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/catalog описан в docs/06 §2; по плану — Sprint 4.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/corectl",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/corectl описан в docs/06 §2; по плану — Sprint 6.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/dnssrv",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/dnssrv описан в docs/06 §2; по плану — Sprint 6.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/netwatch",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/netwatch описан в docs/06 §2; по плану — Sprint 6.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/scan",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/scan описан в docs/06 §2; по плану — Sprint 4.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/search",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/search описан в docs/06 §2; по плану — Sprint 4.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/subtitles",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/subtitles описан в docs/06 §2; по плану — Sprint 2.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "tools/",
+   "line": 0,
+   "title": "PowerShell-скриптов сборки/деплоя ещё нет",
+   "detail": "docs/07 §3 и docs/10 требуют build-client.ps1, deploy.ps1, install-services.ps1, net-check.ps1, backup.ps1.",
+   "recommendation": "Добавить скрипты в Sprint 1 (без них не собрать и не поставить .wgt).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "tools/",
+   "line": 0,
+   "title": "PowerShell-скриптов нет",
+   "detail": "docs/07 §3 и docs/10 требуют набор скриптов сборки/деплоя/установки службы.",
+   "recommendation": "Добавить в Sprint 1.",
+   "confidence": "high",
+   "agent": "C11-powershell"
+  }
+ ],
+ "errors": []
+}

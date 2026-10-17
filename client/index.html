@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"/>
+  <title>orc TV</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <!-- ES5-каркас клиента ТВ (docs/07 §4). Порядок слоёв задаёт z-порядок:
+       #video (AVPlay) → #layer-overlay → #layer-view → #layer-menu → #layer-modal. -->
+  <link rel="stylesheet" href="css/base.css"/>
+  <style id="theme-style"></style>
+</head>
+<body>
+  <!-- Слой видео: AVPlay-объект, размеры всегда 1920x1080 (далее масштабируется панелью) -->
+  <div id="video">
+    <object id="av-player" type="application/avplayer"></object>
+  </div>
+
+  <!-- Слой оверлеев: субтитры, спиннер, тосты, оверлей управления плеером -->
+  <div id="layer-overlay">
+    <div id="subs-layer"></div>
+    <div id="player-ui" class="hidden"></div>
+    <div id="spinner" class="hidden"><div class="spinner-dot"></div><div class="spinner-dot"></div><div class="spinner-dot"></div></div>
+    <div id="toast-area"></div>
+  </div>
+
+  <!-- Слой экранов: сюда роутер монтирует текущий экран -->
+  <div id="layer-view"></div>
+
+  <!-- Боковое меню -->
+  <div id="layer-menu" class="hidden"></div>
+
+  <!-- Модальные окна: подтверждения, виртуальная клавиатура, ошибки -->
+  <div id="layer-modal" class="hidden"></div>
+
+  <!-- Порядок загрузки модулей задаёт loader.js (docs/07 §3, ADR-9) -->
+  <script src="loader.js"></script>
+</body>
+</html>

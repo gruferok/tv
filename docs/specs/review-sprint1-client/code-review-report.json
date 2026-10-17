@@ -1,0 +1,133 @@
+{
+ "started_at": "2026-10-15 23:26:05",
+ "repo": "/home/user/tv",
+ "counts": {
+  "blocker": 0,
+  "major": 0,
+  "minor": 0,
+  "info": 12
+ },
+ "findings": [
+  {
+   "severity": "info",
+   "path": "client/js/",
+   "line": 0,
+   "title": "Много неиспользуемых методов ORC.api",
+   "detail": "Не вызываются: TIMEOUTS, abortAll, baseUrl, config, configPut, del, favorites, get, history, job, netConnections, netRules",
+   "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
+   "confidence": "high",
+   "agent": "C15-client-api"
+  },
+  {
+   "severity": "info",
+   "path": "client/js/",
+   "line": 0,
+   "title": "Много неиспользуемых методов ORC.focus",
+   "detail": "Не вызываются: activate, currentGroup, move, paint, popTo, stackSize",
+   "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
+   "confidence": "high",
+   "agent": "C15-client-api"
+  },
+  {
+   "severity": "info",
+   "path": "client/js/",
+   "line": 0,
+   "title": "Много неиспользуемых методов ORC.player",
+   "detail": "Не вызываются: AVPLAY_ERRORS, HEARTBEAT_MS, close, humanError, seek, setBuffered, setDroppedFrames",
+   "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
+   "confidence": "high",
+   "agent": "C15-client-api"
+  },
+  {
+   "severity": "info",
+   "path": "internal/api/server.go",
+   "line": 88,
+   "title": "Часть эндпоинтов — заглушки 501",
+   "detail": "Заглушки: GET /api/v1/home, GET /api/v1/catalog/{kind}, GET /api/v1/search, GET /api/v1/net/status, GET /api/v1/net/rules, PUT /api/v1/net/rules, GET /api/v1/net/rules/presets, POST /api/v1/net/check, GET /api/v1/net/whoami, GET /api/v1/net/connections, POST /api/v1/net/forwarding, GET /api/v1/subs/{session}/{lang}",
+   "recommendation": "Хранить список в docs/08 (раздел «статус реализации»), чтобы клиент знал, чего ждать.",
+   "confidence": "high",
+   "agent": "C04-routes"
+  },
+  {
+   "severity": "info",
+   "path": "internal/catalog",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/catalog описан в docs/06 §2; по плану — Sprint 4.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/corectl",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/corectl описан в docs/06 §2; по плану — Sprint 6.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/dnssrv",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/dnssrv описан в docs/06 §2; по плану — Sprint 6.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/netwatch",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/netwatch описан в docs/06 §2; по плану — Sprint 6.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/scan",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/scan описан в docs/06 §2; по плану — Sprint 4.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/search",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/search описан в docs/06 §2; по плану — Sprint 4.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "internal/subtitles",
+   "line": 0,
+   "title": "Пакет заявлен, но ещё не реализован",
+   "detail": "internal/subtitles описан в docs/06 §2; по плану — Sprint 2.",
+   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "info",
+   "path": "tools/tv.env.example",
+   "line": 0,
+   "title": "tv.env создаётся локально",
+   "detail": "tools/tv.env не коммитится (адреса стенда) — в репозитории лежит шаблон.",
+   "recommendation": "На стенде: Copy-Item tools\\tv.env.example tools\\tv.env и указать TV_IP/ORC_HOST.",
+   "confidence": "high",
+   "agent": "C11-powershell"
+  }
+ ],
+ "errors": []
+}

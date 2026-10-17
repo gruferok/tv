@@ -1,0 +1,69 @@
+orc — код Спринта 1: сервер (Go) + приложение ТВ (ES5/.wgt) + скрипты + верификация
+Ветка-источник: arena/e73caad6-tv · 16.10.2026 · 131 файл проекта + _push/ и служебные,
+всего в архиве 170 файлов
+
+С ЧЕГО НАЧАТЬ
+
+  1. DEPLOY.md            ← ГЛАВНЫЙ ФАЙЛ: пошаговое развёртывание с нуля на вашем железе
+                            (Windows → Go → TorrServer/ffmpeg → конфиг → Tizen Studio →
+                             сертификат → .wgt → установка на ТВ → службы → чеклист приёмки →
+                             «симптом → лечение»). В нём же §0.2 — что в этой версии ещё
+                             не сделано (DNS-сервер и ядро sing-box), чтобы не искать
+                             несуществующие проблемы.
+  2. SHA256SUMS.txt       контрольные суммы файлов (проверка целостности, см. DEPLOY.md прил. А)
+  3. README.md            краткая карта проекта и документации
+  4. docs/00-index.md     карта всей документации (docs/00–11)
+  5. _push/README.txt     как залить этот код в GitHub (патч или бандл)
+  6. docs/specs/sprint1-status.md   что реализовано, как проверялось, что осталось заглушками
+
+ЧТО ВНУТРИ
+
+  cmd/, internal/, web/, go.mod      сервер orc: API :8000, HLS :8001, файлы :8002, веб-морда
+  config/orc.config.example.json     пример конфига со всеми полями (рабочий создаётся сам)
+  client/                            приложение ТВ: index.html, loader.js, js/, css/, config.xml,
+                                     assets/icon.png (заглушка), tools/lint-es5.js, es5-banned.json
+  tools/*.ps1                        build-client.ps1, deploy.ps1, install-services.ps1,
+                                     net-check.ps1, backup.ps1, tv.env.example
+  tools/code-review/, tools/review/  харнессы верификации (15 агентов кода, 12 — документации)
+  docs/00–11, docs/specs/            спецификации, отчёты прогонов, статус Спринта 1
+  _push/                             патч относительно main + git-бандл ветки + инструкция
+
+КРАТКО (подробности — DEPLOY.md)
+
+  # сервер (Windows, Go 1.22+; проект распакован в C:\tv)
+  cd C:\tv
+  go mod tidy
+  go build -ldflags "-X orc/internal/version.Version=0.4.2" -o bin\orc.exe .\cmd\orc
+  .\bin\orc.exe --config config\orc.config.json      # создаст конфиг и напечатает токен
+
+  # внешние программы в C:\tv\bin\: torrserver.exe (github.com/YouROK/TorrServer),
+  #                                 ffmpeg.exe, ffprobe.exe (gyan.dev) — DEPLOY.md §4
+
+  # адреса стенда и приложение ТВ (нужны Node.js 18+ и Tizen Studio)
+  Copy-Item tools\tv.env.example tools\tv.env        # указать TV_IP и ORC_HOST
+  .\tools\build-client.ps1 -Version 0.4.2            # -> client\dist\orc-tv.wgt
+  .\tools\deploy.ps1                                 # установить и запустить на ТВ
+
+  # службы Windows и проверка контура (от администратора)
+  .\tools\install-services.ps1 -OrcPath C:\tv\bin\orc.exe -Config C:\tv\config\orc.config.json -SkipForwarding
+  .\tools\net-check.ps1
+
+ПРОВЕРЕНО
+
+  - линт-гейт ES5 клиента: чисто (node client\tools\lint-es5.js, 28 правил);
+  - харнесс верификации кода: 15 агентов, 0 блокеров / 0 важных / 0 мелких, 12 «к сведению»
+    (запланированные заглушки 501 и пакеты будущих спринтов);
+  - патч code-vs-main.patch применён в чистом клоне main: дерево совпадает с веткой
+    байт в байт (git tree c1e2679e0e4fd5bddd5f9109d40f271b3af05f0d, проверено через git worktree);
+  - отчёты: docs\specs\code-review-report.md, docs\specs\sprint1-status.md,
+    снимки прогонов — docs\specs\review-sprint1*, там же отчёты по документации.
+
+ОГРАНИЧЕНИЯ ЭТОГО АРХИВА
+
+  - go build и tizen package в среде подготовки архива выполнить было нельзя (нет Go и
+    Tizen CLI): Go-код проверен парсером и 15 агентами, но не компилировался; .wgt собирается
+    вашим скриптом tools\build-client.ps1 на ПК. Если сборка выдаст ошибку — пришлите её текст;
+  - tools\tv.env в архив не входит (в нём адреса стенда): сделайте его из tools\tv.env.example;
+  - client\assets\icon.png — временная иконка-заглушка, заменить на нарисованную;
+  - шлюз и DNS телевизора в этой версии оставьте на роутере: DNS-сервер и ядро sing-box
+    появятся в Sprint 6 (DEPLOY.md §0.2 и §13).
