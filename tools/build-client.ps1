@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   build-client.ps1 — сборка клиента ТВ в .wgt (docs/07 §3, Sprint 1).
 

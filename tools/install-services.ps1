@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   install-services.ps1 — установка orc и TorrServer службами Windows + сетевые правила (docs/09, docs/10 §3, Sprint 1).
 
@@ -18,10 +18,10 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$OrcPath = 'C:\tv\bin\orc.exe',
-    [string]$Config = 'C:\tv\config\orc.config.json',
-    [string]$TorrServerPath = 'C:\tv\bin\torrserver.exe',
-    [string]$TorrServerDb = 'C:\tv\data\torrserver.db',
+    [string]$OrcPath = '',
+    [string]$Config = '',
+    [string]$TorrServerPath = '',
+    [string]$TorrServerDataDir = '',
     [int]$TorrServerPort = 8090,
     [switch]$Uninstall,
     [switch]$SkipForwarding,
@@ -30,6 +30,23 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+$projectRoot = Split-Path $PSScriptRoot -Parent
+if (-not $OrcPath) {
+    $candidate = Join-Path $projectRoot 'bin\orc.exe'
+    if (Test-Path -LiteralPath $candidate) { $OrcPath = $candidate } else { $OrcPath = 'C:\tv\bin\orc.exe' }
+}
+if (-not $Config) {
+    $candidate = Join-Path $projectRoot 'config\orc.config.json'
+    if (Test-Path -LiteralPath $candidate) { $Config = $candidate } else { $Config = 'C:\tv\config\orc.config.json' }
+}
+if (-not $TorrServerPath) {
+    $candidate = Join-Path $projectRoot 'bin\torrserver.exe'
+    if (Test-Path -LiteralPath $candidate) { $TorrServerPath = $candidate } else { $TorrServerPath = 'C:\tv\bin\torrserver.exe' }
+}
+if (-not $TorrServerDataDir) {
+    $TorrServerDataDir = Join-Path $projectRoot 'data\torrserver'
+}
 
 $envFile = Join-Path $PSScriptRoot 'tv.env'
 $fwRulePrefix = 'orc-tv'
@@ -130,7 +147,10 @@ Invoke-Step -What 'создать службу orc с автозапуском' 
 }
 
 if (Test-Path -LiteralPath $TorrServerPath) {
-    $torrBin = '"' + $TorrServerPath + '" --port ' + $TorrServerPort + ' --db "' + $TorrServerDb + '"'
+    if (-not (Test-Path -LiteralPath $TorrServerDataDir)) {
+        New-Item -ItemType Directory -Path $TorrServerDataDir -Force | Out-Null
+    }
+    $torrBin = '"' + $TorrServerPath + '" --port ' + $TorrServerPort + ' --ip 127.0.0.1 -d "' + $TorrServerDataDir + '"'
     Invoke-Step -What 'создать службу torrserver (только loopback)' -Action {
         if (Get-Service -Name 'torrserver' -ErrorAction SilentlyContinue) {
             & sc.exe stop torrserver | Out-Null

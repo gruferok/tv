@@ -5,7 +5,6 @@ import (
 
 	"orc/internal/config"
 	"orc/internal/jobs"
-	"orc/internal/log"
 	"orc/internal/torrent"
 )
 
@@ -187,12 +186,13 @@ type PlayerErrorRequest struct {
 
 // MetaSchemaResponse — GET /api/v1/meta/schema: клиент узнаёт набор кодов ошибок и версии.
 type MetaSchemaResponse struct {
-	APIVersion  string            `json:"apiVersion"`
-	ORCVersion  string            `json:"orcVersion"`
-	ErrorCodes  []string          `json:"errorCodes"`
-	Modes       []string          `json:"playbackModes"`
-	States      []string          `json:"jobStates"`
-	Ports       map[string]int    `json:"ports"`
+	APIVersion   string            `json:"apiVersion"`
+	ORCVersion   string            `json:"orcVersion"`
+	AuthDisabled bool              `json:"authDisabled"`
+	ErrorCodes   []string          `json:"errorCodes"`
+	Modes        []string          `json:"playbackModes"`
+	States       []string          `json:"jobStates"`
+	Ports        map[string]int    `json:"ports"`
 }
 
 // ConfigResponse — GET /api/v1/config: конфиг с замаскированными секретами.
@@ -248,7 +248,7 @@ type DebugMetricsResponse struct {
 type DebugBundleResponse struct {
 	Version  string         `json:"version"`
 	Config   ConfigResponse `json:"config"`
-	Logs     []log.Entry    `json:"logs"`
+	Logs     []LogEntryDTO  `json:"logs"`
 	Jobs     []JobResponse  `json:"jobs"`
 	Sessions []SessionDTO   `json:"sessions"`
 	Torrent  map[string]any `json:"torrent"`

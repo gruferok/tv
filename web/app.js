@@ -80,6 +80,15 @@
       state.ports = s.ports || {};
       var p = state.ports;
       $('ports').textContent = 'API ' + p.api + ' · HLS ' + p.hls + ' · файлы ' + p.files + ' · DNS ' + p.dns;
+      if (s.authDisabled) {
+        var ap = $('auth-panel');
+        if (ap) {
+          var pEl = ap.querySelector('p');
+          if (pEl) pEl.innerHTML = '<strong style="color: #4ade80;">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
+          $('token').style.display = 'none';
+          $('save-token').style.display = 'none';
+        }
+      }
     }).catch(function () { /* токен ещё не введён */ });
   }
 

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   net-check.ps1 — проверка сетевого контура «ТВ через ПК» (docs/09, docs/10 §6, Sprint 1).
 

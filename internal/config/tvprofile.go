@@ -124,12 +124,12 @@ func (p TVProfile) VideoSupported(vcodec, container string) bool {
 	c := normalizeCodec(container)
 	switch normalizeCodec(vcodec) {
 	case "hevc", "h265":
-		if !p.HEVC {
+		if !p.Video.HEVC {
 			return false
 		}
 		return c == "mkv" || c == "mp4" || c == "ts"
 	case "h264", "avc1", "avc":
-		return p.H264
+		return p.Video.H264
 	default:
 		return false
 	}

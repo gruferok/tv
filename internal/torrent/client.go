@@ -183,6 +183,20 @@ type torrentsResponse struct {
 	Err      string      `json:"err"`
 }
 
+func (r *torrentsResponse) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		return json.Unmarshal(trimmed, &r.Torrents)
+	}
+	type alias torrentsResponse
+	var a alias
+	if err := json.Unmarshal(trimmed, &a); err != nil {
+		return err
+	}
+	*r = torrentsResponse(a)
+	return nil
+}
+
 // Add добавляет magnet-ссылку и ждёт метаданные (поллинг с backoff до 30 с, docs/06 §7).
 func (c *Client) Add(ctx context.Context, magnet, title string, saveToDB bool) (Info, error) {
 	if !strings.HasPrefix(magnet, "magnet:") {

@@ -89,8 +89,9 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 // handleMetaSchema — GET /api/v1/meta/schema.
 func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
-		APIVersion: "v1",
-		ORCVersion: version.String(),
+		APIVersion:   "v1",
+		ORCVersion:   version.String(),
+		AuthDisabled: s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "",
 		ErrorCodes: []string{
 			CodeBadRequest, CodeAuthFailed, CodeNotFound, CodeConflict, CodeTVUnsupported,
 			CodeBitrateTooHigh, CodeSourceNotReady, CodeTorrentNoPieces, CodeInternal,

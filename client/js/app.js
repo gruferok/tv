@@ -52,7 +52,7 @@
     });
 
     if (!ORC.store.isConfigured()) {
-      ORC.ui.toast('Укажите адрес и токен сервера orc (Настройки → Сервер)', 'warn', 8000);
+      ORC.ui.toast('Укажите адрес сервера orc (Настройки → Сервер)', 'warn', 8000);
       ORC.app.go('settings');
       return;
     }

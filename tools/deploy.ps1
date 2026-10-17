@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   deploy.ps1 — установка клиента на телевизор (docs/07 §3, docs/10 §1, Sprint 1).
 

@@ -44,6 +44,7 @@ type Config struct {
 type Auth struct {
 	Token        string `json:"token"`
 	AllowLanOnly bool   `json:"allowLanOnly"`
+	Disabled     bool   `json:"disabled"`
 }
 
 // HTTP — порты и адрес прослушивания (docs/08 §0).
@@ -309,7 +310,10 @@ func (c *Config) Save(path string) error {
 
 // EnsureToken генерирует токен (64 hex-символа) при первом старте и сохраняет конфиг.
 func (c *Config) EnsureToken() (string, error) {
-	if len(c.Auth.Token) >= 32 {
+	if c.Auth.Disabled {
+		return "", nil
+	}
+	if len(c.Auth.Token) > 0 {
 		return c.Auth.Token, nil
 	}
 	buf := make([]byte, 32)

@@ -47,6 +47,14 @@ type Deps struct {
 	Started  time.Time
 }
 
+// LogFilePath возвращает путь к текущему файлу лога.
+func (d *Deps) LogFilePath() string {
+	if d != nil && d.Log != nil {
+		return d.Log.FilePath()
+	}
+	return ""
+}
+
 // Server — HTTP-сервер API.
 type Server struct {
 	d       *Deps

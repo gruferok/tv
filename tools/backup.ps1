@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   backup.ps1 — резервная копия конфигов и базы orc (docs/10 §7, Sprint 1).
 
@@ -15,9 +15,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Config = 'C:\tv\config',
-    [string]$Data = 'C:\tv\data',
-    [string]$Logs = 'C:\tv\logs',
+    [string]$Config = '',
+    [string]$Data = '',
+    [string]$Logs = '',
     [string]$Destination,
     [int]$Keep = 8,
     [switch]$DryRun
@@ -25,6 +25,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+$projectRoot = Split-Path $PSScriptRoot -Parent
+if (-not $Config) {
+    $candidate = Join-Path $projectRoot 'config'
+    if (Test-Path -LiteralPath $candidate) { $Config = $candidate } else { $Config = 'C:\tv\config' }
+}
+if (-not $Data) {
+    $candidate = Join-Path $projectRoot 'data'
+    if (Test-Path -LiteralPath $candidate) { $Data = $candidate } else { $Data = 'C:\tv\data' }
+}
+if (-not $Logs) {
+    $candidate = Join-Path $projectRoot 'logs'
+    if (Test-Path -LiteralPath $candidate) { $Logs = $candidate } else { $Logs = 'C:\tv\logs' }
+}
 
 $envFile = Join-Path $PSScriptRoot 'tv.env'
 
@@ -57,7 +71,7 @@ if (-not (Test-Path -LiteralPath $Destination)) {
     }
 }
 
-$needed = @($Config, $Data) | Where-Object { Test-Path -LiteralPath $_ }
+$needed = @(@($Config, $Data) | Where-Object { Test-Path -LiteralPath $_ })
 if ($needed.Count -eq 0) {
     throw "Нечего копировать: нет ни $Config, ни $Data. Проверьте пути (docs\10 §7)."
 }
@@ -108,4 +122,5 @@ foreach ($file in $old) { Remove-Item -LiteralPath $file.FullName -Force }
 
 $sizeMb = [Math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
 Write-Output ("Бэкап: " + $zipPath + " (" + $sizeMb + " МБ, файлов в архиве " + $entries + ")")
-Write-Output ("Хранится версий: " + [Math]::Min($Keep, (Get-ChildItem -LiteralPath $Destination -Filter 'tv-*.zip' -File).Count))
+$backupsCount = @(Get-ChildItem -LiteralPath $Destination -Filter 'tv-*.zip' -File).Count
+Write-Output ("Хранится версий: " + [Math]::Min($Keep, $backupsCount))

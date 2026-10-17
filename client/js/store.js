@@ -113,7 +113,7 @@
 
     isConfigured: function () {
       var s = ORC.store.server();
-      return !!(s.url && s.token);
+      return !!s.url;
     },
 
     /* ---- настройки ---- */

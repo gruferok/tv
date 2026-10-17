@@ -102,7 +102,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		}
 	}()
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, p.cfg.Playback.PlayTimeoutSec*time.Second)
+	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
@@ -145,7 +145,7 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 	}
 	// Локальный файл: ffmpeg пишет master.m3u8 прямо в кэш сессии.
 	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
-	b, err := p.waitFile(ctx, path, p.cfg.Playback.PlayTimeoutSec*time.Second)
+	b, err := p.waitFile(ctx, path, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err
 	}

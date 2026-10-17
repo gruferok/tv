@@ -21,3 +21,7 @@ server.log
 # Готовые архивы для передачи (zip клиента/сервера)
 artifacts/
 *.zip
+_push/
+delivery/
+tv-sprint1/
+.claude/
