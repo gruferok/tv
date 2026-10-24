@@ -1,6 +1,12 @@
 package fsmedia
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"orc/internal/config"
+)
 
 // contentType решает, с каким Content-Type отдаём файл ТВ. Ошибка здесь — это
 // либо отказ плеера, либо попытка скачать вместо показа.
@@ -93,4 +99,69 @@ func names(list []Entry) []string {
 		out = append(out, e.Name)
 	}
 	return out
+}
+
+// TestAllowedRespectsRoots — «полка» отдаёт файлы только внутри разрешённых корней
+// (docs/06 §2). Лексическая часть проверки: сам корень и всё под ним — можно,
+// «соседний» путь с тем же началом («MoviesOther» при корне «Movies») — нельзя.
+func TestAllowedRespectsRoots(t *testing.T) {
+	dir := t.TempDir()
+	srv := New(config.Files{Roots: []string{dir}}, nil, nil)
+
+	inside := filepath.Join(dir, "фильм.mkv")
+	if !srv.Allowed(inside) {
+		t.Fatalf("файл внутри корня отклонён: %s", inside)
+	}
+	if !srv.Allowed(dir) {
+		t.Fatalf("сам корень отклонён: %s", dir)
+	}
+	sibling := dir + "Other"
+	if srv.Allowed(filepath.Join(sibling, "x.mkv")) {
+		t.Fatalf("путь-сосед принят: %s", sibling)
+	}
+	if srv.Allowed("") {
+		t.Fatal("пустой путь принят")
+	}
+}
+
+// TestAllowedRejectsSymlinkEscape — симлинк внутри корня не должен выводить за
+// корень: иначе достаточно ссылки, чтобы отдать любой файл ПК на ТВ.
+func TestAllowedRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.mkv")
+	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+		t.Fatalf("не удалось создать файл вне корня: %v", err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("симлинки недоступны в этой среде: %v", err)
+	}
+
+	srv := New(config.Files{Roots: []string{root}}, nil, nil)
+	if srv.Allowed(filepath.Join(link, "secret.mkv")) {
+		t.Fatal("симлинк вывел за пределы разрешённого корня")
+	}
+}
+
+// TestAllowedAcceptsRootThatIsSymlink — обратный случай: сам разрешённый корень
+// может быть ссылкой (типичный junction D:\Movies → E:\Films). Файлы, пришедшие
+// уже по физическому пути, обязаны считаться разрешёнными, иначе «полка» опустеет.
+func TestAllowedAcceptsRootThatIsSymlink(t *testing.T) {
+	real := t.TempDir()
+	linkParent := t.TempDir()
+	link := filepath.Join(linkParent, "movies")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("симлинки недоступны в этой среде: %v", err)
+	}
+
+	srv := New(config.Files{Roots: []string{link}}, nil, nil)
+	physical := filepath.Join(real, "фильм.mkv")
+	if !srv.Allowed(physical) {
+		t.Fatalf("физический путь под корнем-ссылкой отклонён: %s", physical)
+	}
+	viaLink := filepath.Join(link, "фильм.mkv")
+	if !srv.Allowed(viaLink) {
+		t.Fatalf("путь через корень-ссылку отклонён: %s", viaLink)
+	}
 }

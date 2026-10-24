@@ -55,6 +55,8 @@
 - [tools/code-review/runner.py](tools/code-review/runner.py): 15 агентов ревью кода (C01–C15).
 - [client/tools/lint-es5.js](client/tools/lint-es5.js): ES5-гейт клиента и морды.
 - [client/tools/test-tvlink.js](client/tools/test-tvlink.js): 13 сценариев канала «панель ↔ ТВ».
+- [docs/specs/black-screen-review-2026-10-24.md](docs/specs/black-screen-review-2026-10-24.md): ревью чёрного экрана на ТВ 24.10.2026 — причины, правки, проверка.
+- [client/tools/test-boot.js](client/tools/test-boot.js): старт приложения — порядок модулей из loader.js, регистрация всех экранов, непустой слой `#layer-view` (чёрный экран = провал), `ORC.app.key` из панели.
 - [client/tools/test-tv-panel.js](client/tools/test-tv-panel.js): панель «ТВ» в морде — зеркало, «сейчас играет», клавиатура-пульт.
 - [client/tools/test-web-app.js](client/tools/test-web-app.js): морда — тосты, занятость кнопок, статусы, фильтр, терминальная строка, лента.
 - [client/tools/test-view-lifecycle.js](client/tools/test-view-lifecycle.js): жизненный цикл экранов клиента — ушедший экран не перерисовывает слой и не трогает фокус.

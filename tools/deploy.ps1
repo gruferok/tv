@@ -51,10 +51,31 @@ if (-not $tvIp) {
 }
 $sdbPort = $tvEnv['SDB_PORT']
 if (-not $sdbPort) { $sdbPort = '26101' }
+# Идентификаторы приложения берём из client\config.xml — единственного источника
+# правды: .wgt содержит именно его, и запускать надо ровно то приложение, которое
+# установлено. Раньше здесь были зашитые значения по умолчанию, не совпадавшие
+# с config.xml: tizen run запускал несуществующее приложение, установка «проходила»,
+# а ТВ показывал чёрный экран.
+$configPath = Join-Path $repoRoot 'client\config.xml'
+$configText = ''
+if (Test-Path -LiteralPath $configPath) {
+    $configText = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8
+}
 $appId = $tvEnv['TV_APP_ID']
-if (-not $appId) { $appId = 'OrcTv00.App' }
 $package = $tvEnv['TV_PACKAGE']
-if (-not $package) { $package = 'OrcTv00' }
+if ((-not $appId -or -not $package) -and $configText) {
+    $appMatch = [regex]::Match($configText, '<tizen:application\s+id="([^"]+)"\s+package="([^"]+)"')
+    if ($appMatch.Success) {
+        if (-not $appId) { $appId = $appMatch.Groups[1].Value }
+        if (-not $package) { $package = $appMatch.Groups[2].Value }
+    }
+}
+if (-not $appId -or -not $package) {
+    throw "Не удалось определить id приложения: задайте TV_APP_ID и TV_PACKAGE в tools\tv.env или проверьте client\config.xml (там должен быть <tizen:application id=\"...\" package=\"...\"/>)."
+}
+if ($configText -and $configText -notmatch 'tizen:profile\s+name="tv-samsung"') {
+    Write-Warning 'В client\config.xml нет <tizen:profile name="tv-samsung"/> — Samsung TV может не запустить приложение (чёрный экран).'
+}
 
 if (-not $WgtPath) { $WgtPath = $defaultWgt }
 
@@ -106,7 +127,8 @@ if ($tizen) {
 if (-not $NoRun) {
     Write-Output "Запускаю $appId"
     if ($tizen) {
-        & tizen run -p $package -t $devTarget
+        # tizen run принимает ИДЕНТИФИКАТОР ПРИЛОЖЕНИЯ (package.App), а не пакет.
+        & tizen run -p $appId -t $devTarget
     } else {
         & sdb -s $target shell 0 app_launcher -s $appId
     }

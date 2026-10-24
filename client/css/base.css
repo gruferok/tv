@@ -392,6 +392,7 @@ html, body {
 
 .toast.error { border-left-color: #ff5c5c; }
 .toast.warn { border-left-color: #ffb020; }
+.toast.ok { border-left-color: #4ad991; }
 
 /* ---------- модальные окна ---------- */
 
@@ -409,7 +410,9 @@ html, body {
 }
 
 .modal-title { font-size: 36px; margin-bottom: 18px; }
-.modal-text { font-size: 26px; color: #cfd6df; margin-bottom: 24px; white-space: normal; }
+/* pre-line: тексты диагностики и «О приложении» многострочные — без этого
+   переводы строк схлопывались в один абзац. */
+.modal-text { font-size: 26px; color: #cfd6df; margin-bottom: 24px; white-space: pre-line; }
 .modal-actions { text-align: right; }
 
 /* ---------- виртуальная клавиатура ---------- */

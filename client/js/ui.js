@@ -264,7 +264,13 @@
         container.appendChild(box);
         list.nodes = [];
         list.nodeByIndex = {};
-        if (list.group) { ORC.focus.setNodes('list-' + opts.id, []); }
+        if (list.group) {
+          /* группа хранит узлы у себя: экран может вызвать setItems() до push()
+             (порядок вызовов в экранах бывает разный), и фокус всё равно найдёт
+             первый элемент. */
+          list.group.nodes = [];
+          ORC.focus.setNodes('list-' + opts.id, []);
+        }
         emptyNode = box;
       }
 
@@ -284,7 +290,10 @@
           list.nodes.push(node);
           list.nodeByIndex[i] = node;
         }
-        if (list.group) { ORC.focus.setNodes('list-' + opts.id, list.nodes); }
+        if (list.group) {
+          list.group.nodes = list.nodes;
+          ORC.focus.setNodes('list-' + opts.id, list.nodes);
+        }
         if (keepFocusIndex !== undefined && list.nodeByIndex[keepFocusIndex]) {
           ORC.focus.focusNode(list.nodeByIndex[keepFocusIndex]);
         }

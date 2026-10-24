@@ -14,6 +14,13 @@
   var SUBS_SIZES = [32, 40, 52];
   var SUBS_LANGS = ['ru', 'eng', 'off'];
 
+  /* delaySec() — задержка субтитров числом: панель (set_setting) может прислать
+     значение строкой, и .toFixed() на строке уронил бы экран «Настройки». */
+  function delaySec() {
+    var v = Number(ORC.store.settings().subsDelaySec);
+    return isNaN(v) ? 0 : v;
+  }
+
   function qualityLabel(id) {
     var i;
     for (i = 0; i < QUALITIES.length; i += 1) {
@@ -102,7 +109,7 @@
         {
           id: 'subs-delay',
           title: 'Субтитры: задержка',
-          meta: (st.subsDelaySec > 0 ? '+' : '') + st.subsDelaySec.toFixed(1) + ' с',
+          meta: (st.subsDelaySec > 0 ? '+' : '') + delaySec().toFixed(1) + ' с',
           action: function () {
             var next = st.subsDelaySec + 0.5;
             if (next > 5) { next = -5; }
@@ -209,8 +216,10 @@
         },
         onEnter: function (row) { row.action(); }
       });
-      list.setItems(buildRows());
+      /* push до setItems: группа становится активной, а наполнение приходит
+         в неё же (иначе экран открывается без фокуса и пульт «не работает»). */
       ORC.focus.push(list.group);
+      list.setItems(buildRows());
       ORC.focus.focusFirst();
     }
 
@@ -281,7 +290,7 @@
         'Звук DTS: ' + (profile && profile.audio ? profile.audio.dts : '?') + ' (тест T-7)',
         'Субтитры: ' + ORC.store.settings().subsFontPx + ' px, ' +
           (ORC.store.settings().subsBg ? 'с плашкой' : 'без фона') + ', задержка ' +
-          ORC.store.settings().subsDelaySec.toFixed(1) + ' с',
+          delaySec().toFixed(1) + ' с',
         'Кэш постеров: ' + (ORC.store.cacheState().bytes / (1024 * 1024)).toFixed(1) + ' МБ из 48 МБ',
         'Загруженный бандл: index.html + js/* (обновляется кнопкой «Обновить приложение»)'
       ].join('\n');

@@ -160,6 +160,8 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 | Симптом | Вероятная причина | Лечение |
 |---|---|---|
 | Приложение не устанавливается | Dev Mode выключен / сменился IP ПК / сертификат | повторить §2 (шаги 1–3); пересоздать partner-сертификат |
+| **Приложение установилось, но экран чёрный** | нет `<tizen:profile name="tv-samsung"/>` в `config.xml`, либо сломан порядок модулей в `client/loader.js` (экраны раньше `js/app.js` → `ORC.app.register` падает, реестр экранов пуст) | `node client\tools\test-boot.js` — харнесс падает ровно на этом дефекте; проверить `Select-String client\config.xml 'tv-samsung'`; пересобрать `.\tools\deploy.ps1 -Build` |
+| Экран виден, но пульт не реагирует | экран открылся без группы фокуса (список наполнен до `ORC.focus.push`) | `node client\tools\test-boot.js`; правило для экранов: `focus.push` → `setItems` → `focusFirst` |
 | ТВ не видит сервер | файрвол / ПК не в той сети / служба не запущена | `Get-Service orc`; правило файрвола в `install-services.ps1`; `ping <IP ПК>` с ТВ |
 | Нет интернета на ТВ после настройки шлюза | ядро не запущено / Forwarding снят / DNS лежит | веб-морда → Статус: поднять ядро, включить Forwarding; `tools\net-check.ps1` |
 | YouTube/сервис «тормозит» | QUIC блокируется | либо разрешить QUIC и добавить правило `domain → vpn`, либо оставить как есть (TCP-фолбэк) |
@@ -221,8 +223,8 @@ netsh interface portproxy show all
 .\tools\deploy.ps1
 sdb connect $env:TV_IP; sdb devices; sdb shell    # TV_IP задан в tools\tv.env (192.168.1.60)
 tizen install -n orc-tv.wgt -s ${env:TV_IP}:26101 -t .\client\dist
-tizen run -p OrcTv00.App -s ${env:TV_IP}:26101
+tizen run -p Jellyfin01.App -s ${env:TV_IP}:26101
 
 # логи ТВ (в реальном времени)
-sdb dlog | Select-String -Pattern OrcTv00
+sdb dlog | Select-String -Pattern Jellyfin01
 ```

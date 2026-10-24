@@ -15,52 +15,85 @@
     return stack.length ? stack[stack.length - 1] : null;
   }
 
+  /* fatal(err) — последний рубеж: если старт приложения сломался, на экране должно
+     быть сообщение, а не чёрный кадр. Ошибка видна и на ТВ, и в панели (тост). */
+  function fatal(err) {
+    var message = err && err.message ? err.message : String(err);
+    if (window.console && console.error) { console.error('orc boot: ' + message); }
+    var layer = viewLayer();
+    if (layer) {
+      ORC.ui.clear(layer);
+      var screen = ORC.ui.el('div', 'screen');
+      screen.appendChild(ORC.ui.el('div', 'screen-title', 'orc TV не запустился'));
+      screen.appendChild(ORC.ui.el('div', 'screen-subtitle',
+        'Приложение загрузилось не полностью. Нажмите RETURN, чтобы попробовать снова.'));
+      screen.appendChild(ORC.ui.el('div', 'list-item', message));
+      layer.appendChild(screen);
+    }
+    if (ORC.keys && ORC.keys.once) {
+      ORC.keys.once(function () { window.location.reload(); return true; });
+    }
+  }
+
+  /* onKey(code, ev) — единственный обработчик клавиш приложения: и пульт (keys.js),
+     и команды из панели (tvlink.js → ORC.app.key) проходят ровно этот путь. */
+  function onKey(code, ev) {
+    var top = current();
+
+    if (code === ORC.keys.CODES.MENU) {
+      ORC.app.toggleMenu();
+      return true;
+    }
+    if (ORC.vkbd.isOpen()) {
+      /* Клавиатура — модальная: стрелки и OK обрабатывает её группа фокуса. */
+      return ORC.focus.key(code, ev);
+    }
+    if (code === ORC.keys.CODES.RETURN) {
+      if (menuLayer() && menuLayer().className.indexOf('hidden') < 0) { ORC.app.toggleMenu(false); return true; }
+      return ORC.app.back();
+    }
+    if (code === ORC.keys.CODES.EXIT) { ORC.app.exit(); return true; }
+    if (code === ORC.keys.CODES.INFO && top && top.instance && top.instance.onKey) {
+      if (top.instance.onKey(code, ev) === true) { return true; }
+    }
+    if (ORC.focus.key(code, ev)) { return true; }
+    if (top && top.instance && top.instance.onKey) { return top.instance.onKey(code, ev) === true; }
+    return false;
+  }
+
+  /* boot() — старт приложения. Идемпотентен: его зовут и loader.js (когда все
+     модули загружены), и DOMContentLoaded, и он же может прийти от обоих. */
   function boot() {
     if (booted) { return; }
     booted = true;
 
-    ORC.theme.applyFromSettings(ORC.store.settings());
-    ORC.keys.init();
-
+    /* Глобальные ошибки — до любого кода интерфейса, иначе падение на старте
+       остаётся без сообщения (чёрный экран вместо объяснения). */
     window.onerror = function (message, source, line) {
-      ORC.app.onUiError({ message: message, source: source, line: line }, 'window');
+      if (ORC.app && ORC.app.onUiError) {
+        ORC.app.onUiError({ message: message, source: source, line: line }, 'window');
+      }
       return false;
     };
 
-    ORC.keys.on(function (code, ev) {
-      var top = current();
+    try {
+      ORC.theme.applyFromSettings(ORC.store.settings());
+      ORC.keys.init();
+      ORC.keys.on(onKey);
 
-      if (code === ORC.keys.CODES.MENU) {
-        ORC.app.toggleMenu();
-        return true;
+      if (!ORC.store.isConfigured()) {
+        ORC.ui.toast('Укажите адрес сервера orc (Настройки → Сервер)', 'warn', 8000);
+        ORC.app.go('settings');
+        return;
       }
-      if (ORC.vkbd.isOpen()) {
-        /* Клавиатура — модальная: стрелки и OK обрабатывает её группа фокуса. */
-        return ORC.focus.key(code, ev);
-      }
-      if (code === ORC.keys.CODES.RETURN) {
-        if (menuLayer() && menuLayer().className.indexOf('hidden') < 0) { ORC.app.toggleMenu(false); return true; }
-        return ORC.app.back();
-      }
-      if (code === ORC.keys.CODES.EXIT) { ORC.app.exit(); return true; }
-      if (code === ORC.keys.CODES.INFO && top && top.instance && top.instance.onKey) {
-        if (top.instance.onKey(code, ev) === true) { return true; }
-      }
-      if (ORC.focus.key(code, ev)) { return true; }
-      if (top && top.instance && top.instance.onKey) { return top.instance.onKey(code, ev) === true; }
-      return false;
-    });
-
-    if (!ORC.store.isConfigured()) {
-      ORC.ui.toast('Укажите адрес сервера orc (Настройки → Сервер)', 'warn', 8000);
-      ORC.app.go('settings');
-      return;
+      ORC.store.loadClientVersion();
+      var last = ORC.store.lastView();
+      ORC.app.go(views[last] && last !== 'player' ? last : 'home');
+      /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
+      ORC.tvlink.start();
+    } catch (e) {
+      fatal(e);
     }
-    ORC.store.loadClientVersion();
-    var last = ORC.store.lastView();
-    ORC.app.go(views[last] && last !== 'player' ? last : 'home');
-    /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
-    ORC.tvlink.start();
   }
 
   function menuGroup() {
@@ -235,5 +268,17 @@
     boot: boot
   };
 
-  document.addEventListener('DOMContentLoaded', boot, false);
+  /* Точка старта — loader.js: только он знает, что все модули (и все экраны,
+     которые регистрируются через ORC.app.register) уже загружены. Здесь —
+     подстраховка для случая, когда модуль подключён без загрузчика.
+     Самостоятельный старт по DOMContentLoaded опасен: загрузчик грузит файлы
+     динамически и к моменту события экраны ещё не зарегистрированы — именно
+     это давало чёрный экран без сообщений в логе. */
+  if (!(window.ORC && window.ORC.loader)) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot, false);
+    } else {
+      boot();
+    }
+  }
 }());

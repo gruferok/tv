@@ -102,18 +102,21 @@
     var alive = false;
 
     function pushSection(index) {
-      if (!sections.length) { return; }
-      if (index < 0) { index = 0; }
-      if (index > sections.length - 1) { index = sections.length - 1; }
-      active = index;
-      var car = carousels[index];
+      if (sections.length) {
+        if (index < 0) { index = 0; }
+        if (index > sections.length - 1) { index = sections.length - 1; }
+        active = index;
+      }
+      var car = sections.length ? carousels[active] : null;
+      /* Группа фокуса нужна всегда — даже когда секций нет: иначе стрелки и OK
+         на пустой «Главной» некуда направить, а пульт выглядит неработающим. */
       ORC.focus.pop(GROUP);
       ORC.focus.push({
         id: GROUP,
-        nodes: car.nodes,
+        nodes: car ? car.nodes : [],
         onEnter: function (node) {
-          var item = car.items[node.__index];
-          open(item);
+          if (!car) { return; }
+          open(car.items[node.__index]);
         }
       });
       ORC.focus.focusFirst();

@@ -6,7 +6,12 @@
 (function () {
   window.ORC = window.ORC || {};
 
-  /* Порядок важен: theme/keys/store/api — база, ui/focus — интерфейс, views — экраны. */
+  /* Порядок важен и проверяется харнессом client/tools/test-boot.js:
+       1) theme/keys/store/api/ui/focus/subs/player/vkbd — база интерфейса;
+       2) app.js — роутер: без него ORC.app.register() в экранах падает
+          (именно это давало чёрный экран: экраны грузились раньше роутера,
+          реестр оставался пустым, монтировать было нечего);
+       3) views/* — экраны регистрируются уже в готовом ORC.app. */
   var MODULES = [
     'js/theme.js',
     'js/keys.js',
@@ -17,6 +22,9 @@
     'js/subs.js',
     'js/player.js',
     'js/vkbd.js',
+    'js/tvlink.js',
+    'js/app.js',
+    'js/views/player.js',
     'js/views/home.js',
     'js/views/files.js',
     'js/views/downloads.js',
@@ -24,10 +32,7 @@
     'js/views/search.js',
     'js/views/card.js',
     'js/views/settings.js',
-    'js/net.js',
-    'js/views/player.js',
-    'js/tvlink.js',
-    'js/app.js'
+    'js/net.js'
   ];
 
   var failed = [];
@@ -60,7 +65,12 @@
         if (failed.length && window.console && console.error) {
           console.error('orc loader: не загрузились модули: ' + failed.join(', '));
         }
-        if (window.ORC && ORC.app && ORC.app.boot) { ORC.app.boot(); }
+        /* Старт приложения — ровно здесь: все модули и все экраны в памяти. */
+        if (window.ORC && ORC.app && ORC.app.boot) {
+          ORC.app.boot();
+        } else if (window.console && console.error) {
+          console.error('orc loader: js/app.js не загрузился — приложение не запущено');
+        }
       });
     }
   };

@@ -21,6 +21,7 @@
 | **[docs/10-operations-manual.md](docs/10-operations-manual.md)** | инструкции: установка, эксплуатация, обслуживание, «симптом → лечение», шпаргалка команд |
 | **[docs/11-roadmap.md](docs/11-roadmap.md)** | фазы, контрольные точки, зависимости, риски сроков, что после первой версии |
 | **[docs/specs/sprint1-status.md](docs/specs/sprint1-status.md)** | статус Sprint 1: что реализовано, как проверялось, что осталось заглушками |
+| [docs/specs/black-screen-review-2026-10-24.md](docs/specs/black-screen-review-2026-10-24.md) | ревью 24.10.2026: диагностика чёрного экрана на ТВ (порядок модулей, гонка старта, манифест, deploy) и что исправлено |
 | [docs/specs/code-review-report.md](docs/specs/code-review-report.md) | отчёт харнесса верификации кода (15 агентов) — 0 блокеров / 0 важных / 0 мелких |
 | [docs/specs/review-report.md](docs/specs/review-report.md) | отчёт независимого ревью документации (12 агентов) — 0 блокеров / 0 важных / 0 мелких |
 | [docs/specs/review-summary.md](docs/specs/review-summary.md) | сводка ревью для заказчика: как устроено, что нашли и исправили, проверка чувствительности |
