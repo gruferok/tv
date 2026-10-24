@@ -278,6 +278,8 @@
           var node = opts.render(list.items[i], i);
           node.className = 'list-item' + (node.className ? ' ' + node.className : '');
           node.__index = i;
+          /* Сколько всего элементов: панель показывает «N из M» из зеркала ТВ. */
+          node.__total = list.items.length;
           container.appendChild(node);
           list.nodes.push(node);
           list.nodeByIndex[i] = node;
@@ -362,6 +364,7 @@
         for (i = car.offset; i < end; i += 1) {
           var node = opts.render(car.items[i], i);
           node.__index = i;
+          node.__total = car.items.length;
           if (i === 0) { car.itemWidth = node.offsetWidth || 220; }
           track.appendChild(node);
           car.nodes.push(node);

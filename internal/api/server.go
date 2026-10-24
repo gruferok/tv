@@ -29,6 +29,8 @@ import (
 	"orc/internal/playback"
 	"orc/internal/store"
 	"orc/internal/torrent"
+	"orc/internal/tvctl"
+	"orc/internal/tvlink"
 	"orc/internal/version"
 )
 
@@ -44,7 +46,11 @@ type Deps struct {
 	Resolver *playback.Resolver
 	HLS      *hls.Proxy
 	TV       config.TVProfile
-	Started  time.Time
+	// Link — канал «панель ↔ приложение» (очередь команд и зеркало состояния, ADR-14).
+	Link *tvlink.Hub
+	// TVCtl — ТВ как устройство: WS-remote, WOL, запуск приложений (docs/12 §5.6).
+	TVCtl   *tvctl.Client
+	Started time.Time
 }
 
 // LogFilePath возвращает путь к текущему файлу лога.
@@ -127,6 +133,26 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/net/whoami", s.notImplemented("сетевой контур (Sprint 6)"))
 	m.HandleFunc("GET /api/v1/net/connections", s.notImplemented("сетевой контур (Sprint 6)"))
 	m.HandleFunc("POST /api/v1/net/forwarding", s.notImplemented("сетевой контур (Sprint 6)"))
+
+	// 12. Управление ТВ: панель ↔ приложение (ADR-14) — docs/08 §12
+	m.HandleFunc("GET /api/v1/tv/state", s.handleTVStateGet)
+	m.HandleFunc("POST /api/v1/tv/state", s.handleTVStatePost)
+	m.HandleFunc("GET /api/v1/tv/commands", s.handleTVCommandsPoll)
+	m.HandleFunc("POST /api/v1/tv/commands", s.handleTVCommandsPost)
+	// 12. Уровень ТВ (вне приложения): WS-remote Samsung (docs/12 §5.6)
+	m.HandleFunc("POST /api/v1/tv/remote/key", s.handleTVRemoteKey)
+	m.HandleFunc("POST /api/v1/tv/remote/app", s.handleTVRemoteApp)
+	m.HandleFunc("POST /api/v1/tv/remote/browser", s.handleTVRemoteBrowser)
+	m.HandleFunc("POST /api/v1/tv/power", s.handleTVPower)
+	m.HandleFunc("GET /api/v1/tv/info", s.handleTVInfo)
+
+	// 13. Фоновый браузер (ADR-12/17/18) — реализуется в Спринте 9
+	m.HandleFunc("POST /api/v1/browser/open", s.notImplemented("фоновый браузер (Sprint 9)"))
+	m.HandleFunc("GET /api/v1/browser/{id}", s.notImplemented("фоновый браузер (Sprint 9)"))
+	m.HandleFunc("DELETE /api/v1/browser/{id}", s.notImplemented("фоновый браузер (Sprint 9)"))
+	m.HandleFunc("POST /api/v1/browser/{id}/input", s.notImplemented("фоновый браузер (Sprint 9)"))
+	m.HandleFunc("POST /api/v1/browser/{id}/window", s.notImplemented("фоновый браузер (Sprint 9)"))
+	m.HandleFunc("POST /api/v1/browser/{id}/reload-extensions", s.notImplemented("фоновый браузер (Sprint 9)"))
 
 	// 8.1 Диагностика
 	m.HandleFunc("GET /api/v1/logs", s.handleLogs)

@@ -27,6 +27,7 @@ PORTS = {
     8002: "Range-сервер файлов orc",
     8090: "TorrServer (только loopback)",
     53: "DNS-сервис orc",
+    9222: "CDP фонового Chrome (только 127.0.0.1)",
     9117: "Jackett (torznab)",
     2080: "Throne (локальный mixed-прокси)",
 }

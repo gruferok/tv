@@ -197,6 +197,11 @@ Authorization: Bearer <token>
 ### `POST /api/v1/play/{session}/error`
 `{ "code":"AVPLAY_ERROR", "message":"…", "details":{…} }` — для авто-фолбэка и логов.
 
+**Онлайн-источник (Спринт 9, ADR-12).** В `source` допустим `type: "online"` — адрес потока,
+извлечённый фоновым Chrome: `{"type":"online","browserId":"b_1"}` (уже открытая вкладка) либо
+`{"type":"online","url":"https://…"}` (orc откроет страницу сам). Дальше — обычный Playback Resolver
+(`direct`/`remux`/`transcode`), сессия HLS и все endpoint'ы воспроизведения из §5, как для файлов.
+
 ### `GET /api/v1/subs/{session}/{lang}.vtt`
 WebVTT (внешний файл, извлечённые из контейнера или сконвертированные). `Content-Type: text/vtt; charset=utf-8`.
 
@@ -320,3 +325,130 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
      "$HOST:8001/api/v1/hls/s_7f3a/master.m3u8"
 ```
+
+---
+
+## 12. Управление ТВ: панель ↔ приложение (Спринт 8, ADR-14)
+
+Одна очередь команд на две поверхности: пульт ТВ и панель на ПК шлют **одинаковые** команды
+(`input {key}` — клавиша уровня приложения, `action {…}` — смысловое действие), приложение
+применяет их в своём ядре навигации и отвечает состоянием. Панель — «второй пульт» плюс
+действия уровня контента; логика не дублируется.
+
+| Метод | Путь | Тело / ответ | Кто вызывает |
+|---|---|---|---|
+| `GET` | `/api/v1/tv/state` | `{has, stale, ageMs, state:{app, ui, play, net, accepting, updatedAt}}` — зеркало ТВ (форма ниже) | панель (опрос 1 Гц) |
+| `POST` | `/api/v1/tv/state` | приложение → `{app, ui, play, net, accepting}` (+`updatedAt`) → `{ok, updatedAt}` | приложение |
+| `GET` | `/api/v1/tv/commands?since=<seq>` | long-poll ≤ `tvlink.longPollSec` (30 с): `{commands:[{seq, key\|action, args, text, holdMs}], seq}`; команда отдаётся сразу, не дожидаясь таймаута | приложение |
+| `POST` | `/api/v1/tv/commands` | `{"key":"up"}` либо `{"action":"play","args":{…}}` либо `{"text":"…"}` (+`holdMs`) → `{seq}`; `key` вместе с `action` — `400` | панель |
+| `POST` | `/api/v1/tv/remote/key` | `{ "key":"KEY_VOLUP", "times":1, "hold":false }` — ключ ТВ-уровня (WS-remote ТВ, порт 8001/8002 ТВ) | панель |
+| `POST` | `/api/v1/tv/remote/app` | `{ "appId":"OrcTv00.App" }` — запустить приложение ТВ (в т.ч. своё) | панель |
+| `POST` | `/api/v1/tv/remote/browser` | `{ "url":"https://…" }` — открыть URL в браузере ТВ | панель |
+| `POST` | `/api/v1/tv/power` | `{ "state":"on"|"off" }` — WOL (on) или `KEY_POWER` (off) | панель |
+| `GET` | `/api/v1/tv/info` | device-info ТВ: модель, версия прошивки, DUID, разрешение (диагностика) | панель |
+
+Команды приложения (`action`): `play {source}` (+необязательная очередь `args.queue` для next/prev),
+`pause`, `resume`, `stop`, `seek {toSec}`, `next`, `prev`,
+`open {screen, params}` (экраны: `home`, `files`, `downloads`, `catalog`, `search`, `card`, `settings`,
+`player`, `online`), `back`, `enter`, `volume {delta}`, `mute {on}` (громкость приложения),
+`track {kind, idx}` (`kind`: `audio`|`subs`), `toast {text, level}`, `reload`, `report_state`,
+`set_setting {patch}`. Набор закрывает всё, что умеет пульт: одна и та же функция доступна и с пульта,
+и из панели. Неизвестный `key`/`action` — `400 BAD_REQUEST` (проверка на сервере, `tvlink.appKeys` /
+`tvlink.appActions`).
+
+Команда `text` — ввод текста в открытую на ТВ виртуальную клавиатуру (`client/js/vkbd.js`);
+спецзначение `"\b"` — стереть символ. Длиннее 512 символов текст обрезается на клиенте.
+
+Состояние (`POST`/`GET /api/v1/tv/state`), которое приложение публикует раз в секунду:
+
+```jsonc
+{
+  "app":  { "version": "0.4.2", "screen": "player", "screenParams": {} },
+  "ui":   { "focusLabel": "Дюна (2021)", "listIndex": 3, "listTotal": 20, "menu": "hidden" },
+  "play": { "active": true, "session": "s_7f3a", "kind": "online", "title": "…",
+            "positionSec": 845.2, "durationSec": 9300, "state": "playing",
+            "mode": "remux", "audio": "rus", "subs": "ru",
+            "subsTracks": [{ "idx": 0, "lang": "ru", "title": "Russian" }],
+            "audioTracks": [{ "idx": 1, "lang": "ru", "codec": "eac3", "channels": 6,
+                              "chosen": true }],
+            "bufferedSec": 12 },
+  "net":  { "rttMs": 4, "orcReachable": true },
+  "accepting": true
+}
+```
+
+`GET` добавляет служебные поля: `has` — приложение хоть раз присылало состояние, `stale` — данные
+устарели (молчание дольше `tvlink.StaleAfter` — 5 с, при `tvlink.stateHz = 1` это пять
+пропущенных отправок), `ageMs` — возраст последнего состояния. Панель
+обязана различать «ТВ молчит», «ТВ устарел» и «ТВ не принимает команды» (`accepting: false` —
+пользователь выключил «Команды с ПК» в настройках приложения) — иначе зеркало врёт.
+
+`play.subsTracks` и `play.audioTracks` — списки дорожек, которые приложение прислало в зеркале
+(субтитры из `client/js/subs.js`, звук из ответа `/play`). Панель показывает их списками и шлёт
+`track {kind:"subs"|"audio", idx}`; `idx: -1` при `kind:"subs"` — «выключить субтитры».
+Индекс дорожки звука — номер из `/play` (`audio[].idx`), а не позиция в списке.
+
+Уровень ТВ (WS-remote самого телевизора, `internal/tvctl`) — то, чего приложение ТВ сделать не может:
+громкость, питание, запуск чужих приложений. Эти маршруты ходят к ТВ напрямую, поэтому отвечают
+`503 UPSTREAM_DOWN`, если ТВ выключен или не описан в конфиге.
+
+| Маршрут | Тело | Что делает |
+|---|---|---|
+| `POST /api/v1/tv/remote/key` | `{key, times?, hold?}` | ключ ТВ (`KEY_VOLUP`, `KEY_POWER`, …). `times` — повторов (1..20, защита от зацикленной панели), `hold: true` — удержание 700 мс |
+| `POST /api/v1/tv/remote/app` | `{appId}` | запустить приложение ТВ по `appId` (`org.tizen.browser`, наш `OrcTv00.App`) |
+| `POST /api/v1/tv/remote/browser` | `{url}` | открыть адрес в браузере ТВ (схему дополняем до `http://`) |
+| `POST /api/v1/tv/power` | `{state: "on"｜"off"}` | `on` — Wake-on-LAN (нужен `tv.mac`), `off` — `KEY_POWER` |
+| `GET /api/v1/tv/info` | — | device-info ТВ: модель, прошивка, разрешение (диагностика) |
+
+Клавиши приложения (`key` в `POST /api/v1/tv/commands` и в `input {key}`) — имена из `client/js/keys.js`:
+`left, right, up, down, enter, return, play, pause, stop, rew, ff, red, green, yellow, blue, tools, info,
+menu, chup, chdown, exit, home, 0..9`. Громкость, питание и запуск чужих приложений ТВ — не этот уровень:
+они идут через `/api/v1/tv/remote/*` (WS-remote ТВ).
+
+Ошибки: `400 BAD_REQUEST` (неизвестный `key`/`action`, пустая команда, `key` вместе с `action`,
+пустой `appId`/`url`, не заполненный `tv.mac` — это ошибка запроса, а не ТВ),
+`501 NOT_IMPLEMENTED` (поверхность ТВ не подключена в сборке — в проде не встречается),
+`503 UPSTREAM_DOWN` (ТВ не описан в конфиге: `tv.ip` пуст — команда уровня ТВ не выполнена;
+либо ТВ не ответил по сети). Очередь команд и зеркало состояния от ТВ-уровня не зависят: они
+работают, даже если ТВ выключен, — панель покажет «ТВ молчит».
+
+## 13. Фоновый браузер и онлайн-источники (Спринт 9, ADR-12, ADR-17, ADR-18)
+
+Фоновый Chrome на ПК: окно за пределами экранов в сессии пользователя (BG-1) либо
+`--headless=new` (BG-2, если сессии нет). Управление — только через CDP на `127.0.0.1:9222`,
+снаружи порт не виден. Расширения пользователя грузятся из `config/extensions/`
+(`Extensions.loadUnpacked`), перечитываются без перезапуска браузера.
+
+| Метод | Путь | Тело / ответ | Назначение |
+|---|---|---|---|
+| `POST` | `/api/v1/browser/open` | `{ "url":"https://…" }` → `{ "browserId":"b_1", "extraction":{…} }` | открыть страницу в фоне, сразу запустить извлечение потока |
+| `GET` | `/api/v1/browser/{id}` | `{ url, title, extraction:{state, candidates[], quality, recipe}, extensions[] }` | состояние вкладки и найденный поток |
+| `DELETE` | `/api/v1/browser/{id}` | `204` | закрыть вкладку |
+| `POST` | `/api/v1/browser/{id}/input` | `{ "type":"mouse|key|text|scroll", … }` → `204` | слепое управление (вход на сайте, выбор серии, закрытие рекламы) |
+| `POST` | `/api/v1/browser/{id}/window` | `{ "mode":"show"|"hide" }` → `204` | показать окно Chrome на экране пользователя (отладка/ручной вход) и вернуть его за пределы экранов |
+| `POST` | `/api/v1/browser/{id}/reload-extensions` | `{ "loaded":[…], "failed":[…] }` | перечитать `config/extensions/` |
+
+Ошибки: `400 BAD_REQUEST`, `404 NOT_FOUND`, `409 CONFLICT` (вкладка занята / уже открыта),
+`424 SOURCE_NOT_READY` (поток ещё не извлечён), `501 NOT_IMPLEMENTED`,
+`UPSTREAM_DOWN` (`503` — Chrome/FFmpeg не поднялись).
+
+DRM: сервисы с защитой (Netflix, ivi, Okko, Kinopoisk 4K) не доставляются — API отвечает
+`409 DRM_PROTECTED` с текстом «сервис защищён DRM, используйте приложение ТВ».
+
+## 14. Статус реализации (что ещё отвечает 501)
+
+Эндпоинты, зарегистрированные в коде, но отдающие `501 NOT_IMPLEMENTED` до своего спринта
+(клиент обязан показывать «функция в разработке», а не падать):
+
+| Группа | Эндпоинты | Спринт |
+|---|---|---|
+| Каталог и поиск | `GET /api/v1/home`, `GET /api/v1/catalog/{kind}`, `GET /api/v1/search` | 4 |
+| Субтитры | `GET /api/v1/subs/{session}/{lang}` | 2 |
+| Сетевой контур | `GET /api/v1/net/status`, `GET /api/v1/net/rules`, `PUT /api/v1/net/rules`, `GET /api/v1/net/rules/presets`, `POST /api/v1/net/check`, `GET /api/v1/net/whoami`, `GET /api/v1/net/connections`, `POST /api/v1/net/forwarding` | 6 |
+| Фоновый браузер | все `/api/v1/browser/*` из §13 | 9 |
+
+Управление ТВ (§12) и клиентский канал реализованы в Спринте 8: `internal/tvlink` (очередь команд
+и зеркало состояния), `internal/tvctl` (WS-remote ТВ: ключи, запуск приложений, браузер, WOL),
+`internal/wsx` (свой WebSocket-клиент — без внешних зависимостей), `client/js/tvlink.js`
+(приложение: long-poll команд + публикация состояния), раздел «ТВ» веб-панели (`web/tv.js`).
+Проверка канала без железа: `node client/tools/test-tvlink.js`.

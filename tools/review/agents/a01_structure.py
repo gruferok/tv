@@ -36,6 +36,11 @@ def run(docs, root):
         if is_historical(path):
             continue
         for m in re.finditer(r"(?:docs/|`docs/)([0-9a-zA-Z_\-./]+\.md)", text):
+            # «docs/README.md» внутри чужого URL (github.com/…/blob/main/docs/README.md) —
+            # это файл на стороне сервиса, а не наш документ: такие ссылки не проверяем.
+            head = text[max(0, m.start() - 60):m.start()]
+            if re.search(r"(://|github\.com/|/blob/|/raw/)", head):
+                continue
             mentioned.add("docs/" + m.group(1))
     for rel in sorted(mentioned):
         if not os.path.exists(os.path.join(root, rel)):
@@ -92,8 +97,10 @@ def run(docs, root):
         headers = {re.sub(r"\s+", " ", l.strip("# ").strip()) for l, _ in
                    [(ln, no) for no, ln in lines_of(text) if ln.startswith("#")]}
         for no, line in lines_of(text):
-            if re.search(r"(docs/\d\d|док\.\s*\d|\d\d-[a-z-]+\.md)", line):
-                continue   # ссылка на раздел другого документа — проверяем не здесь
+            # строка ссылается на другой документ ( docs/07, `DEPLOY.md`, док. 5 …) —
+            # его разделы проверяются в самом документе, здесь это ложное срабатывание
+            if re.search(r"(docs/\d\d|док\.\s*\d|\d\d-[a-z-]+\.md|\b[A-Za-z\-]+\.md)", line):
+                continue
             for m in re.finditer(r"§\s*([0-9]+(?:\.[0-9]+)?)", line):
                 low = m.group(1)
                 if "." in low:

@@ -13,7 +13,12 @@
     return state.token;
   }
 
-  function api(path, options) {
+  var TIMEOUTS = { default: 15000, poll: 32000 };
+
+  /* one(path, options, attempt) — один запрос с таймаутом и повторами.
+     Повторяем только GET: POST (команда, плеер, раздачи) не должен удваиваться
+     из-за секундного обрыва — та же политика, что в client/js/api.js (docs/07 §9). */
+  function one(path, options, attempt) {
     options = options || {};
     options.headers = options.headers || {};
     options.headers['Authorization'] = 'Bearer ' + token();
@@ -21,6 +26,24 @@
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(options.body);
     }
+    var timeout = options.timeout || TIMEOUTS.default;
+    delete options.timeout;
+    var retries = options.retries === undefined ? 1 : options.retries;
+    delete options.retries;
+    attempt = attempt || 0;
+    if (!window.AbortController) { return raw(path, options); }
+    var ac = new AbortController();
+    options.signal = ac.signal;
+    var t = window.setTimeout(function () { ac.abort(); }, timeout);
+    return raw(path, options)['catch'](function (err) {
+      var isGet = !options.method || options.method === 'GET';
+      if (!isGet || attempt >= retries) { throw err; }
+      return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
+        .then(function () { return one(path, options, attempt + 1); });
+    })['finally'](function () { window.clearTimeout(t); });
+  }
+
+  function raw(path, options) {
     return fetch(path, options).then(function (res) {
       if (res.status === 204) return null;
       return res.json().catch(function () { return null; }).then(function (body) {
@@ -34,6 +57,8 @@
       });
     });
   }
+
+  function api(path, options) { return one(path, options); }
 
   function setStatus(text, kind) {
     var el = $('status');
@@ -112,10 +137,12 @@
           '<td>' + mbps(t.upBps || 0) + '</td>' +
           '<td>' + (t.seeds || 0) + '</td>' +
           '<td><button data-hash="' + t.hash + '" class="del">удалить</button></td>' +
+          '<td><button class="tv-send" data-send=\'' +
+            JSON.stringify({ type: 'torrent', hash: t.hash, fileId: 0 }) + '\'>на ТВ</button></td>' +
           '</tr>';
       });
       $('torrents-table').querySelector('tbody').innerHTML = rows.join('') ||
-        '<tr><td colspan="7" class="muted">раздач нет</td></tr>';
+        '<tr><td colspan="8" class="muted">раздач нет</td></tr>';
       var total = $('torrents-total');
       if (total) {
         total.textContent = 'активных: ' + list.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up);
@@ -139,7 +166,16 @@
       var items = (data.entries || []).map(function (e) {
         var label = (e.type === 'dir' ? '📁 ' : '🎬 ') + escapeHtml(e.name) +
           (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
-        return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a></li>';
+        /* «На ТВ» умеем только для файлов из каталога: /play резолвит источник по id
+           библиотеки (f_xxxx). Остальное — честная подсказка, а не кнопка, которая упадёт. */
+        var send = '';
+        if (e.type !== 'dir' && e.id) {
+          send = ' <button class="tv-send" data-send=\'' +
+            JSON.stringify({ type: 'file', id: e.id }) + '\'>на ТВ</button>';
+        } else if (e.type !== 'dir' && e.media) {
+          send = ' <span class="muted" title="файл ещё не в каталоге — нажмите «Пересканировать»">не в каталоге</span>';
+        }
+        return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a>' + send + '</li>';
       });
       var el = $('files-list');
       el.innerHTML = items.join('') || '<li class="muted">пусто</li>';
@@ -151,6 +187,14 @@
         };
       }
     }).catch(function (e) { alert('не удалось получить список: ' + e.message); });
+  }
+
+  function toast(text) {
+    var el = $('toast');
+    if (!el) { return; }
+    el.textContent = text;
+    el.className = 'toast';
+    window.setTimeout(function () { el.className = 'toast hidden'; }, 2500);
   }
 
   function escapeHtml(s) {
@@ -167,6 +211,7 @@
     loadSchema();
     loadTorrents();
     loadFiles($('path').value.trim());
+    toast('Токен сохранён');
   };
 
   $('add-magnet').onclick = function () {
@@ -193,6 +238,9 @@
       $('net-out').textContent = 'недоступно: ' + e.message + (e.code ? ' (' + e.code + ')' : '');
     });
   };
+
+  /* Мост для web/tv.js (раздел «ТВ»): тот же транспорт и экранирование. */
+  window.orc = { api: api, escapeHtml: escapeHtml, humanSize: humanSize, toast: toast };
 
   // --- старт ---
   $('token').value = token();

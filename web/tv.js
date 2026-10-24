@@ -1,0 +1,399 @@
+/* web/tv.js — раздел «ТВ» веб-панели: зеркало приложения, пульт, «сейчас играет»,
+   уровень ТВ (WS-remote) и «отправить на ТВ» из списков файлов/раздач.
+   Контракт — docs/08 §12, план — docs/12 §5. Транспорт общий с мордой (window.orc.api):
+   отдельный транспортный слой не заводим, состояние опрашиваем раз в секунду. */
+(function () {
+  'use strict';
+
+  var orc = window.orc || {};
+  var api = orc.api;
+  var esc = orc.escapeHtml || function (s) { return String(s); };
+
+  var state = {
+    follow: true,      /* опрашивать зеркало раз в секунду */
+    auth: false,       /* последний опрос отказал по токену — отдельная подсказка */
+    timer: null,
+    mirror: null,      /* последнее состояние, присланное приложением */
+    ageMs: 0,
+    repeat: null,      /* таймер авто-повтора удерживаемой клавиши */
+    seeking: false,    /* пользователь тащит ползунок перемотки */
+    subsSig: '',       /* подпись набора дорожек субтитров — не перерисовываем зря */
+    audioSig: ''       /* подпись набора дорожек звука */
+  };
+
+  /* Клавиши уровня приложения — имена как в client/js/keys.js (§5.2). */
+  var PAD = [['up', '▲'], ['left', '◀'], ['enter', 'OK'], ['right', '▶'], ['down', '▼']];
+  var KEYS = ['play', 'pause', 'stop', 'rew', 'ff', 'return', 'exit', 'menu', 'info',
+              'tools', 'red', 'green', 'yellow', 'blue', 'chup', 'chdown', 'home'];
+  var DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+  function $(id) { return document.getElementById(id); }
+
+  function humanTime(sec) {
+    if (!isFinite(sec) || sec < 0) { return '—'; }
+    var s = Math.floor(sec % 60);
+    var m = Math.floor((sec / 60) % 60);
+    var h = Math.floor(sec / 3600);
+    var mm = (m < 10 ? '0' : '') + m;
+    var ss = (s < 10 ? '0' : '') + s;
+    return (h > 0 ? h + ':' : '') + mm + ':' + ss;
+  }
+
+  function fail(e) {
+    var out = $('tv-log');
+    var msg = (e && e.message ? e.message : 'ошибка') + (e && e.code ? ' (' + e.code + ')' : '');
+    if (out) { out.textContent = msg; }
+    if (window.console && console.warn) { console.warn('[tv] ' + msg); }
+  }
+
+  /* ---- команды ---- */
+
+  function holdMs() { return $('tv-hold') && $('tv-hold').checked ? 700 : 0; }
+
+  /* key(name) — клавиша уровня приложения: то же нажатие, что и с пульта. */
+  function key(name) {
+    var body = { key: name };
+    var hold = holdMs();
+    if (hold) { body.holdMs = hold; }
+    return api('/api/v1/tv/commands', { method: 'POST', body: body, retries: 0 }).then(null, fail);
+  }
+
+  /* action(name, args) — смысловое действие (§5.2): play/seek/track/… */
+  function action(name, args) {
+    return api('/api/v1/tv/commands', {
+      method: 'POST', body: { action: name, args: args || {} }, retries: 0
+    }).then(null, fail);
+  }
+
+  /* playSource(source) — «отправить на ТВ»: {type:'file',id} | {type:'torrent',hash,fileId}. */
+  function playSource(source) {
+    if (!source) { return; }
+    if (source.type === 'file' && !source.id) {
+      fail(new Error('Файл не в каталоге: нажмите «Пересканировать» и повторите'));
+      return;
+    }
+    var start = $('tv-from-start') && $('tv-from-start').checked ? 0 : null;
+    var args = { source: source };
+    if (start === 0) { args.startSec = 0; }
+    return action('play', args).then(function () {
+      if (orc.toast) { orc.toast('Отправлено на ТВ'); }
+    });
+  }
+
+  /* remote(key) — ключ уровня ТВ (звук, питание, входы) через WS-remote. */
+  function remote(key, hold) {
+    return api('/api/v1/tv/remote/key', {
+      method: 'POST', body: { key: key, hold: !!hold }, retries: 0
+    }).then(null, fail);
+  }
+
+  /* ---- зеркало ---- */
+
+  function poll() {
+    return api('/api/v1/tv/state', { timeout: 8000, retries: 0 }).then(function (data) {
+      state.auth = false;
+      state.mirror = data || null;
+      state.ageMs = Number(data && data.ageMs) || 0;
+      render();
+    }, function (e) {
+      state.mirror = null;
+      /* Нет или неверен токен — это не «ТВ молчит»: подсказываем, что именно. */
+      state.auth = !!(e && e.code === 'AUTH_FAILED');
+      render();
+      if (!state.auth) { fail(e); }
+    });
+  }
+
+  function play() {
+    var m = state.mirror;
+    return (m && m.state && m.state.play) || {};
+  }
+
+  function render() {
+    var m = state.mirror;
+    var line = $('tv-state-line');
+    var has = !!(m && m.has && m.state);
+    var accepting = !!(has && m.state.accepting);
+    var st = m && m.state ? m.state : {};
+    var p = st.play || {};
+
+    if (state.auth) {
+      line.innerHTML = '<span class="tv-bad">Нужен токен</span> — введите токен orc в поле сверху ' +
+        'и нажмите «Сохранить»: без него панель не может ни опрашивать ТВ, ни слать команды';
+    } else if (!has) {
+      line.innerHTML = '<span class="tv-bad">ТВ молчит</span> — приложение не присылало состояние' +
+        (m && m.has === false ? '' : ' (сервер перезапускался?)');
+    } else if (m.stale) {
+      line.innerHTML = '<span class="tv-warn">ТВ не отвечает ' + Math.round(state.ageMs / 1000) +
+        ' с</span> — последнее состояние устарело';
+    } else if (!accepting) {
+      line.innerHTML = '<span class="tv-warn">ТВ не принимает команды</span> — включено на ТВ: ' +
+        'Настройки → Команды с ПК';
+    } else {
+      line.innerHTML = '<span class="tv-ok">ТВ на связи</span> · экран <b>' +
+        esc(st.ui && st.ui.screen ? st.ui.screen : st.app && st.app.screen) + '</b>';
+    }
+
+    /* Зеркало: экран, фокус, список, что играет, сеть. */
+    var rows = [
+      ['Экран', has ? (st.app && st.app.screen ? String(st.app.screen) : '—') : '—'],
+      ['Фокус', has && st.ui && st.ui.focusLabel ? String(st.ui.focusLabel) : '—'],
+      ['В списке', has && st.ui && st.ui.listTotal ?
+        (Number(st.ui.listIndex) + 1) + ' из ' + Number(st.ui.listTotal) : '—'],
+      ['Меню', has && st.ui && st.ui.menu ? String(st.ui.menu) : '—'],
+      ['Приложение', has && st.app && st.app.version ? 'orc TV ' + String(st.app.version) : '—'],
+      ['Обновлено', has && st.updatedAt ? String(st.updatedAt) : '—']
+    ];
+    var html = '';
+    for (var i = 0; i < rows.length; i += 1) {
+      html += '<tr><th>' + rows[i][0] + '</th><td>' + esc(rows[i][1]) + '</td></tr>';
+    }
+    var t = $('tv-mirror');
+    if (t) { t.innerHTML = html; }
+
+    /* «Сейчас играет». */
+    var now = $('tv-now');
+    var seek = $('tv-seek');
+    var active = !!p.active;
+    if (active) {
+      var pos = Number(p.positionSec) || 0;
+      var dur = Number(p.durationSec) || 0;
+      now.innerHTML =
+        '<b>' + esc(p.title || '—') + '</b>' +
+        '<div class="muted">' + esc(p.kind || '') + ' · режим ' + esc(p.mode || '—') +
+        ' · аудио ' + esc(p.audio || '—') + ' · субтитры ' + esc(p.subs || '—') +
+        ' · буфер ' + Math.round(Number(p.bufferedSec) || 0) + ' с</div>' +
+        '<div>' + humanTime(pos) + ' / ' + humanTime(dur) + ' · ' +
+        esc(p.state || '') + '</div>';
+      if (seek) {
+        if (!state.seeking) {
+          seek.max = String(dur > 0 ? Math.floor(dur) : 0);
+          seek.value = String(Math.floor(pos));
+        }
+        seek.disabled = false;
+      }
+    } else {
+      now.innerHTML = '<span class="muted">Ничего не играет. «Отправить на ТВ» — кнопка в ' +
+        'списках файлов и раздач ниже.</span>';
+      if (seek) { seek.value = '0'; seek.disabled = true; }
+    }
+    var pp = $('tv-pp');
+    if (pp) { pp.textContent = (p.state === 'paused' ? '▶ дальше' : '⏸ пауза'); }
+
+    /* Дорожки субтитров — из зеркала (приложение знает список).
+       Перерисовываем только при смене набора: перестройка <select> раз в секунду
+       закрывала бы открытый список. */
+    var sel = $('tv-subs');
+    if (sel) {
+      var tracks = p.subsTracks || [];
+      var sig = (active ? '1' : '0') + ':' + (p.subs || '') + ':' + tracks.map(function (t) {
+        return t.lang + '|' + (t.title || '');
+      }).join(',');
+      if (sig !== state.subsSig) {
+        state.subsSig = sig;
+        var opts = '<option value="-1">без субтитров</option>';
+        for (var j = 0; j < tracks.length; j += 1) {
+          opts += '<option value="' + j + '"' +
+            (p.subs && tracks[j].lang === p.subs ? ' selected' : '') + '>' +
+            esc((tracks[j].title || tracks[j].lang || ('дорожка ' + j))) + '</option>';
+        }
+        sel.innerHTML = opts;
+        /* Субтитры выключены — оставляем «без субтитров» выбранным. */
+        if (!p.subs) { sel.value = '-1'; }
+      }
+      sel.disabled = !active;
+    }
+    /* Дорожки звука — тот же приём: список языков из зеркала, а не индекс вслепую. */
+    var ab = $('tv-audio');
+    var applyBtn = $('tv-audio-apply');
+    if (ab) {
+      var at = p.audioTracks || [];
+      var asig = (active ? '1' : '0') + ':' + at.map(function (t) {
+        return t.idx + '|' + (t.lang || '') + '|' + (t.chosen ? '1' : '0');
+      }).join(',');
+      if (asig !== state.audioSig) {
+        state.audioSig = asig;
+        var aopts = '';
+        for (var k = 0; k < at.length; k += 1) {
+          aopts += '<option value="' + at[k].idx + '"' + (at[k].chosen ? ' selected' : '') + '>' +
+            esc(at[k].lang || ('дорожка ' + at[k].idx)) +
+            (at[k].codec ? ' · ' + esc(at[k].codec) : '') + '</option>';
+        }
+        ab.innerHTML = aopts || '<option value="0">дорожка 0</option>';
+      }
+      ab.disabled = !active || at.length === 0;
+    }
+    if (applyBtn) { applyBtn.disabled = !active; }
+  }
+
+  /* ---- авто-повтор удержания: «листать» длинным нажатием, как на пульте ---- */
+
+  function bindRepeat(node, fn) {
+    if (!node) { return; }
+    node.onmousedown = function () {
+      if (state.repeat) { window.clearInterval(state.repeat); }
+      state.repeat = window.setInterval(function () { fn(); }, 300);
+    };
+    var stop = function () {
+      if (state.repeat) { window.clearInterval(state.repeat); state.repeat = null; }
+    };
+    node.onmouseup = stop;
+    node.onmouseleave = stop;
+    node.ontouchcancel = stop;
+    node.ontouchend = stop;
+  }
+
+  function buildPad() {
+    var box = $('tv-pad');
+    if (!box) { return; }
+    var html = '';
+    var i;
+    for (i = 0; i < PAD.length; i += 1) {
+      html += '<button class="tv-key tv-pad-' + PAD[i][0] + '" data-key="' + PAD[i][0] + '">' +
+        PAD[i][1] + '</button>';
+    }
+    box.innerHTML = html;
+    var nodes = box.querySelectorAll('button');
+    for (i = 0; i < nodes.length; i += 1) {
+      (function (btn) {
+        var name = btn.getAttribute('data-key');
+        btn.onclick = function () { key(name); };
+        bindRepeat(btn, function () { key(name); });
+      }(nodes[i]));
+    }
+
+    var keys = $('tv-keys');
+    if (keys) {
+      var all = KEYS.concat(DIGITS);
+      var h2 = '';
+      for (i = 0; i < all.length; i += 1) {
+        h2 += '<button class="tv-key" data-key="' + all[i] + '">' + esc(all[i]) + '</button>';
+      }
+      keys.innerHTML = h2;
+      var kn = keys.querySelectorAll('button');
+      for (i = 0; i < kn.length; i += 1) {
+        (function (btn) {
+          var name = btn.getAttribute('data-key');
+          btn.onclick = function () { key(name); };
+          bindRepeat(btn, function () { key(name); });
+        }(kn[i]));
+      }
+    }
+  }
+
+  /* ---- «отправить на ТВ» из списков файлов и раздач ---- */
+
+  function bindSendButtons() {
+    var nodes = document.querySelectorAll('[data-send]');
+    for (var i = 0; i < nodes.length; i += 1) {
+      (function (btn) {
+        if (btn.__tvBound) { return; }
+        btn.__tvBound = true;
+        btn.onclick = function (ev) {
+          ev.preventDefault();
+          var raw = btn.getAttribute('data-send');
+          try {
+            playSource(JSON.parse(raw));
+          } catch (e) {
+            fail(e);
+          }
+        };
+      }(nodes[i]));
+    }
+  }
+
+  function bindUi() {
+    $('tv-refresh').onclick = poll;
+
+    $('tv-follow').onchange = function () {
+      state.follow = !!$('tv-follow').checked;
+      if (state.timer) { window.clearInterval(state.timer); state.timer = null; }
+      if (state.follow) {
+        state.timer = window.setInterval(poll, 1000);
+      }
+    };
+
+    /* Текст: на ТВ нет аппаратной клавиатуры, печатаем из панели (§5.5). */
+    $('tv-text-send').onclick = function () {
+      var v = $('tv-text').value;
+      if (!v) { return; }
+      api('/api/v1/tv/commands', { method: 'POST', body: { text: v }, retries: 0 })
+        .then(function () { $('tv-text').value = ''; }, fail);
+    };
+    $('tv-text-bs').onclick = function () {
+      api('/api/v1/tv/commands', { method: 'POST', body: { text: '\b' }, retries: 0 })
+        .then(null, fail);
+    };
+
+    /* Сейчас играет. */
+    $('tv-pp').onclick = function () {
+      action(play().state === 'paused' ? 'resume' : 'pause');
+    };
+    $('tv-stop').onclick = function () { action('stop'); };
+    $('tv-back10').onclick = function () { action('seek', { toSec: Math.max(0, (Number(play().positionSec) || 0) - 10) }); };
+    $('tv-fwd10').onclick = function () { action('seek', { toSec: (Number(play().positionSec) || 0) + 10 }); };
+    $('tv-back30').onclick = function () { action('seek', { toSec: Math.max(0, (Number(play().positionSec) || 0) - 30) }); };
+    $('tv-fwd30').onclick = function () { action('seek', { toSec: (Number(play().positionSec) || 0) + 30 }); };
+    $('tv-prev').onclick = function () { action('prev'); };
+    $('tv-next').onclick = function () { action('next'); };
+    var seek = $('tv-seek');
+    if (seek) {
+      seek.oninput = function () { state.seeking = true; };
+      seek.onchange = function () {
+        state.seeking = false;
+        action('seek', { toSec: Number(seek.value) || 0 });
+      };
+    }
+    $('tv-subs').onchange = function () {
+      action('track', { kind: 'subs', idx: Number($('tv-subs').value) });
+    };
+    $('tv-audio-apply').onclick = function () {
+      action('track', { kind: 'audio', idx: Number($('tv-audio').value) || 0 });
+    };
+
+    /* Уровень ТВ: питание, запуск, браузер, звук. */
+    $('tv-power-on').onclick = function () {
+      api('/api/v1/tv/power', { method: 'POST', body: { state: 'on' }, retries: 0 })
+        .then(function () { if (orc.toast) { orc.toast('Сигнал пробуждения отправлен'); } }, fail);
+    };
+    $('tv-power-off').onclick = function () {
+      api('/api/v1/tv/power', { method: 'POST', body: { state: 'off' }, retries: 0 })
+        .then(null, fail);
+    };
+    $('tv-app-launch').onclick = function () {
+      var appId = $('tv-app-id').value.trim();
+      if (!appId) { fail(new Error('Укажите appId приложения ТВ')); return; }
+      api('/api/v1/tv/remote/app', {
+        method: 'POST', body: { appId: appId }, retries: 0
+      }).then(null, fail);
+    };
+    $('tv-browser-open').onclick = function () {
+      var url = $('tv-url').value.trim();
+      if (!url) { fail(new Error('Укажите адрес страницы')); return; }
+      api('/api/v1/tv/remote/browser', {
+        method: 'POST', body: { url: url }, retries: 0
+      }).then(null, fail);
+    };
+    $('tv-volup').onclick = function () { remote('KEY_VOLUP'); };
+    $('tv-voldown').onclick = function () { remote('KEY_VOLDOWN'); };
+    $('tv-mute').onclick = function () { remote('KEY_MUTE'); };
+    $('tv-info').onclick = function () {
+      api('/api/v1/tv/info', { timeout: 12000, retries: 0 }).then(function (info) {
+        $('tv-log').textContent = JSON.stringify(info, null, 2);
+      }, fail);
+    };
+  }
+
+  /* ---- старт ---- */
+
+  buildPad();
+  bindUi();
+  poll();
+  state.timer = window.setInterval(poll, 1000);
+  /* Списки файлов и раздач перерисовывает морда — цепляем «на ТВ» после каждой отрисовки. */
+  window.setInterval(bindSendButtons, 1500);
+  bindSendButtons();
+
+  /* Мост для морды: кнопки «отправить на ТВ» в списках. */
+  orc.sendToTv = playSource;
+}());

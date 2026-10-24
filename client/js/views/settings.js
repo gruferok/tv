@@ -108,6 +108,18 @@
           }
         },
         {
+          id: 'remote',
+          title: 'Команды с ПК',
+          meta: st.acceptRemote ? 'принимаются (панель управляет)' : 'выключены (только пульт)',
+          action: function () {
+            var next = !st.acceptRemote;
+            ORC.store.saveSettings({ acceptRemote: next });
+            if (next) { ORC.tvlink.start(); } else { ORC.tvlink.stop(); }
+            ORC.ui.toast(next ? 'Панель может управлять ТВ' : 'Управление только с пульта', 'info');
+            render(document.getElementById('layer-view'));
+          }
+        },
+        {
           id: 'subs-lang',
           title: 'Субтитры: язык',
           meta: st.subsLang === 'off' ? 'выключены' : st.subsLang,

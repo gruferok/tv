@@ -9,7 +9,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html app.js style.css
+//go:embed index.html app.js tv.js style.css
 var files embed.FS
 
 // FS — файловая система со статикой (index.html в корне).

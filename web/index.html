@@ -36,7 +36,7 @@
       <p id="torrents-total" class="muted"></p>
       <table id="torrents-table">
         <thead>
-          <tr><th>Название</th><th>Состояние</th><th>Прогресс</th><th>↓</th><th>↑</th><th>Сиды</th><th></th></tr>
+          <tr><th>Название</th><th>Состояние</th><th>Прогресс</th><th>↓</th><th>↑</th><th>Сиды</th><th></th><th>На ТВ</th></tr>
         </thead>
         <tbody></tbody>
       </table>
@@ -52,6 +52,79 @@
       <ul id="files-list"></ul>
     </section>
 
+    <section id="tv-panel">
+      <h2>ТВ</h2>
+      <div class="row">
+        <span id="tv-state-line" class="muted">смотрю…</span>
+        <button id="tv-refresh">Обновить</button>
+        <label class="tv-check"><input type="checkbox" id="tv-follow" checked> следить (1 Гц)</label>
+        <label class="tv-check"><input type="checkbox" id="tv-hold"> удержание</label>
+        <label class="tv-check" title="играть с начала, а не с сохранённой на ТВ позиции"><input type="checkbox" id="tv-from-start"> с начала</label>
+      </div>
+
+      <div class="tv-grid">
+        <div class="tv-box">
+          <h3>Зеркало ТВ</h3>
+          <table id="tv-mirror-table"><tbody id="tv-mirror"></tbody></table>
+        </div>
+
+        <div class="tv-box">
+          <h3>Пульт</h3>
+          <div id="tv-pad" class="tv-pad"></div>
+          <div id="tv-keys" class="tv-keys"></div>
+          <div class="row" style="margin-top:12px">
+            <input id="tv-text" type="text" placeholder="текст на ТВ" autocomplete="off">
+            <button id="tv-text-send">Отправить</button>
+            <button id="tv-text-bs" class="del" title="стереть символ">&#8592;</button>
+          </div>
+        </div>
+
+        <div class="tv-box">
+          <h3>Сейчас играет</h3>
+          <div id="tv-now" class="muted">…</div>
+          <input id="tv-seek" type="range" min="0" max="0" value="0" disabled>
+          <div class="row">
+            <button id="tv-back30">&#8722;30</button>
+            <button id="tv-back10">&#8722;10</button>
+            <button id="tv-pp">&#9208; пауза</button>
+            <button id="tv-fwd10">+10</button>
+            <button id="tv-fwd30">+30</button>
+            <button id="tv-stop" class="del">стоп</button>
+            <button id="tv-prev">пред</button>
+            <button id="tv-next">след</button>
+          </div>
+          <div class="row">
+            <select id="tv-subs" disabled><option value="-1">без субтитров</option></select>
+            <select id="tv-audio" disabled><option value="0">дорожка 0</option></select>
+            <button id="tv-audio-apply" disabled>дорожка звука</button>
+          </div>
+        </div>
+
+        <div class="tv-box">
+          <h3>Уровень ТВ</h3>
+          <div class="row">
+            <button id="tv-power-on">Включить (WOL)</button>
+            <button id="tv-power-off" class="del">Выключить</button>
+          </div>
+          <div class="row">
+            <input id="tv-app-id" type="text" value="OrcTv00.App" autocomplete="off">
+            <button id="tv-app-launch">Запустить приложение</button>
+          </div>
+          <div class="row">
+            <input id="tv-url" type="text" placeholder="https://… — открыть в ТВ-браузере" autocomplete="off">
+            <button id="tv-browser-open">Открыть</button>
+          </div>
+          <div class="row">
+            <button id="tv-voldown">&#8722; звук</button>
+            <button id="tv-mute">без звука</button>
+            <button id="tv-volup">+ звук</button>
+            <button id="tv-info">Сведения о ТВ</button>
+          </div>
+          <pre id="tv-log"></pre>
+        </div>
+      </div>
+    </section>
+
     <section id="net-panel">
       <h2>Сеть и правила</h2>
       <p class="muted">Сетевой контур (шлюз = ПК, правила VPN/напрямую/блок) — Sprint 6. Пока состояние недоступно.</p>
@@ -60,9 +133,12 @@
     </section>
   </main>
 
+  <div id="toast" class="toast hidden"></div>
+
   <footer class="muted">
     <span id="ports"></span>
   </footer>
   <script src="/app.js"></script>
+  <script src="/tv.js"></script>
 </body>
 </html>

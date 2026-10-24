@@ -8,6 +8,7 @@
 package config
 
 import (
+	"sync"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +36,9 @@ type Config struct {
 	Playback   Playback   `json:"playback"`
 	Jobs       Jobs       `json:"jobs"`
 	Log        LogCfg     `json:"log"`
+	Browser    Browser    `json:"browser"`  // фоновый Chrome: доставка онлайн-контента (docs/12 §4)
+	TV         TV         `json:"tv"`       // ТВ как устройство: WS-remote, WOL (docs/12 §5.6)
+	TVLink     TVLink     `json:"tvlink"`   // канал «панель ↔ приложение» (docs/12 §5, ADR-14)
 
 	// Path — путь, из которого конфиг был загружен (не сериализуется).
 	Path string `json:"-"`
@@ -155,6 +159,50 @@ type LogCfg struct {
 	ConnectionsLog bool   `json:"connectionsLog"`
 }
 
+// Browser — фоновый браузер на ПК: «контент с ПК» без захвата экрана (docs/12 §4, ADR-17).
+//
+// Окно живёт за пределами экранов (offscreen) или в headless-режиме, звук страницы заглушен:
+// на ТВ идёт звук извлечённого потока, а не с ПК. CDP слушается только на 127.0.0.1 (ADR-16).
+type Browser struct {
+	Binary         string   `json:"binary"`         // путь к chrome.exe; пусто — автопоиск
+	LaunchMode     string   `json:"launchMode"`     // user-session | headless
+	ProfileDir     string   `json:"profileDir"`     // куки/логины сайтов
+	RemoteDebugPort int     `json:"remoteDebugPort"` // 9222 — только 127.0.0.1
+	ExtensionsDir  string   `json:"extensionsDir"`  // распакованные расширения (MV3)
+	Offscreen      bool     `json:"offscreen"`      // держать окно за пределами экранов
+	WindowX        int      `json:"windowX"`
+	WindowY        int      `json:"windowY"`
+	WindowW        int      `json:"windowW"`
+	WindowH        int      `json:"windowH"`
+	MuteAudio      bool     `json:"muteAudio"`      // звук страницы не нужен: звук идёт с потока
+	HWAccel        bool     `json:"hardwareAcceleration"`
+	SniffPatterns  []string `json:"sniffPatterns"`  // маски URL, по которым ищем поток
+	RecipesPath    string   `json:"recipesPath"`    // config/browser.recipes.json
+	MaxTabs        int      `json:"maxTabs"`        // сколько вкладок держим одновременно
+	IdleStopSec    int      `json:"idleStopSec"`    // гасим браузер после простоя
+}
+
+// TV — телевизор как управляемое устройство (docs/12 §5.6).
+//
+// WS-remote Samsung: ws://<ТВ>:8001 (2016+) либо wss://<ТВ>:8002 с токеном (2018+).
+// Для 2017 M-серии пробуем оба порта (T-25). Pairing одноразовый: «Разрешить» на ТВ.
+type TV struct {
+	IP           string `json:"ip"`           // 192.168.1.60
+	Port         int    `json:"port"`         // 8001 | 8002 — из порта выводится схема: 8002 → wss
+	Token        string `json:"token"`        // токен паринга WS-remote
+	MAC          string `json:"mac"`          // для Wake-on-LAN (кнопка «Разбудить» в панели)
+	AppID        string `json:"appId"`        // наше приложение: OrcTv00.App
+	BrowserAppID string `json:"browserAppId"` // штатный браузер ТВ: org.tizen.browser
+	KeyDelayMs   int    `json:"keyDelayMs"`   // пауза между ключами (ТВ не любит очередь)
+}
+
+// TVLink — транспорт «панель ↔ приложение» (docs/12 §5.4, ADR-14).
+type TVLink struct {
+	LongPollSec   int `json:"longPollSec"`   // сколько приложение висит в long-poll
+	StateHz       int `json:"stateHz"`       // частота отправки состояния приложением
+	CommandTtlSec int `json:"commandTtlSec"` // сколько команда живёт в очереди
+}
+
 // Default возвращает конфиг со значениями по умолчанию (без токена — его добавит EnsureToken).
 func Default() *Config {
 	return &Config{
@@ -188,6 +236,18 @@ func Default() *Config {
 		Playback: Playback{LinkBudgetPercent: 70, SegmentSec: 4, PlayTimeoutSec: 20, HLSCacheSegments: 12},
 		Jobs:     Jobs{ScanCron: "0 4 * * *", PosterPrefetch: true, CacheCleanupDays: 14},
 		Log:      LogCfg{Level: "info", Dir: "logs", KeepDays: 14, ConnectionsLog: true},
+		Browser: Browser{
+			Binary: "", LaunchMode: "user-session", ProfileDir: "data/browser",
+			RemoteDebugPort: 9222, ExtensionsDir: "config/extensions",
+			Offscreen: true, WindowX: -3000, WindowY: 0, WindowW: 1920, WindowH: 1080,
+			MuteAudio: true, HWAccel: true,
+			SniffPatterns: []string{"\.m3u8", "\.mpd", "\.ism/Manifest", "\.ts(\\?|$)", "\.mp4(\\?|$)"},
+			RecipesPath:   "config/browser.recipes.json", MaxTabs: 2, IdleStopSec: 900,
+		},
+		TV: TV{
+			Port: 8001, AppID: "OrcTv00.App", BrowserAppID: "org.tizen.browser", KeyDelayMs: 120,
+		},
+		TVLink: TVLink{LongPollSec: 30, StateHz: 1, CommandTtlSec: 300},
 	}
 }
 
@@ -249,6 +309,31 @@ func (c *Config) Validate() error {
 	if c.FFmpeg.MaxConcurrent <= 0 {
 		errs = append(errs, "ffmpeg.maxConcurrent: должен быть больше нуля")
 	}
+	switch c.Browser.LaunchMode {
+	case "user-session", "headless":
+	default:
+		errs = append(errs, "browser.launchMode: ожидается user-session или headless")
+	}
+	if c.Browser.RemoteDebugPort != 9222 {
+		// 9222 — канон CDP (docs/08 §0), и только на loopback: управление браузером
+		// не должно быть доступно из сети (ADR-16).
+		errs = append(errs, "browser.remoteDebugPort: поддерживается только 9222 (CDP, только 127.0.0.1)")
+	}
+	if c.Browser.MaxTabs <= 0 {
+		errs = append(errs, "browser.maxTabs: должен быть больше нуля")
+	}
+	if c.TV.IP != "" && c.TV.Port != 8001 && c.TV.Port != 8002 {
+		errs = append(errs, "tv.port: WS-remote Samsung отвечает на 8001 (ws) или 8002 (wss)")
+	}
+	if c.TVLink.LongPollSec < 5 || c.TVLink.LongPollSec > 60 {
+		errs = append(errs, "tvlink.longPollSec: ожидается 5..60 (дольше — таймауты прокси)")
+	}
+	if c.TVLink.StateHz < 1 || c.TVLink.StateHz > 10 {
+		errs = append(errs, "tvlink.stateHz: ожидается 1..10")
+	}
+	if c.TVLink.CommandTtlSec < 30 {
+		errs = append(errs, "tvlink.commandTtlSec: минимум 30 (команда должна успеть дойти)")
+	}
 	if len(errs) > 0 {
 		return errors.New("конфиг невалиден: " + strings.Join(errs, "; "))
 	}
@@ -288,8 +373,22 @@ func topLevelKeys(cfg *Config) map[string]bool {
 	return known
 }
 
+// saveMu сериализует всё, что меняет конфиг и пишет его на диск.
+//
+// Писателей несколько: веб-морда (смена настроек, ротация токена) и фоновый
+// колбэк токена паринга ТВ в cmd/orc. Без блокировки две параллельные записи
+// теряли бы чужие изменения, а маршалинг конфига во время присваивания полей —
+// это гонка данных (её покажет go test -race).
+var saveMu sync.Mutex
+
 // Save записывает конфиг на диск (атомарно: временный файл + переименование).
 func (c *Config) Save(path string) error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	return c.saveLocked(path)
+}
+
+func (c *Config) saveLocked(path string) error {
 	if path == "" {
 		path = c.Path
 	}
@@ -308,8 +407,29 @@ func (c *Config) Save(path string) error {
 	return os.Rename(tmp, path)
 }
 
+// Begin/End + SaveLocked — взять блокировку конфига на время «изменить поля →
+// записать». Нужно, чтобы изменение и запись были одним неделимым шагом
+// относительно других писателей: Save сам блокировку берёт, поэтому внутри
+// Begin/End зовём SaveLocked.
+func (c *Config) Begin() { saveMu.Lock() }
+
+func (c *Config) End() { saveMu.Unlock() }
+
+// SaveLocked — запись под уже взятой блокировкой (Begin/End).
+func (c *Config) SaveLocked(path string) error { return c.saveLocked(path) }
+
 // EnsureToken генерирует токен (64 hex-символа) при первом старте и сохраняет конфиг.
+// Сама берёт блокировку; внутри Begin/End зовите EnsureTokenLocked.
 func (c *Config) EnsureToken() (string, error) {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	return c.ensureTokenLocked()
+}
+
+// EnsureTokenLocked — EnsureToken под уже взятой блокировкой (Begin/End).
+func (c *Config) EnsureTokenLocked() (string, error) { return c.ensureTokenLocked() }
+
+func (c *Config) ensureTokenLocked() (string, error) {
 	if c.Auth.Disabled {
 		return "", nil
 	}
@@ -324,7 +444,7 @@ func (c *Config) EnsureToken() (string, error) {
 	if c.Path == "" {
 		return c.Auth.Token, nil
 	}
-	return c.Auth.Token, c.Save(c.Path)
+	return c.Auth.Token, c.saveLocked(c.Path)
 }
 
 // BaseDir — корень установки: от него считаются относительные пути из конфига

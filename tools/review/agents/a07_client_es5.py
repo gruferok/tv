@@ -73,19 +73,29 @@ def run(docs, root):
                            f"План: {sorted(a)}; клиент: {sorted(b)}.",
                            "Держать один источник (например client/es5-banned.json) и ссылаться на него."))
 
-    # 4. Коды кнопок: сверка с эталоном
+    # 4. Коды кнопок: сверка с эталоном.
+    #    Нечёткая ветка («<цифры> … <слово>») ловит только имена длиной ≥ 4 символов:
+    #    иначе проза вроде «503 UPSTREAM_DOWN» читается как код кнопки Up.
+    #    Короткие имена (Up, Red) проверяются явной веткой «Имя = код».
+    by_name = {v.split("/")[0]: k for k, v in KEYS.items()}
     for p, t in active.items():
         for n, l in enumerate(t.split("\n"), 1):
             for m in re.finditer(r"(\d{2,5})\s*\(?\s*(?:=|—|-)?\s*([A-Za-zА-Яа-я]+)", l):
                 code, name = int(m.group(1)), m.group(2).lower()
                 for canon, canon_name in KEYS.items():
-                    if name.startswith(canon_name.lower()[:4]) and code != canon:
+                    cn = canon_name.lower().split("/")[0]
+                    if len(cn) < 4:
+                        continue
+                    if name == cn and code != canon:
                         out.append(finding("major", p, n, f"Неверный код кнопки для {canon_name}",
                                            f"Указано {code}, ожидается {canon} ({l.strip()[:140]}).",
                                            "Исправить код Tizen."))
-            for m in re.finditer(r"(Play|Pause|Stop|Rewind|FastForward|Tools|Info|Return)\s*=\s*(\d+)", l):
+            # «(?<![A-Za-z/])» — не хватать имя из составного «ChannelUp/Down=427».
+            for m in re.finditer(r"(?<![A-Za-z/])(Enter|Menu|Pause|Left|Up|Right|Down|Tools|Red|"
+                                 r"Green|Yellow|Blue|Rewind|Stop|Play|FastForward|ChannelUp|"
+                                 r"ChannelDown|Info|Return)\s*=\s*(\d+)", l):
                 name, code = m.group(1), int(m.group(2))
-                canon = {v.split("/")[0]: k for k, v in KEYS.items()}.get(name)
+                canon = by_name.get(name)
                 if canon and canon != code:
                     out.append(finding("major", p, n, f"Неверный код кнопки {name}",
                                        f"Указано {code}, ожидается {canon}.",
