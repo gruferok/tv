@@ -34,6 +34,9 @@
     var rows = [];
     var list = null;
     var profile = null;
+    /* alive: отложенный ответ профиля ТВ не перерисовывает слой после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function serverValue() {
       var s = ORC.store.server();
@@ -292,10 +295,16 @@
     return {
       title: 'Настройки',
       mount: function (layer) {
+        alive = true;
         render(layer);
-        loadProfile().then(function () { render(layer); });
+        loadProfile().then(function () {
+          if (alive) { render(layer); }
+        });
       },
-      unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : 'list-settings'); },
+      unmount: function () {
+        alive = false;
+        ORC.focus.pop(list && list.group ? list.group.id : 'list-settings');
+      },
       refresh: function () { render(document.getElementById('layer-view')); },
       onKey: function (code) {
         if (code === ORC.keys.CODES.TOOLS) { checkHealth(); return true; }
