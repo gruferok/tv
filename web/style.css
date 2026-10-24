@@ -85,6 +85,7 @@
   --layer: #16161c;     /* верхний слой: hover, поля ввода */
   --border: #1e1e28;    /* границы */
   --pink: #ff3d7f;      /* PRIMARY — акцент */
+  --pink-hi: #ff5c93;   /* акцент при наведении (светлее --pink) */
   --pink2: #c0145a;     /* тёмный розовый */
   --pink-glow: rgba(255, 61, 127, 0.2);
   --pink-dim: rgba(255, 61, 127, 0.06);
@@ -392,8 +393,16 @@ main { max-width: 1440px; margin: 0 auto; padding: 0 20px 64px; }
 
 @keyframes marquee {
   from { transform: translateX(0); }
-  to { transform: translateX(-50%); }
+  /* Набор дублируется с разделителем, и ширина ленты — это два набора ПЛЮС
+     зазор между ними (gap ниже). Сдвиг ровно на -50% несовпадает с началом
+     второго набора на половину зазора: на стыке каждые 42 с виден прыжок.
+     Поправка — ровно половина gap (34 px / 2). Меняешь gap — меняй и 17 px. */
+  to { transform: translateX(calc(-50% - 17px)); }
 }
+
+/* Пустое состояние: короткая строка под анимацией уезжает и возвращается —
+   выглядит как поломка, поэтому лентой не двигаем (класс ставит web/app.js). */
+.ticker-track.static { animation: none; }
 
 /* ---------- секции ---------- */
 
@@ -515,7 +524,7 @@ input[type="text"]:focus-visible, input[type="password"]:focus-visible, select:f
 
 /* Основная кнопка: тёмный текст на розовом — контраст 6:1, а не 3:1. */
 .btn-primary { background: var(--pink); border-color: var(--pink); color: var(--void); }
-.btn-primary:hover { background: #ff5c93; border-color: #ff5c93; color: var(--void); }
+.btn-primary:hover { background: var(--pink-hi); border-color: var(--pink-hi); color: var(--void); }
 
 .btn-danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
 .btn-danger:hover { background: var(--bad-bg); border-color: var(--red); color: #fecaca; }
@@ -775,7 +784,7 @@ ul.list a:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
   font-weight: 500;
   letter-spacing: 0.08em;
 }
-.tv-key.round:hover { background: #ff5c93; border-color: #ff5c93; color: var(--void); }
+.tv-key.round:hover { background: var(--pink-hi); border-color: var(--pink-hi); color: var(--void); }
 
 .tv-pad-up { grid-column: 2; grid-row: 1; }
 .tv-pad-left { grid-column: 1; grid-row: 2; }

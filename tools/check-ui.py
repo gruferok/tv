@@ -112,6 +112,9 @@ def px(value, vars_):
 
 
 def check_panel_css(problems, text, vars_):
+    # 0. бесшовная лента: сдвиг -50% обязан считать поправку на gap
+    check_marquee(problems, text)
+
     # 1. offline: никаких внешних шрифтов и библиотек
     for m in re.finditer(r'@import|url\(\s*["\']?https?://', text):
         problems.append('web/style.css: внешний ресурс (%s) — морда должна '
@@ -170,6 +173,21 @@ def check_panel_css(problems, text, vars_):
         problems.append('web/style.css: голый 100vh под зумом вылезет за экран — '
                         'пишите calc(100vh / var(--vgz, 1))')
         break
+
+
+def check_marquee(problems, text):
+    """Бесшовная лента: дублированный набор едет сдвигом на -50%, но при
+    `gap` между элементами ширина ленты — два набора ПЛЮС зазор между ними,
+    и на стыке каждые 42 с виден прыжок. Сдвиг обязан считать поправку.
+
+    Ищем финальный кадр любой анимации: `to { … }` — всегда стоп ключевого
+    кадра, вложенных скобок внутри нет, поэтому `[^}]*` здесь безопасен."""
+    for m in re.finditer(r'\bto\s*\{([^}]*)\}', text):
+        decl = m.group(1)
+        if 'translateX(-50%)' in decl and 'calc' not in decl:
+            problems.append('web/style.css: финальный кадр анимации едет на '
+                            'голый -50%% — при gap на стыке прыжок в половину '
+                            'зазора; нужен translateX(calc(-50% - 17px))')
 
 
 def check_contrast(problems, vars_):
@@ -413,6 +431,9 @@ def selftest():
             (WEB_HTML, lambda t: t.replace('<button id="net-status"',
                                            '<button id="net-forgot"')),
             (WEB_CSS, lambda t: t.replace('.tv-ok {', '.tv-okx {')),
+            # Шов ленты: поправка на gap убрана — на стыке прыжок.
+            (WEB_CSS, lambda t: t.replace('translateX(calc(-50% - 17px))',
+                                          'translateX(-50%)')),
         ):
             dst = os.path.join(tmp, os.path.basename(src))
             shutil.copy(src, dst)
@@ -446,10 +467,10 @@ def selftest():
                 WEB_HTML = saved
             else:
                 TV_CSS = saved
-        if caught < 9:
-            print('СЕЛФ-ТЕСТ ПРОВАЛЕН: поймано %d из 9 поломок' % caught)
+        if caught < 10:
+            print('СЕЛФ-ТЕСТ ПРОВАЛЕН: поймано %d из 10 поломок' % caught)
             return 1
-        print('Селф-тест: харнесс поймал все 9 поломок (чувствительность в порядке)')
+        print('Селф-тест: харнесс поймал все 10 поломок (чувствительность в порядке)')
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

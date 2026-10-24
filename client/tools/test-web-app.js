@@ -4,7 +4,7 @@
  * не видны ни в Go-коде, ни в клиенте ТВ. Харнесс поднимает минимальный DOM,
  * подменяет fetch и window.orc и прогоняет поведение, которое легко сломать
  * правками: тосты (варианты и таймер), занятость кнопок, статусы-пилюли,
- * фильтр раздач, экранирование.
+ * фильтр раздач, терминальную строку и ленту данных, экранирование.
  *
  * Запуск: node client/tools/test-web-app.js
  */
@@ -22,6 +22,7 @@ function El(id) {
   this.id = id;
   this.children = [];
   this.attrs = {};
+  this.className = '';
   this.checked = false;
   this.value = '';
   this.disabled = false;
@@ -40,7 +41,9 @@ El.prototype.addEventListener = function () {};
 El.prototype.querySelectorAll = function () { return []; };
 El.prototype.querySelector = function () { return new El('sub'); };
 
-var IDS = ['token', 'save-token', 'status', 'version', 'ports', 'health-table', 'health-age',
+var IDS = ['token', 'save-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime',
+  'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
+  'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
   'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',
   'browse', 'scan', 'files-list', 'net-status', 'net-out', 'toast', 'auth-panel'];
 
@@ -56,6 +59,13 @@ var TORRENTS = [
     downBps: 1000000, upBps: 200000, seeds: 4 },
   { hash: 'bbb222', title: 'Лунный рыцарь', state: 'seeding', progress: 1,
     downBps: 0, upBps: 3000000, seeds: 9 }
+];
+
+/* Раздача с HTML в названии: лента и таблица собираются через innerHTML,
+   название обязано пройти экранирование. */
+var EVIL_TORRENTS = [
+  { hash: 'x', title: '<img src=x onerror="alert(1)">', state: 'downloading',
+    progress: 0.1, downBps: 0, upBps: 0, seeds: 0 }
 ];
 
 /* Значения статусов — как отдаёт internal/api/h_service.go:
@@ -111,7 +121,11 @@ function makeEnv(handlers) {
       return jsonOk({ ports: { api: 8000, hls: 8001, files: 8002, dns: 53 },
                   authDisabled: false });
     }
-    if (p.indexOf('/api/v1/torrents') === 0) { return jsonOk(TORRENTS); }
+    if (p.indexOf('/api/v1/torrents') === 0) {
+      if (handlers.evil) { return jsonOk(EVIL_TORRENTS); }
+      if (handlers.noTorrents) { return jsonOk([]); }
+      return jsonOk(TORRENTS);
+    }
     if (p.indexOf('/api/v1/files') === 0) { return jsonOk(FILES); }
     return jsonOk({});
   };
@@ -190,6 +204,9 @@ Promise.resolve()
       check('статус в шапке — «работает»',
             env.byId['status'].textContent === 'работает',
             env.byId['status'].textContent);
+      check('и зелёный класс строки (live, не ok — палитра сменена)',
+            env.byId['status'].className === 'v live',
+            env.byId['status'].className);
       check('время последнего опроса показано',
             env.byId['health-age'].textContent.indexOf('обновлено') === 0,
             env.byId['health-age'].textContent);
@@ -199,6 +216,75 @@ Promise.resolve()
       check('мост для раздела «ТВ» отдан',
             typeof env.window.orc.toast === 'function'
             && typeof env.window.orc.api === 'function');
+    });
+  })
+
+  /* --- терминальная строка и статистика (ред. rev.11) --- */
+  .then(function () {
+    var env = makeEnv();
+    return tick().then(function () {
+      check('sys-state — online зелёным',
+            env.byId['sys-state'].textContent === 'online'
+            && env.byId['sys-state'].className === 'v live',
+            env.byId['sys-state'].textContent + ' / ' + env.byId['sys-state'].className);
+      check('версия orc в строке',
+            env.byId['sys-ver'].textContent === '1.4.0',
+            env.byId['sys-ver'].textContent);
+      check('uptime посчитан (600 с → 10 min)',
+            env.byId['sys-uptime'].textContent === '10 min',
+            env.byId['sys-uptime'].textContent);
+      check('часы идут (HH:MM:SS)',
+            /^\d\d:\d\d:\d\d$/.test(env.byId['sys-clock'].textContent),
+            env.byId['sys-clock'].textContent);
+      check('задержка канала измерена, а не прочерк',
+            /^\d+ ms$/.test(env.byId['sys-latency'].textContent),
+            env.byId['sys-latency'].textContent);
+      check('статистика: канал ТВ',
+            env.byId['stat-link'].textContent === '100 Mbps',
+            env.byId['stat-link'].textContent);
+      check('статистика: uptime',
+            env.byId['stat-uptime'].textContent === '10 min',
+            env.byId['stat-uptime'].textContent);
+      check('статистика: число раздач',
+            env.byId['stat-torrents'].textContent === '2',
+            env.byId['stat-torrents'].textContent);
+      check('статистика: суммарная скорость',
+            env.byId['stat-down'].textContent.indexOf('МБ/с') >= 0,
+            env.byId['stat-down'].textContent);
+    });
+  })
+
+  /* --- лента данных: дублирование, экранирование, пустое состояние --- */
+  .then(function () {
+    var env = makeEnv();
+    return tick().then(function () {
+      var html = env.byId['ticker-track'].innerHTML;
+      check('лента дублирует набор — сдвиг -50% даёт бесшовный цикл',
+            html.split('Дюна 2').length - 1 === 2,
+            html.slice(0, 120));
+      check('в ленте есть скорости и направление',
+            html.indexOf('МБ/с') >= 0 && html.indexOf('▲') >= 0 && html.indexOf('▼') >= 0);
+    });
+  })
+  .then(function () {
+    var env = makeEnv({ noTorrents: true });
+    return tick().then(function () {
+      check('нет раздач — лента честно пуста и не двигается',
+            env.byId['ticker-track'].textContent === 'нет активных раздач'
+            && env.byId['ticker-track'].className.indexOf('static') >= 0,
+            env.byId['ticker-track'].className);
+    });
+  })
+  .then(function () {
+    var env = makeEnv({ evil: true });
+    return tick().then(function () {
+      var html = env.byId['ticker-track'].innerHTML;
+      check('название раздачи в ленте экранировано',
+            html.indexOf('<img') < 0 && html.indexOf('&lt;img') >= 0,
+            html.slice(0, 120));
+      var rows = env.byId['torrents-tbody'].innerHTML;
+      check('название раздачи в таблице экранировано',
+            rows.indexOf('<img') < 0 && rows.indexOf('&lt;img') >= 0);
     });
   })
 
@@ -214,6 +300,13 @@ Promise.resolve()
       check('упавшая служба — статус «есть проблемы»',
             env.byId['status'].textContent === 'есть проблемы',
             env.byId['status'].textContent);
+      check('и красный класс строки (down)',
+            env.byId['status'].className === 'v down',
+            env.byId['status'].className);
+      check('sys-state тоже offline — строка главный экран',
+            env.byId['sys-state'].textContent === 'offline'
+            && env.byId['sys-state'].className === 'v down',
+            env.byId['sys-state'].textContent);
       check('down — пилюля bad',
             env.byId['health-tbody'].innerHTML.indexOf('pill bad') >= 0);
       check('unknown — предупреждающая пилюля',
@@ -233,6 +326,13 @@ Promise.resolve()
       check('молчит orc — статус bad',
             env.byId['status'].textContent === 'orc не отвечает',
             env.byId['status'].textContent);
+      check('молчит orc — sys-state offline, а не залипший online',
+            env.byId['sys-state'].textContent === 'offline'
+            && env.byId['sys-state'].className === 'v down',
+            env.byId['sys-state'].textContent);
+      check('молчит orc — задержка прочерком, а не прошлым значением',
+            env.byId['sys-latency'].textContent === '—',
+            env.byId['sys-latency'].textContent);
     });
   })
 
@@ -345,4 +445,10 @@ Promise.resolve()
     console.log(bad === 0 ? '\nМорда: все проверки пройдены (' + ok + ')'
                           : '\nЕСТЬ ПАДЕНИЯ (' + bad + ')');
     process.exit(bad === 0 ? 0 : 1);
+  })
+  /* Сценарий не должен умирать молча: упавший на полпути прогон без итога —
+     это «зелёный» харнесс, который ничего не проверил. */
+  ['catch'](function (e) {
+    console.log('\nХАРНЕС УПАЛ: ' + (e && e.stack ? e.stack : e));
+    process.exit(2);
   });

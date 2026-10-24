@@ -55,8 +55,8 @@
 - [tools/code-review/runner.py](tools/code-review/runner.py): 15 агентов ревью кода (C01–C15).
 - [client/tools/lint-es5.js](client/tools/lint-es5.js): ES5-гейт клиента и морды.
 - [client/tools/test-tvlink.js](client/tools/test-tvlink.js): 13 сценариев канала «панель ↔ ТВ».
-- [client/tools/test-tv-panel.js](client/tools/test-tv-panel.js): панель «ТВ» в морде (включая клавиатуру-пульт).
-- [client/tools/test-web-app.js](client/tools/test-web-app.js): морда — тосты, занятость кнопок, статусы, фильтр раздач.
+- [client/tools/test-tv-panel.js](client/tools/test-tv-panel.js): панель «ТВ» в морде — зеркало, «сейчас играет», клавиатура-пульт.
+- [client/tools/test-web-app.js](client/tools/test-web-app.js): морда — тосты, занятость кнопок, статусы, фильтр, терминальная строка, лента.
 - [client/tools/check-orc-api.py](client/tools/check-orc-api.py): все вызовы `ORC.<module>.<method>()` существуют.
 - [client/tools/check-tvlink-contract.py](client/tools/check-tvlink-contract.py): контракт зеркала состояния.
 - [client/tools/check-sprint8-dod.py](client/tools/check-sprint8-dod.py): DoD Спринта 8 по коду.

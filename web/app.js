@@ -107,11 +107,17 @@
   }
 
   /* ticker(items) — лента данных. Набор дублируется: сдвиг на -50% тогда
-     бесшовный, стык не виден. */
+     бесшовный, стык не виден. Пустое состояние лентой не двигаем — короткая
+     строка, уезжающая и возвращающаяся каждые 42 с, выглядит как поломка. */
   function ticker(items) {
     var el = $('ticker-track');
     if (!el) { return; }
-    if (!items.length) { el.textContent = 'нет активных раздач'; return; }
+    if (!items.length) {
+      el.className = 'ticker-track static';
+      el.textContent = 'нет активных раздач';
+      return;
+    }
+    el.className = 'ticker-track';
     var one = items.join('<span class="dim"> · </span>');
     el.innerHTML = one + '<span class="dim"> · </span>' + one;
   }
@@ -142,6 +148,16 @@
      статус-строкой, поэтому классы другие. */
   function setStatus(text, kind) {
     var el = $('status');
+    if (!el) { return; }
+    el.textContent = text;
+    el.className = 'v ' + (kind === 'bad' ? 'down' : (kind === 'warn' ? 'warn' : 'live'));
+  }
+
+  /* setSys(text, kind) — состояние всей системы в терминальной строке. Отдельное
+     поле рядом со status: строка остаётся главным экраном, и «служба молчит»
+     должно быть видно в ней сразу, а не только в маленькой пилюле. */
+  function setSys(text, kind) {
+    var el = $('sys-state');
     if (!el) { return; }
     el.textContent = text;
     el.className = 'v ' + (kind === 'bad' ? 'down' : (kind === 'warn' ? 'warn' : 'live'));
@@ -195,6 +211,7 @@
 
   function loadHealth() {
     // /health доступен без токена: по нему же удобно проверить, что orc жив.
+    var t0 = Date.now();
     return fetch('/api/v1/health').then(function (r) { return r.json(); }).then(function (h) {
       var rows = [
         ['Служба orc', pill(h.orc)],
@@ -219,13 +236,14 @@
       else setStatus('работает', 'ok');
 
       /* Терминальная строка: те же данные, но одной строкой и всегда на виду. */
-      var sysEl = $('sys-state');
-      if (sysEl) {
-        var bad = worst.indexOf('down') >= 0;
-        var warn = worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0;
-        sysEl.textContent = bad ? 'offline' : (warn ? 'degraded' : 'online');
-        sysEl.className = 'v ' + (bad ? 'down' : (warn ? 'warn' : 'live'));
-      }
+      var bad = worst.indexOf('down') >= 0;
+      var warn = worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0;
+      setSys(bad ? 'offline' : (warn ? 'degraded' : 'online'),
+             bad ? 'bad' : (warn ? 'warn' : 'ok'));
+      /* Задержка канала панель → orc: измеряем круг запроса /health. Поле
+         терминальной строки обязано быть живым (docs/14 P-37), иначе оно
+         навсегда остаётся прочерком и строке верить нельзя. */
+      txt('sys-latency', (Date.now() - t0) + ' ms');
       var up = fmtUptime(h.uptime_sec);
       txt('sys-ver', h.version || '—');
       txt('sys-uptime', up);
@@ -234,6 +252,8 @@
       $('version').textContent = h.version || '';
     }).catch(function () {
       setStatus('orc не отвечает', 'bad');
+      setSys('offline', 'bad');
+      txt('sys-latency', '—');
     });
   }
 

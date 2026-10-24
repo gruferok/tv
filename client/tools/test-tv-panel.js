@@ -2,7 +2,8 @@
  *
  * Зачем: панель — вторая поверхность управления (docs/12 §5), и её ошибки не
  * видны ни в Go-коде, ни в клиенте ТВ. Харнесс поднимает минимальный DOM,
- * подменяет window.orc.api и прогоняет состояния зеркала.
+ * подменяет window.orc.api и прогоняет состояния зеркала, «сейчас играет»,
+ * клавиатуру-пульт и мост ленты данных (window.orc.tvNow).
  *
  * Запуск: node client/tools/test-tv-panel.js            (все сценарии)
  *         node client/tools/test-tv-panel.js auth       (только отказ по токену)
@@ -23,6 +24,7 @@ function El(id) {
   this.id = id;
   this.children = [];
   this.attrs = {};
+  this.className = '';
   this.checked = false;
   this.value = '';
   this.disabled = false;
@@ -37,7 +39,8 @@ El.prototype.setAttribute = function (n, v) { this.attrs[n] = String(v); };
 El.prototype.addEventListener = function () {};
 El.prototype.querySelectorAll = function () { return this.children.slice(); };
 
-var IDS = ['tv-state-line', 'tv-mirror', 'tv-now', 'tv-seek', 'tv-pp', 'tv-stop', 'tv-back10',
+var IDS = ['tv-state-line', 'sys-tv', 'stat-screen', 'tv-mirror', 'tv-now', 'tv-seek',
+  'tv-pos', 'tv-dur', 'tv-pp', 'tv-stop', 'tv-back10',
   'tv-fwd10', 'tv-back30', 'tv-fwd30', 'tv-prev', 'tv-next', 'tv-subs', 'tv-audio',
   'tv-audio-apply', 'tv-refresh', 'tv-follow', 'tv-text', 'tv-text-send', 'tv-text-bs',
   'tv-power-on', 'tv-power-off', 'tv-app-id', 'tv-app-launch', 'tv-url', 'tv-browser-open',
@@ -82,6 +85,26 @@ function makeEnv(mode, apiCalls) {
         return Promise.reject(e);
       }
       if (mode === 'down') { return Promise.reject(new Error('fetch failed')); }
+      if (mode === 'playing') {
+        return Promise.resolve({
+          has: true, stale: false, ageMs: 100,
+          state: {
+            app: { version: '0.4.2', screen: 'home' },
+            ui: { focusLabel: 'Дюна', listIndex: 3, listTotal: 20, menu: 'hidden' },
+            play: {
+              active: true, session: 's1', kind: 'file',
+              title: 'Дюна. Часть вторая', positionSec: 65, durationSec: 3600,
+              state: 'playing', mode: 'direct', audio: 'rus', subs: 'eng',
+              bufferedSec: 12,
+              subsTracks: [{ idx: 0, lang: 'eng', title: 'English' },
+                           { idx: 1, lang: 'rus', title: 'Русский' }],
+              audioTracks: [{ idx: 0, lang: 'rus', codec: 'ac3', channels: 6,
+                             chosen: true }]
+            },
+            net: { rttMs: 1, orcReachable: true }, accepting: true
+          }
+        });
+      }
       return Promise.resolve({
         has: true, stale: false, ageMs: 100,
         state: {
@@ -216,6 +239,48 @@ function runKeyboard() {
     });
 }
 
+/* ---- «сейчас играет» и терминальная строка (ред. rev.11) ---- */
+function runPlaying() {
+  var env = makeEnv('playing', []);
+  return new Promise(function (resolve) {
+    setTimeout(function () {
+      var now = env.byId['tv-now'].innerHTML;
+      check('«сейчас играет»: заголовок из зеркала',
+            now.indexOf('Дюна. Часть вторая') >= 0, now.slice(0, 80));
+      check('«сейчас играет»: режим, звук, субтитры, буфер',
+            now.indexOf('режим direct') >= 0 && now.indexOf('буфер 12 с') >= 0,
+            now.slice(0, 160));
+      check('позиция и длительность человекочитаемы',
+            env.byId['tv-pos'].textContent === '01:05'
+            && env.byId['tv-dur'].textContent === '1:00:00',
+            env.byId['tv-pos'].textContent + ' / ' + env.byId['tv-dur'].textContent);
+      check('ползунок перемотки заполнен и доступен',
+            env.byId['tv-seek'].max === '3600'
+            && env.byId['tv-seek'].value === '65'
+            && env.byId['tv-seek'].disabled === false,
+            env.byId['tv-seek'].max + ' / ' + env.byId['tv-seek'].value);
+      check('кнопка паузы подписана под состояние',
+            env.byId['tv-pp'].textContent === '⏸ пауза',
+            env.byId['tv-pp'].textContent);
+      check('субтитры списком из зеркала, а не индексом вслепую',
+            env.byId['tv-subs'].innerHTML.indexOf('Русский') >= 0
+            && env.byId['tv-subs'].disabled === false,
+            env.byId['tv-subs'].innerHTML.slice(0, 80));
+      check('морда узнаёт, что играет — мост tvNow',
+            !!env.orc.tvNow && env.orc.tvNow.title === 'Дюна. Часть вторая',
+            JSON.stringify(env.orc.tvNow));
+      check('строка состояния: ТВ на связи зелёным',
+            env.byId['sys-tv'].textContent === 'на связи'
+            && env.byId['sys-tv'].className === 'v live',
+            env.byId['sys-tv'].textContent + ' / ' + env.byId['sys-tv'].className);
+      check('статистика: экран приложения',
+            env.byId['stat-screen'].textContent === 'home',
+            env.byId['stat-screen'].textContent);
+      resolve();
+    }, 80);
+  });
+}
+
 run('no-bridge', [
   ['нет моста от морды → «Морда не загрузилась»', function (l) {
     return l.indexOf('Морда не загрузилась') >= 0;
@@ -237,6 +302,8 @@ run('no-bridge', [
     ['живое зеркало → «ТВ на связи»', function (l) { return l.indexOf('ТВ на связи') >= 0; }],
     ['экран приложения показан', function (l) { return l.indexOf('home') >= 0; }]
   ]);
+}).then(function () {
+  return runPlaying();
 }).then(function () {
   return runKeyboard();
 }).then(function () {
