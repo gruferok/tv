@@ -241,11 +241,11 @@ func Default() *Config {
 			RemoteDebugPort: 9222, ExtensionsDir: "config/extensions",
 			Offscreen: true, WindowX: -3000, WindowY: 0, WindowW: 1920, WindowH: 1080,
 			MuteAudio: true, HWAccel: true,
-			SniffPatterns: []string{"\.m3u8", "\.mpd", "\.ism/Manifest", "\.ts(\\?|$)", "\.mp4(\\?|$)"},
+			SniffPatterns: []string{`\.m3u8`, `\.mpd`, `\.ism/Manifest`, `\.ts(\?|$)`, `\.mp4(\?|$)`},
 			RecipesPath:   "config/browser.recipes.json", MaxTabs: 2, IdleStopSec: 900,
 		},
 		TV: TV{
-			Port: 8001, AppID: "OrcTv00.App", BrowserAppID: "org.tizen.browser", KeyDelayMs: 120,
+			Port: 8001, AppID: "Jellyfin01.App", BrowserAppID: "org.tizen.browser", KeyDelayMs: 120,
 		},
 		TVLink: TVLink{LongPollSec: 30, StateHz: 1, CommandTtlSec: 300},
 	}

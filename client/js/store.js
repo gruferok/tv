@@ -33,6 +33,24 @@
 
   var memory = {}; /* резерв, если localStorage недоступен (приватный режим/ошибка квоты) */
   var clientVersionCache = ''; /* версия из version.json (packaged в .wgt) */
+  var clientHostCache = ''; /* хост orc из version.json */
+
+  function loadVersionInfoSync() {
+    if (clientVersionCache && clientHostCache) { return; }
+    if (!window.XMLHttpRequest) { return; }
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', 'version.json', false);
+      xhr.send(null);
+      if (xhr.status === 200 || xhr.status === 0) {
+        var v = JSON.parse(xhr.responseText);
+        if (v) {
+          if (v.version) { clientVersionCache = String(v.version); }
+          if (v.host) { clientHostCache = String(v.host); }
+        }
+      }
+    } catch (e) { }
+  }
 
   function readRaw(key) {
     try {
@@ -104,7 +122,14 @@
 
     server: function () {
       var s = readJSON(KEYS.SERVER, null) || {};
-      return { url: normalizeServer(s.url), token: s.token || '' };
+      var url = normalizeServer(s.url);
+      if (!url) {
+        loadVersionInfoSync();
+        if (clientHostCache) {
+          url = 'http://' + clientHostCache + ':8000';
+        }
+      }
+      return { url: url, token: s.token || '' };
     },
 
     setServer: function (url, token) {
@@ -122,11 +147,14 @@
 
     /* clientVersion() — версия приложения из version.json (её же показывает панель, T-28).
        Файл лежит рядом с index.html внутри .wgt, читаем один раз и кэшируем. */
-    clientVersion: function () { return clientVersionCache || ''; },
+    clientVersion: function () {
+      if (!clientVersionCache) { loadVersionInfoSync(); }
+      return clientVersionCache || '';
+    },
 
     /* loadClientVersion() — best-effort чтение version.json (вызывается при старте). */
     loadClientVersion: function () {
-      if (clientVersionCache || !window.XMLHttpRequest) { return; }
+      if ((clientVersionCache && clientHostCache) || !window.XMLHttpRequest) { return; }
       try {
         var xhr = new XMLHttpRequest();
         xhr.open('GET', 'version.json', true);
@@ -136,14 +164,16 @@
           if (xhr.status === 200 || xhr.status === 0) {
             try {
               var v = JSON.parse(xhr.responseText);
-              if (v && v.version) { clientVersionCache = String(v.version); }
+              if (v) {
+                if (v.version) { clientVersionCache = String(v.version); }
+                if (v.host) { clientHostCache = String(v.host); }
+              }
             } catch (e) { /* версия не критична: панель покажет пусто */ }
           }
         };
         xhr.send(null);
       } catch (e) { /* нет доступа к файлу — не беда */ }
     },
-
     /* ---- настройки ---- */
 
     settings: function () {

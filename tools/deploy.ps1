@@ -24,6 +24,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$env:PATH = 'C:\tizen-studio\tools\ide\bin;C:\tizen-studio\tools;' + $env:PATH
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $envFile = Join-Path $PSScriptRoot 'tv.env'
@@ -78,12 +79,21 @@ Write-Output "== установка на ТВ $tvIp =="
 if ($LASTEXITCODE -ne 0) {
     throw "sdb не подключился к $target. Проверьте: Dev Mode включён, ТВ и ПК в одной сети (docs\10 §12)."
 }
-& sdb devices
-Write-Output "Цель: $target"
+$devs = & sdb devices
+$devTarget = $target
+foreach ($line in $devs) {
+    if ($line -match 'device\s+(\w+)') {
+        $devTarget = $Matches[1]
+        break
+    }
+}
+Write-Output "Цель sdb: $target, цель tizen: $devTarget"
 
 $tizen = Get-Command tizen -ErrorAction SilentlyContinue
 if ($tizen) {
-    & tizen install -n $WgtPath -t $target
+    Write-Output "Удаляю старую версию $package (если есть)..."
+    & tizen uninstall -p $package -t $devTarget *>&1 | Out-Null
+    & tizen install -n $WgtPath -t $devTarget
     if ($LASTEXITCODE -ne 0) {
         throw 'tizen install завершился с ошибкой — смотрите вывод выше (подпись, версия, Dev Mode).'
     }
@@ -96,7 +106,7 @@ if ($tizen) {
 if (-not $NoRun) {
     Write-Output "Запускаю $appId"
     if ($tizen) {
-        & tizen run -p $package -s $target
+        & tizen run -p $package -t $devTarget
     } else {
         & sdb -s $target shell 0 app_launcher -s $appId
     }
