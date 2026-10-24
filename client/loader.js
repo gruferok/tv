@@ -26,6 +26,7 @@
     'js/views/settings.js',
     'js/net.js',
     'js/views/player.js',
+    'js/tvlink.js',
     'js/app.js'
   ];
 

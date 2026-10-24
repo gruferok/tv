@@ -6,6 +6,7 @@ import (
 	"orc/internal/config"
 	"orc/internal/jobs"
 	"orc/internal/torrent"
+	"orc/internal/tvlink"
 )
 
 // HealthResponse — GET /api/v1/health (docs/08 §2). Без токена.
@@ -35,6 +36,18 @@ type TVProfileResponse struct {
 
 // JobResponse — GET /api/v1/jobs/{id}.
 type JobResponse = jobs.Job
+
+// TVStateResponse — GET /api/v1/tv/state: зеркало ТВ плюс свежесть данных (docs/08 §12).
+//
+// has = false означает, что приложение ещё ни разу не присылало состояние;
+// stale = true — приложение молчит дольше пяти секунд (ТВ выключен или потерял сеть).
+type TVStateResponse struct {
+	Has     bool           `json:"has"`
+	Stale   bool           `json:"stale"`
+	AgeMs   int64          `json:"ageMs"`
+	State   tvlink.State   `json:"state"`
+	Updated time.Time      `json:"updated"`
+}
 
 // FilesResponse — GET /api/v1/files.
 type FilesResponse struct {

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(
 from lib import finding, js_files, main, read  # noqa: E402
 
 NAMESPACES = {"app", "api", "store", "ui", "focus", "keys", "player", "subs", "vkbd",
-              "theme", "net", "playback", "loader", "err", "tvinput"}
+              "theme", "net", "playback", "loader", "err", "tvinput", "tvlink"}
 
 SKIP_KEYS = {"type", "name", "raw", "value", "kind", "operator", "computed", "optional",
              "delegate", "sourceType", "async", "generator", "directive", "regex", "bigint",

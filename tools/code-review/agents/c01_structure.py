@@ -23,6 +23,8 @@ PLANNED_LATER = {
     "internal/catalog": "Sprint 4", "internal/search": "Sprint 4", "internal/scan": "Sprint 4",
     "internal/subtitles": "Sprint 2", "internal/netwatch": "Sprint 6", "internal/corectl": "Sprint 6",
     "internal/dnssrv": "Sprint 6",
+    "internal/tvlink": "Sprint 8", "internal/tvctl": "Sprint 8",
+    "internal/wsx": "Sprint 8", "internal/browser": "Sprint 9",
 }
 
 REQUIRED_ROOT = ["go.mod", "cmd/orc/main.go", "internal/version/version.go", "internal/config/config.go",

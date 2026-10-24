@@ -16,6 +16,7 @@
   var loadedFrom = 0;
   var loadedTo = 0;
   var lastKey = '';
+  var selected = null;      /* включённая дорожка — её показывает панель в зеркале ТВ */
 
   function subsLayer() { return document.getElementById('subs-layer'); }
 
@@ -151,9 +152,13 @@
     tracks: [],
     session: '',
 
+    /* selected() — включённая дорожка (null — субтитры выключены). */
+    selected: function () { return selected; },
+
     /* select(track) — включить дорожку {lang, url}. */
     select: function (track) {
       if (!track || !track.url) { ORC.subs.clear(); return; }
+      selected = track;
       cues = [];
       lastKey = '';
       load(track.url, 0, WINDOW_SEC, false).then(function () { startTimer(); });
@@ -183,6 +188,7 @@
     },
 
     clear: function () {
+      selected = null;
       cues = [];
       lastKey = '';
       stopTimer();

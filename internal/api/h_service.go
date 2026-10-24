@@ -15,6 +15,8 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+// errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
+var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
 // handleHealth — GET /api/v1/health (без токена).
 //
@@ -126,6 +128,10 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.d.Cfg
+	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
+	   фоновый колбэк токена паринга ТВ (cmd/orc). */
+	cfg.Begin()
+	defer cfg.End()
 	if req.Files != nil {
 		if len(req.Files.Roots) == 0 {
 			s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
@@ -152,7 +158,7 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.Log = *req.Log
 	}
-	if err := cfg.Save(cfg.Path); err != nil {
+	if err := cfg.SaveLocked(cfg.Path); err != nil {
 		s.writeError(w, r, errInternal(err))
 		return
 	}

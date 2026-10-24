@@ -42,7 +42,11 @@ internal/dnssrv/           # DNS-сервер для ТВ (UDP/TCP), полит�
 internal/jobs/             # очередь фоновых задач (скан, постеры, прогрев, очистка)
 internal/execx/            # запуск и надзор дочерних процессов (ffmpeg, torrserver, sing-box)
 internal/version/          # версия, commit, дата сборки
+internal/tvlink/           # канал «панель ↔ приложение»: очередь команд, зеркало состояния (ADR-14)
+internal/tvctl/            # ТВ как устройство: WS-remote Samsung, WOL, запуск приложений (docs/12 §5.6)
+internal/wsx/              # минимальный WebSocket-клиент (RFC 6455) на stdlib: ТВ и CDP Chrome
 web/                       # веб-морда (статика, вшита через embed.FS)
+                           #   index.html, app.js (морда), tv.js (раздел «ТВ»: зеркало, пульт, ТВ-уровень)
 ```
 
 Правило: **никакой пакет не обращается к чужим таблицам БД напрямую** — только через `store`. Внешние системы (TorrServer, ядро, ffmpeg, TMDB, torznab) спрятаны за интерфейсами в своих пакетах, чтобы их можно было подменить в тестах.
@@ -60,7 +64,7 @@ web/                       # веб-морда (статика, вшита че�
            "upstreams": ["192.168.1.1", "1.1.1.1"], "blocklist": ["ads", "telemetry"], "cacheSec": 600 },
   "core": { "kind": "singbox", "binary": "bin/sing-box.exe", "configPath": "config/core.generated.json",
             "rulesPath": "config/rules.json", "profilesDir": "config/vpn-profiles", "autoStart": true,
-            "killSwitch": { "enabled": true, "action": "disable-forwarding" } },
+            "killSwitch": { "enabled": true, "action": "stop-services" } },
   "torrserver": { "binary": "bin/torrserver.exe", "addr": "127.0.0.1:8090", "user": "orc", "pass": "…",
                  "cacheSizeMb": 512, "diskCacheMb": 4096, "preloadPercent": 5, "disableUpload": true },
   "ffmpeg": { "path": "bin/ffmpeg.exe", "hwaccel": "auto", "h264Encoder": "auto", "maxConcurrent": 2 },
@@ -71,11 +75,28 @@ web/                       # веб-морда (статика, вшита че�
   // (ровно это значение стоит в tv-profile.maxBitrateMbps; менять оба поля только вместе)
   "playback": { "linkBudgetPercent": 70, "segmentSec": 4, "playTimeoutSec": 20, "hlsCacheSegments": 12 },
   "jobs": { "scanCron": "0 4 * * *", "posterPrefetch": true, "cacheCleanupDays": 14 },
-  "log": { "level": "info", "dir": "logs", "keepDays": 14, "connectionsLog": true }
+  "log": { "level": "info", "dir": "logs", "keepDays": 14, "connectionsLog": true },
+  // фоновый браузер: доставка онлайн-контента без захвата экрана (docs/12 §4, ADR-17).
+  // remoteDebugPort — только 127.0.0.1 (ADR-16); binary = "" — автопоиск chrome.exe.
+  "browser": { "binary": "", "launchMode": "user-session", "profileDir": "data/browser",
+               "remoteDebugPort": 9222, "extensionsDir": "config/extensions", "offscreen": true,
+               "windowX": -3000, "windowY": 0, "windowW": 1920, "windowH": 1080,
+               "muteAudio": true, "hardwareAcceleration": true,
+               "sniffPatterns": ["\\.m3u8", "\\.mpd", "\\.ism/Manifest", "\\.ts(\\?|$)", "\\.mp4(\\?|$)"],
+               "recipesPath": "config/browser.recipes.json", "maxTabs": 2, "idleStopSec": 900 },
+  // ТВ как управляемое устройство (docs/12 §5.6): WS-remote 8001 (ws) / 8002 (wss+token),
+  // MAC — для Wake-on-LAN, appId — наше приложение (client/config.xml).
+  "tv": { "ip": "192.168.1.60", "port": 8001, "token": "", "mac": "",
+          "appId": "OrcTv00.App", "browserAppId": "org.tizen.browser", "keyDelayMs": 120 },
+  // канал «панель ↔ приложение» (docs/12 §5.4, ADR-14): long-poll команд и частота состояния
+  "tvlink": { "longPollSec": 30, "stateHz": 1, "commandTtlSec": 300 }
 }
 ```
 
 Валидация: неизвестные поля — предупреждение; отсутствующие обязательные — ошибка старта; порт занят — понятная ошибка с подсказкой (кто занял: `Get-NetTCPConnection`).
+Диапазоны, которые проверяются при старте: `tv.port` — только 8001 (ws) или 8002 (wss + токен),
+`tvlink.longPollSec` 5–60, `tvlink.stateHz` 1–10, `tvlink.commandTtlSec` ≥ 30; пустой `tv.ip` — не
+ошибка (ТВ можно описать потом), но команды уровня ТВ будут честно отвечать 503 `UPSTREAM_DOWN`.
 
 **Как считаются относительные пути** (важно при развёртывании): все относительные пути из конфига
 (`bin/…`, `data/…`, `logs`, `config/core.generated.json`) разрешаются от **корня установки** — это
@@ -202,7 +223,7 @@ schema_version(version INT, applied_at TEXT);
    * outbound: `direct`, `block`, по одному на VPN-профиль,
    * правила из `rules.json` в порядке следования; `final` = `defaults.unknown`.
 3. **Жизненный цикл:** старт при загрузке orc (если `core.autoStart`), перезапуск при изменении правил/профилей, остановка по кнопке «Пауза маршрутизации».
-4. **Kill-switch:** при падении ядра → `Set-NetIPInterface -Forwarding Disabled` на LAN-интерфейсе (fail-closed), событие в `net_event`, красный статус; при успешном подъёме — вернуть `Enabled`.
+4. **Kill-switch:** при падении ядра — fail-closed остановкой наших служб (DNS/HLS) и уведомлением в морде; **параметры маршрутизации Windows (`IPEnableRouter`, `NetIPInterface -Forwarding`) не трогаются никогда** — на ПК работает VPN/прокси-ПО (Throne), для которого проброс ломает интернет (см. `docs/09` §5 и ADR-19 в `docs/03`).
 5. **Логи ядра:** читаем stdout/stderr sing-box, пишем `logs/core.log`; опционально парсим `connections` (если включён `experimental.clash_api`) → `net_rule_log` для UI.
 6. **Проверка здоровья:** каждые 30 с: TCP-запрос через ядро к контрольному адресу; при провале — ограниченное число перезапусков с backoff (5 с → 15 с → 60 с).
 

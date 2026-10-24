@@ -34,6 +34,9 @@
     var rows = [];
     var list = null;
     var profile = null;
+    /* alive: отложенный ответ профиля ТВ не перерисовывает слой после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function serverValue() {
       var s = ORC.store.server();
@@ -104,6 +107,18 @@
             var next = st.subsDelaySec + 0.5;
             if (next > 5) { next = -5; }
             ORC.subs.setDelay(next);
+            render(document.getElementById('layer-view'));
+          }
+        },
+        {
+          id: 'remote',
+          title: 'Команды с ПК',
+          meta: st.acceptRemote ? 'принимаются (панель управляет)' : 'выключены (только пульт)',
+          action: function () {
+            var next = !st.acceptRemote;
+            ORC.store.saveSettings({ acceptRemote: next });
+            if (next) { ORC.tvlink.start(); } else { ORC.tvlink.stop(); }
+            ORC.ui.toast(next ? 'Панель может управлять ТВ' : 'Управление только с пульта', 'info');
             render(document.getElementById('layer-view'));
           }
         },
@@ -280,10 +295,16 @@
     return {
       title: 'Настройки',
       mount: function (layer) {
+        alive = true;
         render(layer);
-        loadProfile().then(function () { render(layer); });
+        loadProfile().then(function () {
+          if (alive) { render(layer); }
+        });
       },
-      unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : 'list-settings'); },
+      unmount: function () {
+        alive = false;
+        ORC.focus.pop(list && list.group ? list.group.id : 'list-settings');
+      },
       refresh: function () { render(document.getElementById('layer-view')); },
       onKey: function (code) {
         if (code === ORC.keys.CODES.TOOLS) { checkHealth(); return true; }

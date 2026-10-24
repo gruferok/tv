@@ -16,14 +16,16 @@ import (
 // Возвращаем новый токен один раз в ответе (в логи он не попадает).
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 	old := s.d.Cfg.Auth.Token
+	s.d.Cfg.Begin()
+	defer s.d.Cfg.End()
 	s.d.Cfg.Auth.Token = ""
-	token, err := s.d.Cfg.EnsureToken()
+	token, err := s.d.Cfg.EnsureTokenLocked()
 	if err != nil {
 		s.d.Cfg.Auth.Token = old
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	if err := s.d.Cfg.Save(s.d.Cfg.Path); err != nil {
+	if err := s.d.Cfg.SaveLocked(s.d.Cfg.Path); err != nil {
 		s.writeError(w, r, errInternal(err))
 		return
 	}

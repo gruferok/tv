@@ -8,6 +8,9 @@
     var media = null;
     var sources = [];
     var list = null;
+    /* alive: отложенный ответ каталога не перерисовывает слой после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function sourceLabel(s) {
       var parts = [];
@@ -30,7 +33,9 @@
     function render(layer) {
       ORC.ui.clear(layer);
       var screen = ORC.ui.el('div', 'screen');
-      var title = media ? (media.title + (media.year ? ' (' + media.year + ')' : '')) : 'Карточка';
+      var title = media && media.title
+        ? (media.title + (media.year ? ' (' + media.year + ')' : ''))
+        : 'Карточка';
       screen.appendChild(ORC.ui.el('div', 'screen-title', title));
 
       var sub = [];
@@ -106,11 +111,13 @@
       ORC.ui.spinner(true);
       return ORC.api.catalogItem(params.id).then(function (res) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         media = res || null;
         sources = (res && res.sources) || [];
         render(document.getElementById('layer-view'));
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         media = null;
         sources = [];
         render(document.getElementById('layer-view'));
@@ -121,10 +128,14 @@
     return {
       title: 'Карточка',
       mount: function (layer) {
+        alive = true;
         render(layer);
         if (params && params.id) { load(); }
       },
-      unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : 'list-card-sources'); },
+      unmount: function () {
+        alive = false;
+        ORC.focus.pop(list && list.group ? list.group.id : 'list-card-sources');
+      },
       refresh: function () { return load(); },
       onKey: function (code, ev) { return false; }
     };

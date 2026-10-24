@@ -25,10 +25,14 @@
     audioLang: 'ru',
     subsLang: 'ru',
     autoplayNext: true,
-    scale: 1
+    scale: 1,
+    /* Принимать команды из веб-панели (docs/12 §5, ADR-14). Выключено — панель
+       показывает «ТВ не принимает команды» и не даёт ложной надежды. */
+    acceptRemote: true
   };
 
   var memory = {}; /* резерв, если localStorage недоступен (приватный режим/ошибка квоты) */
+  var clientVersionCache = ''; /* версия из version.json (packaged в .wgt) */
 
   function readRaw(key) {
     try {
@@ -114,6 +118,30 @@
     isConfigured: function () {
       var s = ORC.store.server();
       return !!s.url;
+    },
+
+    /* clientVersion() — версия приложения из version.json (её же показывает панель, T-28).
+       Файл лежит рядом с index.html внутри .wgt, читаем один раз и кэшируем. */
+    clientVersion: function () { return clientVersionCache || ''; },
+
+    /* loadClientVersion() — best-effort чтение version.json (вызывается при старте). */
+    loadClientVersion: function () {
+      if (clientVersionCache || !window.XMLHttpRequest) { return; }
+      try {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', 'version.json', true);
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState !== 4) { return; }
+          /* В .wgt файл отдаётся по file:// — status там 0, но тело есть. */
+          if (xhr.status === 200 || xhr.status === 0) {
+            try {
+              var v = JSON.parse(xhr.responseText);
+              if (v && v.version) { clientVersionCache = String(v.version); }
+            } catch (e) { /* версия не критична: панель покажет пусто */ }
+          }
+        };
+        xhr.send(null);
+      } catch (e) { /* нет доступа к файлу — не беда */ }
     },
 
     /* ---- настройки ---- */

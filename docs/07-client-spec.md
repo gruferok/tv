@@ -54,6 +54,7 @@ client/
   js/subs.js              # WebVTT: загрузка, парсинг, рендер, синхронизация
   js/ui.js                # примитивы: список, карточка, кнопка, оверлей, спиннер, тост
   js/vkbd.js              # виртуальная клавиатура (поиск, токен, адрес)
+  js/tvlink.js            # канал «панель ↔ приложение»: long-poll команд + зеркало состояния (ADR-14)
   js/net.js               # экран «Сеть/Диагностика» (health, net/status, net/check)
   js/views/home.js|catalog.js|search.js|card.js|player.js|files.js|downloads.js|settings.js
   assets/                 # иконки (SVG→растр), шрифт-минимум
@@ -61,6 +62,9 @@ client/
   loader.js               # «тонкий загрузчик»: тянет свежий app.js с orc (ADR-9)
 tools/build-client.ps1    # esbuild (bundle, es5) → babel (chrome 47) → линт-гейт → .wgt
 tools/deploy.ps1          # sdb connect → tizen package/install/run
+tools/test-tvlink.js      # headless-проверка канала «панель ↔ приложение» (node, STUB-модули ORC)
+tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<метод> с реальными публичными API
+                         # (моки test-tvlink такой проверки не делают — см. §9)
 ```
 
 Сборка:

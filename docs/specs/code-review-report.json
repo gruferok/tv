@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-16 11:41:42",
+ "started_at": "2026-10-24 06:32:22",
  "repo": "/home/user/tv",
  "counts": {
   "blocker": 0,
@@ -13,7 +13,7 @@
    "path": "client/js/",
    "line": 0,
    "title": "Много неиспользуемых методов ORC.api",
-   "detail": "Не вызываются: TIMEOUTS, abortAll, baseUrl, config, configPut, del, favorites, get, history, job, netConnections, netRules",
+   "detail": "Не вызываются: TIMEOUTS, abortAll, baseUrl, config, configPut, del, favorites, history, job, netConnections, netRules, netRulesPresets",
    "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
    "confidence": "high",
    "agent": "C15-client-api"
@@ -33,7 +33,7 @@
    "path": "client/js/",
    "line": 0,
    "title": "Много неиспользуемых методов ORC.player",
-   "detail": "Не вызываются: AVPLAY_ERRORS, HEARTBEAT_MS, close, humanError, seek, setBuffered, setDroppedFrames",
+   "detail": "Не вызываются: AVPLAY_ERRORS, HEARTBEAT_MS, close, humanError, setBuffered, setDroppedFrames",
    "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
    "confidence": "high",
    "agent": "C15-client-api"
@@ -41,9 +41,9 @@
   {
    "severity": "info",
    "path": "internal/api/server.go",
-   "line": 88,
+   "line": 102,
    "title": "Часть эндпоинтов — заглушки 501",
-   "detail": "Заглушки: GET /api/v1/home, GET /api/v1/catalog/{kind}, GET /api/v1/search, GET /api/v1/net/status, GET /api/v1/net/rules, PUT /api/v1/net/rules, GET /api/v1/net/rules/presets, POST /api/v1/net/check, GET /api/v1/net/whoami, GET /api/v1/net/connections, POST /api/v1/net/forwarding, GET /api/v1/subs/{session}/{lang}",
+   "detail": "Заглушки: GET /api/v1/home, GET /api/v1/catalog/{kind}, GET /api/v1/search, GET /api/v1/net/status, GET /api/v1/net/rules, PUT /api/v1/net/rules, GET /api/v1/net/rules/presets, POST /api/v1/net/check, GET /api/v1/net/whoami, GET /api/v1/net/connections, POST /api/v1/net/forwarding, POST /api/v1/browser/open, GET /api/v1/browser/{id}, DELETE /api/v1/browser/{id}, POST /api/v1/browser/{id}/input, POST /api/v1",
    "recommendation": "Хранить список в docs/08 (раздел «статус реализации»), чтобы клиент знал, чего ждать.",
    "confidence": "high",
    "agent": "C04-routes"

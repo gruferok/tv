@@ -32,6 +32,8 @@ import (
 	"orc/internal/playback"
 	"orc/internal/store"
 	"orc/internal/torrent"
+	"orc/internal/tvctl"
+	"orc/internal/tvlink"
 	"orc/internal/version"
 )
 
@@ -145,21 +147,37 @@ func main() {
 	hlsProxy := hls.New(cfg, engineIface, registry, sup, lg, cfg.Resolve(filepath.Join("data", "cache", "hls")))
 	defer hlsProxy.StopAll()
 
-	// 8. HTTP.
+	// 8. Канал «панель ↔ приложение» и ТВ как устройство (docs/12 §5).
+	// Оба необязательны: если tv.ip не заполнен, orc работает как раньше,
+	// а /api/v1/tv/remote/* честно отвечает 503 UPSTREAM_DOWN.
+	link := tvlink.New(lg, time.Duration(cfg.TVLink.CommandTtlSec)*time.Second, 200)
+	// Токен паринга WS-remote приходит от ТВ один раз («Разрешить» на экране) —
+	// сразу пишем его в конфиг, иначе после перезапуска orc париться заново.
+	tvClient := tvctl.New(cfg.TV, lg, func(token string) {
+		cfg.TV.Token = token
+		if err := cfg.Save(cfg.Path); err != nil {
+			lg.Warn("не удалось сохранить токен ТВ в конфиг", "err", err.Error())
+			return
+		}
+		lg.Info("ТВ: токен паринга сохранён в конфиг", "config", cfg.Path)
+	})
+	defer tvClient.Close()
+
+	// 9. HTTP.
 	srv := api.New(&api.Deps{
 		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Files: files,
 		Torrent: engineIface, Registry: registry, Resolver: resolver, HLS: hlsProxy,
-		TV: tvProfile, Started: time.Now().UTC(),
+		TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
 	})
 	if err := srv.Start(); err != nil {
 		lg.Error("не удалось поднять HTTP-серверы", "err", err.Error())
 		os.Exit(1)
 	}
 
-	// 9. Домохозяйство: закрываем сессии без heartbeat, чистим кэш HLS.
+	// 10. Домохозяйство: закрываем сессии без heartbeat, чистим кэш HLS.
 	go housekeeping(ctx, registry, hlsProxy, lg)
 
-	// 10. Ожидание сигнала и корректное выключение.
+	// 11. Ожидание сигнала и корректное выключение.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig

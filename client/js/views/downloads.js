@@ -33,6 +33,12 @@
     var list = null;
     var timer = null;
     var lastTotal = { down: 0, up: 0 };
+    /* alive: отложенный ответ /torrents не трогает список и фокус после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
+    /* Раздача, с которой пришли (home → «Новые раздачи»). На момент первого
+       render список ещё пуст, поэтому фокус ставим после первой загрузки. */
+    var pendingHash = (params && params.hash) || '';
 
     function sum() {
       var down = 0;
@@ -80,15 +86,6 @@
         onKey: function (code, t) { return hotkeys(code, t); }
       });
       ORC.focus.push(list.group);
-
-      if (params && params.hash) {
-        var i;
-        var idx = 0;
-        for (i = 0; i < torrents.length; i += 1) {
-          if (torrents[i].hash === params.hash) { idx = i; }
-        }
-        if (torrents.length) { list.focusIndex(idx); }
-      }
     }
 
     function updateSub() {
@@ -100,11 +97,21 @@
 
     function load() {
       return ORC.api.torrents().then(function (res) {
+        if (!alive) { return; }
         torrents = res && res.length !== undefined ? res : ((res && res.torrents) || []);
         sum();
         updateSub();
         if (list) { list.setItems(torrents); }
+        /* Раздача, с которой пришли: фокус на неё, а не на первую строку. */
+        if (pendingHash) {
+          var i;
+          for (i = 0; i < torrents.length; i += 1) {
+            if (torrents[i].hash === pendingHash) { list.focusIndex(i); }
+          }
+          pendingHash = '';
+        }
       }).catch(function (err) {
+        if (!alive) { return; }
         ORC.ui.spinner(false);
         if (list) { list.setItems([]); list.setEmpty('Торрент-мотор недоступен: ' + ORC.err(err)); }
       });
@@ -185,12 +192,14 @@
     view = {
       title: 'Загрузки',
       mount: function (layer) {
+        alive = true;
         render(layer);
         ORC.ui.spinner(true);
         load().then(function () { ORC.ui.spinner(false); });
         startTimer();
       },
       unmount: function () {
+        alive = false;
         stopTimer();
         ORC.focus.pop(list && list.group ? list.group.id : 'list-downloads');
       },
