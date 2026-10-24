@@ -284,11 +284,16 @@ C1 (USB-CEC)   → power / вход / громкость / навигация н
 Get-NetAdapter | ft Name, ifIndex, Status, LinkSpeed
 Get-NetConnectionProfile | ft InterfaceAlias, NetworkCategory
 
-# 1) включить маршрутизацию (forwarding) на обоих интерфейсах
-Set-NetIPInterface -InterfaceAlias "Ethernet"   -Forwarding Enabled
-Set-NetIPInterface -InterfaceAlias "Wi-Fi"      -Forwarding Enabled
-#   эквивалент: netsh interface ipv4 set interface "Ethernet" forwarding=enabled
-Get-NetIPInterface | ft ifIndex, InterfaceAlias, AddressFamily, Forwarding   # контроль
+# 1) ЗАПРЕЩЕНО: включать маршрутизацию (forwarding) на интерфейсах
+#    Ниже — историческая выписка отклонённого варианта «ПК = роутер».
+#    Параметры IPEnableRouter и NetIPInterface -Forwarding orc не трогает
+#    никогда: на ПК работает VPN/прокси-ПО (Throne), для которого включение
+#    проброса ломает интернет целиком (решение заказчика, ADR-19 в docs/03).
+#    Рабочая доставка — напрямую с ПК по адресу ПК, см. docs/12 §5.
+#    Set-NetIPInterface -InterfaceAlias "Ethernet"   -Forwarding Enabled
+#    Set-NetIPInterface -InterfaceAlias "Wi-Fi"      -Forwarding Enabled
+#    эквивалент: netsh interface ipv4 set interface "Ethernet" forwarding=enabled
+Get-NetIPInterface | ft ifIndex, InterfaceAlias, AddressFamily, Forwarding   # только просмотр
 
 # 2) убрать «Public» с профиля приватной сети (частая причина, что Forwarding блокируется)
 Set-NetConnectionProfile -InterfaceAlias "Ethernet" -NetworkCategory Private
@@ -492,7 +497,7 @@ CEC: stick как источник → пульт ТВ → CEC → stick; упр
 **ICS / шлюз на Windows**
 * ICS: фиксированный `192.168.137.1`, мини-DHCP, NAT, IPv4-only, один «шаримый» линк, смена подсети через реестр `ScopeAddress`: <https://ib.bsb.br/internet-connection-sharing-ics-within-windows-11/>, <https://superuser.com/questions/1351283/ics-from-wifi-to-lan-on-win-10-pc>, <https://grokipedia.com/page/Internet_Connection_Sharing>
 * Сторонние firewall ломают ICS, необходимость `SharedAccess`: <https://learn.microsoft.com/en-us/answers/questions/2503793/using-internet-connection-sharing-(ics)-with-diffe>
-* Forwarding на Windows (`Set-NetIPInterface -Forwarding Enabled`, `netsh`, проверка `Get-NetIPInterface`) и firewall для транзита: <https://www.procustodibus.com/blog/2024/07/forwarding-wireguard-on-windows/>, <https://umatechnology.org/how-to-enable-ip-routing-windows-10/>
+* ~~Forwarding на Windows~~ — вариант отклонён: `IPEnableRouter` и `NetIPInterface -Forwarding` в этом проекте не изменяются никогда (VPN-ПО на ПК). Источники оставлены как справка: <https://www.procustodibus.com/blog/2024/07/forwarding-wireguard-on-windows/>, <https://umatechnology.org/how-to-enable-ip-routing-windows-10/>
 * `netsh portproxy`, ограничения «ICS без port forwarding»: <https://bobcares.com/blog/configure-port-forwarding-on-windows-using-netsh/>, <https://learn.microsoft.com/en-us/archive/msdn-technet-forums/60d0ea4f-c637-4aed-8cc8-d64bf5e0fbef>
 * Docker/WSL2 mirrored networking ломает ICS-раздачу: <https://github.com/docker/desktop-feedback/issues/714>
 

@@ -175,7 +175,7 @@ ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_segment_type fmp4 \
 
 **Шаги**
 1. На ТВ: вручную IP `192.168.1.60/24`, **шлюз = IP ПК**, DNS = **IP ПК** (наш будущий DNS; на время теста — любой работающий резолвер на ПК, напр. Acrylic/Dnsmasq).
-2. На ПК (админ): `Set-NetIPInterface -InterfaceAlias "Ethernet" -Forwarding Enabled`; проверить `Get-NetIPInterface | ft InterfaceAlias,AddressFamily,Forwarding`.
+2. На ПК: параметры маршрутизации (`IPEnableRouter`, `NetIPInterface -Forwarding`) **не изменять** — на ПК работает VPN/прокси-ПО (Throne), проброс ломает интернет. Состояние только посмотреть: `Get-NetIPInterface | ft InterfaceAlias,AddressFamily,Forwarding`.
 3. Проверить с ТВ: `http://192.168.1.10:8080/` открывается (LAN не сломан), интернет-сайт открывается (транзит работает), «покажи мой IP» показывает ожидаемое.
 4. Запустить Throne/sing-box в TUN-режиме (auto_route), правила: `ip_is_private → direct`, sniff включён; повторить проверки п.3 и посмотреть в логах ядра, что соединения ТВ идут через туннель.
 5. **Тест на утечку:** выключить ядро на ПК, повторить «покажи мой IP» с ТВ — трафик не должен уходить напрямую мимо политики (если уходит — нужен kill-switch).

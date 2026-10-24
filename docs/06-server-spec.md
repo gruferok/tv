@@ -64,7 +64,7 @@ web/                       # веб-морда (статика, вшита че�
            "upstreams": ["192.168.1.1", "1.1.1.1"], "blocklist": ["ads", "telemetry"], "cacheSec": 600 },
   "core": { "kind": "singbox", "binary": "bin/sing-box.exe", "configPath": "config/core.generated.json",
             "rulesPath": "config/rules.json", "profilesDir": "config/vpn-profiles", "autoStart": true,
-            "killSwitch": { "enabled": true, "action": "disable-forwarding" } },
+            "killSwitch": { "enabled": true, "action": "stop-services" } },
   "torrserver": { "binary": "bin/torrserver.exe", "addr": "127.0.0.1:8090", "user": "orc", "pass": "…",
                  "cacheSizeMb": 512, "diskCacheMb": 4096, "preloadPercent": 5, "disableUpload": true },
   "ffmpeg": { "path": "bin/ffmpeg.exe", "hwaccel": "auto", "h264Encoder": "auto", "maxConcurrent": 2 },
@@ -223,7 +223,7 @@ schema_version(version INT, applied_at TEXT);
    * outbound: `direct`, `block`, по одному на VPN-профиль,
    * правила из `rules.json` в порядке следования; `final` = `defaults.unknown`.
 3. **Жизненный цикл:** старт при загрузке orc (если `core.autoStart`), перезапуск при изменении правил/профилей, остановка по кнопке «Пауза маршрутизации».
-4. **Kill-switch:** при падении ядра → `Set-NetIPInterface -Forwarding Disabled` на LAN-интерфейсе (fail-closed), событие в `net_event`, красный статус; при успешном подъёме — вернуть `Enabled`.
+4. **Kill-switch:** при падении ядра — fail-closed остановкой наших служб (DNS/HLS) и уведомлением в морде; **параметры маршрутизации Windows (`IPEnableRouter`, `NetIPInterface -Forwarding`) не трогаются никогда** — на ПК работает VPN/прокси-ПО (Throne), для которого проброс ломает интернет (см. `docs/09` §5 и ADR-19 в `docs/03`).
 5. **Логи ядра:** читаем stdout/stderr sing-box, пишем `logs/core.log`; опционально парсим `connections` (если включён `experimental.clash_api`) → `net_rule_log` для UI.
 6. **Проверка здоровья:** каждые 30 с: TCP-запрос через ядро к контрольному адресу; при провале — ограниченное число перезапусков с backoff (5 с → 15 с → 60 с).
 

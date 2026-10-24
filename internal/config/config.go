@@ -84,7 +84,7 @@ type Core struct {
 // KillSwitch — поведение при падении ядра (docs/05 §6).
 type KillSwitch struct {
 	Enabled bool   `json:"enabled"`
-	Action  string `json:"action"` // disable-forwarding | block-all
+	Action  string `json:"action"` // stop-services | block-all (НЕ disable-forwarding: параметры маршрутизации Windows не трогаем, см. docs/13)
 }
 
 // TorrServer — внешний торрент-мотор (docs/06 §7).
@@ -221,7 +221,7 @@ func Default() *Config {
 			Kind: "singbox", Binary: "bin/sing-box.exe",
 			ConfigPath: "config/core.generated.json", RulesPath: "config/rules.json",
 			ProfilesDir: "config/vpn-profiles", AutoStart: true,
-			KillSwitch: KillSwitch{Enabled: true, Action: "disable-forwarding"},
+			KillSwitch: KillSwitch{Enabled: true, Action: "stop-services"},
 		},
 		TorrServer: TorrServer{
 			Binary: "bin/torrserver.exe", Addr: "127.0.0.1:8090",
