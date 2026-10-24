@@ -65,6 +65,11 @@ function makeEnv(mode, apiCalls) {
   window.orc = {
     api: function (p, opts) {
       apiCalls.push({ path: p, body: opts && opts.body, retries: opts && opts.retries });
+      if (p.indexOf('/api/v1/tv/commands') === 0 && mode === 'cmds-down') {
+        var down = new Error('ТВ молчит');
+        down.code = 'UPSTREAM_DOWN';
+        return Promise.reject(down);
+      }
       if (p.indexOf('/api/v1/tv/state') !== 0) { return Promise.resolve({ ok: true }); }
       if (mode === 'auth') {
         var e = new Error('Неверный токен');
@@ -91,7 +96,7 @@ function makeEnv(mode, apiCalls) {
   });
   ctx.window.document = document;
   vm.runInContext(fs.readFileSync(PANEL, 'utf8'), ctx, { filename: 'tv.js' });
-  return byId;
+  return { byId: byId, document: document, orc: window.orc };
 }
 
 /* ---- сценарии ---- */
@@ -111,14 +116,99 @@ function check(name, cond, extra) {
 
 function run(mode, expects) {
   var calls = [];
-  var byId = makeEnv(mode, calls);
+  var env = makeEnv(mode, calls);
   return new Promise(function (resolve) {
     setTimeout(function () {
-      var line = byId['tv-state-line'].innerHTML;
+      var line = env.byId['tv-state-line'].innerHTML;
       expects.forEach(function (e) { check(e[0] + ' (' + mode + ')', e[1](line), line); });
       resolve();
     }, 80);
   });
+}
+
+/* ---- клавиатура как пульт ----
+   Правки ревью rev.8: Enter/Space на кнопке в фокусе не должны делать два дела
+   сразу, а тост-подтверждение не должно врать при молчащем ТВ. */
+function fakeKey(key, tag) {
+  return {
+    key: key, target: { tagName: tag },
+    ctrlKey: false, altKey: false, metaKey: false,
+    preventDefault: function () { this.defaultPrevented = true; }
+  };
+}
+
+function runKeyboard() {
+  var calls = [];
+  var env = makeEnv('live', calls);
+  var toasts = [];
+  env.orc.toast = function (msg) { toasts.push(msg); };
+  var commands = function () { return calls.filter(function (c) { return c.path === '/api/v1/tv/commands'; }); };
+  var tick = function () { return new Promise(function (r) { setTimeout(r, 20); }); };
+  var kd = function (ev) { return env.document.onkeydown(ev); };
+  var before = 0;
+
+  return Promise.resolve()
+    .then(function () {
+      /* 1. Enter на кнопке в фокусе — клавишу забирает браузер, ТВ молчит. */
+      kd(fakeKey('Enter', 'BUTTON'));
+      return tick();
+    })
+    .then(function () {
+      check('Enter на кнопке не шлёт «OK» на ТВ', commands().length === 0,
+            JSON.stringify(commands()));
+
+      /* 2. Enter на теле страницы — крестовина работает. */
+      kd(fakeKey('Enter', 'BODY'));
+      return tick();
+    })
+    .then(function () {
+      var last = commands()[commands().length - 1];
+      check('Enter вне кнопок шлёт «OK» на ТВ',
+            !!last && last.body && last.body.key === 'enter',
+            JSON.stringify(last));
+
+      /* 3. Стрелки после клика по кнопке по-прежнему ведут ТВ. */
+      kd(fakeKey('ArrowUp', 'BUTTON'));
+      return tick();
+    })
+    .then(function () {
+      var last = commands()[commands().length - 1];
+      check('стрелка работает и при фокусе на кнопке',
+            !!last && last.body && last.body.key === 'up', JSON.stringify(last));
+
+      /* 4. В поле ввода клавиша остаётся полю. */
+      before = commands().length;
+      kd(fakeKey('a', 'INPUT'));
+      kd(fakeKey('Enter', 'INPUT'));
+      return tick();
+    })
+    .then(function () {
+      check('в поле ввода клавиши не уходят на ТВ',
+            commands().length === before, 'было ' + before + ', стало ' + commands().length);
+
+      /* 5. Пробел вне кнопок — пауза/продолжение. */
+      kd(fakeKey(' ', 'BODY'));
+      return tick();
+    })
+    .then(function () {
+      var acts = calls.filter(function (c) {
+        return c.path === '/api/v1/tv/commands' && c.body && c.body.action;
+      });
+      check('пробел шлёт действие pause/resume', acts.length >= 1,
+            JSON.stringify(acts[acts.length - 1]));
+
+      /* 6. Тост-подтверждение приходит только после ответа сервера.
+         Отдельное окружение: tv.js захватывает мост orc.api один раз при
+         загрузке, поэтому подменить его на живом экземпляре нельзя. */
+      var env2 = makeEnv('cmds-down', []);
+      var toasts2 = [];
+      env2.orc.toast = function (msg) { toasts2.push(msg); };
+      env2.document.onkeydown(fakeKey('ArrowDown', 'BODY'));
+      return tick().then(function () {
+        check('при отказе сервера тост-подтверждение не показывается',
+              toasts2.length === 0, 'тостов: ' + toasts2.length);
+      });
+    });
 }
 
 run('auth', [
@@ -134,6 +224,8 @@ run('auth', [
     ['живое зеркало → «ТВ на связи»', function (l) { return l.indexOf('ТВ на связи') >= 0; }],
     ['экран приложения показан', function (l) { return l.indexOf('home') >= 0; }]
   ]);
+}).then(function () {
+  return runKeyboard();
 }).then(function () {
   console.log(bad === 0 ? '\nПанель: все проверки пройдены (' + ok + ')'
                         : '\nЕСТЬ ПАДЕНИЯ (' + bad + ')');

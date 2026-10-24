@@ -56,18 +56,26 @@
   function holdMs() { return $('tv-hold') && $('tv-hold').checked ? 700 : 0; }
 
   /* key(name) — клавиша уровня приложения: то же нажатие, что и с пульта. */
-  function key(name) {
+  function key(name) { return keyTracked(name).then(null, fail); }
+
+  /* keyTracked(name) — то же нажатие, но отказ не глотается. Нужно там, где
+     по исходу решают, показывать ли подтверждение: `.then(null, fail)` выше
+     превращает отказ в успех, и тост врал бы, что команда дошла до ТВ. */
+  function keyTracked(name) {
     var body = { key: name };
     var hold = holdMs();
     if (hold) { body.holdMs = hold; }
-    return api('/api/v1/tv/commands', { method: 'POST', body: body, retries: 0 }).then(null, fail);
+    return api('/api/v1/tv/commands', { method: 'POST', body: body, retries: 0 });
   }
 
   /* action(name, args) — смысловое действие (§5.2): play/seek/track/… */
-  function action(name, args) {
+  function action(name, args) { return actionTracked(name, args).then(null, fail); }
+
+  /* actionTracked(name, args) — см. keyTracked: честный исход для вызывающего. */
+  function actionTracked(name, args) {
     return api('/api/v1/tv/commands', {
       method: 'POST', body: { action: name, args: args || {} }, retries: 0
-    }).then(null, fail);
+    });
   }
 
   /* playSource(source) — «отправить на ТВ»: {type:'file',id} | {type:'torrent',hash,fileId}. */
@@ -80,9 +88,9 @@
     var start = $('tv-from-start') && $('tv-from-start').checked ? 0 : null;
     var args = { source: source };
     if (start === 0) { args.startSec = 0; }
-    return action('play', args).then(function () {
+    return actionTracked('play', args).then(function () {
       if (orc.toast) { orc.toast('Отправлено на ТВ'); }
-    });
+    }, fail);
   }
 
   /* remote(key) — ключ уровня ТВ (звук, питание, входы) через WS-remote. */
@@ -415,17 +423,32 @@
     up: 'Вверх', down: 'Вниз', left: 'Влево', right: 'Вправо',
     enter: 'Выбор', 'return': 'Назад', exit: 'Выход'
   };
+  /* Эти клавиши браузер сам трактует как «нажать то, что в фокусе». Если фокус
+     на кнопке или ссылке — отдаём клавишу браузеру: иначе один Enter сделал бы
+     два дела (и кнопку панели, и «OK» на ТВ). Стрелки такой ловушки не имеют,
+     поэтому после клика по кнопке ими по-прежнему можно вести ТВ. */
+  var ACTIVATORS = { Enter: 1, ' ': 1 };
+
+  function focusIsControl(ev) {
+    var tag = (ev.target && ev.target.tagName || '').toLowerCase();
+    if (tag === 'button' || tag === 'a' || tag === 'summary') { return true; }
+    return !!(ev.target && ev.target.isContentEditable);
+  }
 
   function bindKeyboard() {
     document.onkeydown = function (ev) {
       var tag = (ev.target && ev.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'select' || tag === 'textarea') { return; }
       if (ev.ctrlKey || ev.altKey || ev.metaKey) { return; }
+      if (ACTIVATORS[ev.key] && focusIsControl(ev)) { return; }
       var name = KEYMAP[ev.key];
       if (name) {
         ev.preventDefault();
-        key(name);
-        if (orc.toast) { orc.toast(KEY_LABEL[name] || name); }
+        /* Подтверждаем только после ответа сервера: тост «Вверх» при молчащем
+           ТВ врал бы, что команда дошла. */
+        keyTracked(name).then(function () {
+          if (orc.toast) { orc.toast(KEY_LABEL[name] || name); }
+        }, fail);
         return;
       }
       if (ev.key === ' ') {

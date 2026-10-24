@@ -80,12 +80,20 @@
     el.className = 'pill ' + (kind || '');
   }
 
+  /* Таймер держим в переменной: иначе второй тост, пришедший раньше срока,
+     гасился бы таймером первого — сообщение пропадало бы через миг. */
+  var toastTimer = null;
+
   function toast(text, kind) {
     var el = $('toast');
     if (!el) { return; }
+    if (toastTimer) { window.clearTimeout(toastTimer); toastTimer = null; }
     el.textContent = text;
     el.className = 'toast' + (kind ? ' ' + kind : '');
-    window.setTimeout(function () { el.className = 'toast hidden'; }, kind === 'err' ? 6000 : 2500);
+    toastTimer = window.setTimeout(function () {
+      el.className = 'toast hidden';
+      toastTimer = null;
+    }, kind === 'err' ? 6000 : 2500);
   }
 
   function fail(what, err) {
@@ -104,6 +112,9 @@
     return v.toFixed(v < 10 && i > 0 ? 1 : 0) + ' ' + units[i];
   }
 
+  /* Словарь статусов — из internal/api/h_service.go: ok | degraded | down |
+     unknown | disabled. unknown — «не знаем» (жёлтый), disabled — «выключено
+     намеренно» (нейтральный серый): это разные вещи, и путать их нельзя. */
   function pill(value) {
     var v = String(value);
     var kind = v === 'ok' ? 'ok' : (v === 'down' ? 'bad'
