@@ -65,7 +65,7 @@ html, body {
   width: 420px;
   height: 1080px;
   background-color: #12161c;
-  border-right: 1px solid #232a33;
+  border-right: 1px solid #2b2230;
   z-index: 30;
   -webkit-box-shadow: 8px 0 24px rgba(0, 0, 0, 0.6);
   box-shadow: 8px 0 24px rgba(0, 0, 0, 0.6);
@@ -159,10 +159,10 @@ html, body {
 }
 
 .focusable.focused {
-  border-color: #4dabf7;
+  border-color: #ff3d7f;
   -webkit-transform: scale(1.03);
   transform: scale(1.03);
-  background-color: #1a2130;
+  background-color: #2a1220;
 }
 
 /* ---------- постеры и карточки ---------- */
@@ -185,7 +185,7 @@ html, body {
   width: 200px;
   height: 300px;
   margin-right: 20px;
-  background-color: #1a2130;
+  background-color: #2a1220;
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
@@ -213,7 +213,7 @@ html, body {
   top: 6px;
   padding: 2px 8px;
   background-color: rgba(0, 0, 0, 0.78);
-  border: 1px solid #4dabf7;
+  border: 1px solid #ff3d7f;
   -webkit-border-radius: 6px;
   border-radius: 6px;
   font-size: 18px;
@@ -224,7 +224,7 @@ html, body {
   left: 0;
   bottom: 0;
   height: 6px;
-  background-color: #4dabf7;
+  background-color: #ff3d7f;
   width: 0;
 }
 
@@ -232,7 +232,7 @@ html, body {
   position: relative;
   width: 360px;
   height: 540px;
-  background-color: #1a2130;
+  background-color: #2a1220;
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
@@ -262,8 +262,8 @@ html, body {
 }
 
 .list-item.focused {
-  border-color: #4dabf7;
-  background-color: #1a2130;
+  border-color: #ff3d7f;
+  background-color: #2a1220;
 }
 
 /* ---------- прогресс-бар ---------- */
@@ -271,7 +271,7 @@ html, body {
 .bar {
   position: relative;
   height: 10px;
-  background-color: #232a33;
+  background-color: #2b2230;
   -webkit-border-radius: 5px;
   border-radius: 5px;
   overflow: hidden;
@@ -284,7 +284,7 @@ html, body {
   top: 0;
   height: 10px;
   width: 0;
-  background-color: #4dabf7;
+  background-color: #ff3d7f;
 }
 
 .bar-fill.warn { background-color: #ffb020; }
@@ -314,7 +314,7 @@ html, body {
   min-width: 120px;
   padding: 12px 20px;
   margin-right: 14px;
-  background-color: #1a2130;
+  background-color: #2a1220;
   border: 3px solid transparent;
   -webkit-border-radius: 10px;
   border-radius: 10px;
@@ -322,7 +322,7 @@ html, body {
   text-align: center;
 }
 
-.pbtn.focused { border-color: #4dabf7; -webkit-transform: scale(1.03); transform: scale(1.03); }
+.pbtn.focused { border-color: #ff3d7f; -webkit-transform: scale(1.03); transform: scale(1.03); }
 
 /* ---------- статусы ---------- */
 
@@ -334,7 +334,7 @@ html, body {
   display: inline-block;
   padding: 4px 12px;
   margin-right: 10px;
-  background-color: #1a2130;
+  background-color: #2a1220;
   -webkit-border-radius: 999px;
   border-radius: 999px;
   font-size: 20px;
@@ -355,7 +355,7 @@ html, body {
   width: 18px;
   height: 18px;
   margin: 0 8px;
-  background-color: #4dabf7;
+  background-color: #ff3d7f;
   -webkit-border-radius: 50%;
   border-radius: 50%;
   -webkit-animation: orc-pulse 900ms infinite alternate;
@@ -382,7 +382,7 @@ html, body {
   margin-bottom: 12px;
   padding: 16px 22px;
   background-color: #12161c;
-  border-left: 6px solid #4dabf7;
+  border-left: 6px solid #ff3d7f;
   -webkit-border-radius: 10px;
   border-radius: 10px;
   font-size: 24px;
@@ -402,7 +402,7 @@ html, body {
   width: 1000px;
   padding: 40px 48px;
   background-color: #12161c;
-  border: 1px solid #232a33;
+  border: 1px solid #2b2230;
   -webkit-border-radius: 14px;
   border-radius: 14px;
   pointer-events: auto;
@@ -423,7 +423,7 @@ html, body {
   min-width: 92px;
   padding: 16px 0;
   margin: 0 6px;
-  background-color: #1a2130;
+  background-color: #2a1220;
   border: 3px solid transparent;
   -webkit-border-radius: 10px;
   border-radius: 10px;
@@ -431,7 +431,7 @@ html, body {
   text-align: center;
 }
 
-.vkbd-key.focused { border-color: #4dabf7; background-color: #243147; }
+.vkbd-key.focused { border-color: #ff3d7f; background-color: #3a1830; }
 .vkbd-key.wide { min-width: 220px; }
 .vkbd-input {
   display: block;
@@ -439,7 +439,7 @@ html, body {
   padding: 16px 22px;
   min-width: 900px;
   background-color: #0b0d10;
-  border: 1px solid #4dabf7;
+  border: 1px solid #ff3d7f;
   -webkit-border-radius: 10px;
   border-radius: 10px;
   font-size: 30px;
@@ -452,7 +452,7 @@ html, body {
   display: inline-block;
   width: 3px;
   height: 32px;
-  background-color: #4dabf7;
+  background-color: #ff3d7f;
   vertical-align: middle;
 }
 
@@ -465,7 +465,7 @@ html, body {
   border-left: 6px solid transparent;
 }
 
-.menu-item.focused { background-color: #1a2130; border-left-color: #4dabf7; }
+.menu-item.focused { background-color: #2a1220; border-left-color: #ff3d7f; }
 
 .menu-head { padding: 32px 28px 12px 28px; font-size: 26px; color: #9aa4b2; }
 

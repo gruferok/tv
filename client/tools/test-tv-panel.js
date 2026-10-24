@@ -62,7 +62,12 @@ function makeEnv(mode, apiCalls) {
     console: console,
     location: { href: '' }
   };
-  window.orc = {
+  /* Режим no-bridge: морда не загрузилась и мост window.orc.api не отдан.
+     Раздел «ТВ» должен сказать об этом, а не умереть на первом опросе. */
+  window.orc = mode === 'no-bridge' ? {
+    escapeHtml: function (s) { return String(s); },
+    toast: function () {}
+  } : {
     api: function (p, opts) {
       apiCalls.push({ path: p, body: opts && opts.body, retries: opts && opts.retries });
       if (p.indexOf('/api/v1/tv/commands') === 0 && mode === 'cmds-down') {
@@ -211,10 +216,18 @@ function runKeyboard() {
     });
 }
 
-run('auth', [
+run('no-bridge', [
+  ['нет моста от морды → «Морда не загрузилась»', function (l) {
+    return l.indexOf('Морда не загрузилась') >= 0;
+  }],
+  ['и не вечное «смотрю…»', function (l) { return l.indexOf('смотрю') < 0; }]
+]).then(function () {
+  return run('auth', [
   ['отказ по токену → «Нужен токен»', function (l) { return l.indexOf('Нужен токен') >= 0; }],
   ['и не «ТВ молчит»', function (l) { return l.indexOf('ТВ молчит') < 0; }]
-]).then(function () {
+  ]);
+})
+.then(function () {
   return run('down', [
     ['сеть недоступна → «ТВ молчит»', function (l) { return l.indexOf('ТВ молчит') >= 0; }],
     ['без упоминания токена', function (l) { return l.indexOf('Нужен токен') < 0; }]

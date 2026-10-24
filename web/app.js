@@ -8,6 +8,14 @@
 
   function $(id) { return document.getElementById(id); }
 
+  /* txt(id, v) — записать текст, если элемент на месте. Поля статус-строки могли
+     не дожить до текущей сборки морды: отсутствующий элемент не должен ронять
+     скрипт целиком (вместе с ним умирает мост для раздела «ТВ»). */
+  function txt(id, v) {
+    var el = $(id);
+    if (el) { el.textContent = v; }
+  }
+
   function token() {
     if (state.token) return state.token;
     state.token = window.localStorage.getItem('orc.token') || '';
@@ -59,6 +67,16 @@
     });
   }
 
+  /* on(id, ev, fn) — то же, что в web/tv.js: отсутствующий элемент не должен
+     уносить морду молча, иначе вместе с ней умирает мост для раздела «ТВ». */
+  function on(id, ev, fn) {
+    var el = $(id);
+    if (el) { el['on' + ev] = fn; return; }
+    if (window.console && console.warn) {
+      console.warn('[морда] в разметке нет #' + id + ' — обработчик не навешан');
+    }
+  }
+
   function api(path, options) { return one(path, options); }
 
   /* busy(btn, promise) — пока запрос в полёте, кнопка показывает спиннер и не
@@ -74,10 +92,59 @@
     return promise['finally'](done);
   }
 
+  /* ---- терминальная статус-строка и лента данных ---- */
+
+  function clock() {
+    var d = new Date();
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    txt('sys-clock', p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
+  }
+
+  function fmtUptime(sec) {
+    var m = Math.round((sec || 0) / 60);
+    if (m < 60) { return m + ' min'; }
+    return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+  }
+
+  /* ticker(items) — лента данных. Набор дублируется: сдвиг на -50% тогда
+     бесшовный, стык не виден. */
+  function ticker(items) {
+    var el = $('ticker-track');
+    if (!el) { return; }
+    if (!items.length) { el.textContent = 'нет активных раздач'; return; }
+    var one = items.join('<span class="dim"> · </span>');
+    el.innerHTML = one + '<span class="dim"> · </span>' + one;
+  }
+
+  /* buildTicker — что происходит прямо сейчас: раздачи и что играет на ТВ.
+     Источник для ТВ — раздел «ТВ» (web/tv.js пишет в window.orc.tvNow). */
+  function buildTicker() {
+    var items = [];
+    var i;
+    for (i = 0; i < state.torrents.length; i += 1) {
+      var t = state.torrents[i];
+      var pct = Math.round((t.progress || 0) * 100);
+      items.push('<span class="down">▼</span> ' +
+        escapeHtml(String(t.title || t.hash).slice(0, 30)) +
+        ' <span class="dim">' + pct + '%</span> ' + mbps(t.downBps || 0) +
+        ' <span class="up">▲</span> ' + mbps(t.upBps || 0));
+    }
+    var tv = window.orc && window.orc.tvNow;
+    if (tv && tv.title) {
+      items.push('<span class="up">▶</span> ' + escapeHtml(tv.title) +
+        ' <span class="dim">' + escapeHtml(tv.label || '') + '</span>');
+    }
+    ticker(items);
+  }
+
+  /* Цвета статусной строки: live/warn/down. Те же смыслы, что были
+     (ok/warn/bad), но в терминальной палитре — пилюля в шапке заменена
+     статус-строкой, поэтому классы другие. */
   function setStatus(text, kind) {
     var el = $('status');
+    if (!el) { return; }
     el.textContent = text;
-    el.className = 'pill ' + (kind || '');
+    el.className = 'v ' + (kind === 'bad' ? 'down' : (kind === 'warn' ? 'warn' : 'live'));
   }
 
   /* Таймер держим в переменной: иначе второй тост, пришедший раньше срока,
@@ -150,6 +217,20 @@
       if (worst.indexOf('down') >= 0) setStatus('есть проблемы', 'bad');
       else if (worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0) setStatus('работает частично', 'warn');
       else setStatus('работает', 'ok');
+
+      /* Терминальная строка: те же данные, но одной строкой и всегда на виду. */
+      var sysEl = $('sys-state');
+      if (sysEl) {
+        var bad = worst.indexOf('down') >= 0;
+        var warn = worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0;
+        sysEl.textContent = bad ? 'offline' : (warn ? 'degraded' : 'online');
+        sysEl.className = 'v ' + (bad ? 'down' : (warn ? 'warn' : 'live'));
+      }
+      var up = fmtUptime(h.uptime_sec);
+      txt('sys-ver', h.version || '—');
+      txt('sys-uptime', up);
+      txt('stat-uptime', up);
+      txt('stat-link', (h.net && h.net.link_mbps ? h.net.link_mbps : '—') + ' Mbps');
       $('version').textContent = h.version || '';
     }).catch(function () {
       setStatus('orc не отвечает', 'bad');
@@ -207,6 +288,9 @@
         up += state.torrents[i].upBps || 0;
       }
       total.textContent = 'активных: ' + state.torrents.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up);
+      txt('stat-torrents', String(state.torrents.length));
+      txt('stat-down', mbps(down));
+      buildTicker();
     }
     var dels = $('torrents-table').querySelectorAll('button.btn-danger');
     for (var j = 0; j < dels.length; j++) {
@@ -270,16 +354,16 @@
 
   // --- обработчики ---
 
-  $('save-token').onclick = function () {
+  on('save-token', 'click', function () {
     window.localStorage.setItem('orc.token', $('token').value.trim());
     state.token = $('token').value.trim();
     loadSchema();
     loadTorrents();
     loadFiles($('path').value.trim());
     toast('Токен сохранён', 'ok');
-  };
+  });
 
-  $('add-magnet').onclick = function () {
+  on('add-magnet', 'click', function () {
     var magnet = $('magnet').value.trim();
     if (!magnet) { toast('Вставьте magnet-ссылку', 'err'); return; }
     var btn = $('add-magnet');
@@ -289,29 +373,29 @@
         toast('Раздача добавлена', 'ok');
         return loadTorrents();
       }, function (e) { fail('не удалось добавить', e); });
-  };
+  });
 
-  $('browse').onclick = function () { loadFiles($('path').value.trim()); };
+  on('browse', 'click', function () { loadFiles($('path').value.trim()); });
 
-  $('scan').onclick = function () {
+  on('scan', 'click', function () {
     var roots = $('path').value.trim() ? [$('path').value.trim()] : [];
     var btn = $('scan');
     busy(btn, api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } }))
       .then(function (res) { toast('Задача запущена: ' + (res && res.jobId ? res.jobId : '—'), 'ok'); },
             function (e) { fail('не удалось запустить скан', e); });
-  };
+  });
 
   var filterEl = $('torrent-filter');
   if (filterEl) { filterEl.oninput = renderTorrents; }
 
-  $('net-status').onclick = function () {
+  on('net-status', 'click', function () {
     var btn = $('net-status');
     busy(btn, api('/api/v1/net/status')).then(function (s) {
       $('net-out').textContent = JSON.stringify(s, null, 2);
     }, function (e) {
       $('net-out').textContent = 'недоступно: ' + e.message + (e.code ? ' (' + e.code + ')' : '');
     });
-  };
+  });
 
   /* Мост для web/tv.js (раздел «ТВ»): тот же транспорт и экранирование. */
   window.orc = { api: api, escapeHtml: escapeHtml, humanSize: humanSize, toast: toast, busy: busy };
@@ -347,10 +431,24 @@
   window.addEventListener('scroll', highlightSection, { passive: true });
 
   // --- старт ---
-  $('token').value = token();
-  highlightSection();
-  loadHealth();
-  setInterval(loadHealth, 15000);
-  loadSchema().then(function () { return loadTorrents(); });
-  loadFiles('');
+  /* Всё, что touching DOM, под защитой: если морда не смогла подняться, пользователь
+     должен увидеть причину, а не пустую страницу. */
+  try {
+    var tokenField = $('token');
+    if (tokenField) { tokenField.value = token(); }
+    highlightSection();
+    clock();
+    setInterval(clock, 1000);
+    loadHealth();
+    buildTicker();
+    setInterval(buildTicker, 5000);
+    setInterval(loadHealth, 15000);
+    loadSchema().then(function () { return loadTorrents(); });
+    loadFiles('');
+  } catch (e) {
+    if (window.console && console.error) {
+      console.error('[морда] не запустилась: ' + (e && e.message ? e.message : e));
+    }
+    toast('морда не запустилась: ' + (e && e.message ? e.message : e), 'err');
+  }
 })();

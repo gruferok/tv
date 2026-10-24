@@ -34,6 +34,23 @@
 
   function $(id) { return document.getElementById(id); }
 
+  /* txt(id, v) — записать текст, если элемент на месте (см. web/app.js). */
+  function txt(id, v) {
+    var el = $(id);
+    if (el) { el.textContent = v; }
+  }
+
+  /* on(id, ev, fn) — привязать обработчик, если элемент на месте. Скрипт один:
+     без защиты отсутствующий id роняет весь IIFE, а с ним и мост window.orc,
+     из-за чего раздел «ТВ» умирает вместе с мордой. */
+  function on(id, ev, fn) {
+    var el = $(id);
+    if (el) { el['on' + ev] = fn; return; }
+    if (window.console && console.warn) {
+      console.warn('[tv] в разметке нет #' + id + ' — обработчик не навешан');
+    }
+  }
+
   function humanTime(sec) {
     if (!isFinite(sec) || sec < 0) { return '—'; }
     var s = Math.floor(sec % 60);
@@ -130,6 +147,15 @@
     var st = m && m.state ? m.state : {};
     var p = st.play || {};
 
+    /* Терминальная строка и статистика: чем ТВ занят прямо сейчас. */
+    var tvLabel = !has ? 'молчит' : (m.stale ? 'устарел' : (accepting ? 'на связи' : 'не принимает'));
+    var sysTv = $('sys-tv');
+    if (sysTv) {
+      sysTv.textContent = tvLabel;
+      sysTv.className = 'v ' + (!has ? 'down' : (m.stale || !accepting ? 'warn' : 'live'));
+    }
+    txt('stat-screen', has ? String(st.app && st.app.screen ? st.app.screen : '—') : '—');
+
     if (state.auth) {
       line.innerHTML = '<span class="tv-bad">Нужен токен</span> — введите токен orc в поле сверху ' +
         'и нажмите «Сохранить»: без него панель не может ни опрашивать ТВ, ни слать команды';
@@ -199,6 +225,9 @@
     }
     var pp = $('tv-pp');
     if (pp) { pp.textContent = (p.state === 'paused' ? '▶ дальше' : '⏸ пауза'); }
+
+    /* Лента данных морды: что играет. Саму ленту рисует app.js — отдаём ей факт. */
+    window.orc.tvNow = active ? { title: String(p.title || '—'), label: String(p.state || '') } : null;
 
     /* Дорожки субтитров — из зеркала (приложение знает список).
        Перерисовываем только при смене набора: перестройка <select> раз в секунду
@@ -329,39 +358,39 @@
   }
 
   function bindUi() {
-    $('tv-refresh').onclick = poll;
+    on('tv-refresh', 'click', poll);
 
-    $('tv-follow').onchange = function () {
+    on('tv-follow', 'change', function () {
       state.follow = !!$('tv-follow').checked;
       if (state.timer) { window.clearInterval(state.timer); state.timer = null; }
       if (state.follow) {
         state.timer = window.setInterval(poll, 1000);
       }
-    };
+    });
 
     /* Текст: на ТВ нет аппаратной клавиатуры, печатаем из панели (§5.5). */
-    $('tv-text-send').onclick = function () {
+    on('tv-text-send', 'click', function () {
       var v = $('tv-text').value;
       if (!v) { return; }
       api('/api/v1/tv/commands', { method: 'POST', body: { text: v }, retries: 0 })
         .then(function () { $('tv-text').value = ''; }, fail);
-    };
-    $('tv-text-bs').onclick = function () {
+    });
+    on('tv-text-bs', 'click', function () {
       api('/api/v1/tv/commands', { method: 'POST', body: { text: '\b' }, retries: 0 })
         .then(null, fail);
-    };
+    });
 
     /* Сейчас играет. */
-    $('tv-pp').onclick = function () {
+    on('tv-pp', 'click', function () {
       action(play().state === 'paused' ? 'resume' : 'pause');
-    };
-    $('tv-stop').onclick = function () { action('stop'); };
-    $('tv-back10').onclick = function () { action('seek', { toSec: Math.max(0, (Number(play().positionSec) || 0) - 10) }); };
-    $('tv-fwd10').onclick = function () { action('seek', { toSec: (Number(play().positionSec) || 0) + 10 }); };
-    $('tv-back30').onclick = function () { action('seek', { toSec: Math.max(0, (Number(play().positionSec) || 0) - 30) }); };
-    $('tv-fwd30').onclick = function () { action('seek', { toSec: (Number(play().positionSec) || 0) + 30 }); };
-    $('tv-prev').onclick = function () { action('prev'); };
-    $('tv-next').onclick = function () { action('next'); };
+    });
+    on('tv-stop', 'click', function () { action('stop'); });
+    on('tv-back10', 'click', function () { action('seek', { toSec: Math.max(0, (Number(play().positionSec) || 0) - 10) }); });
+    on('tv-fwd10', 'click', function () { action('seek', { toSec: (Number(play().positionSec) || 0) + 10 }); });
+    on('tv-back30', 'click', function () { action('seek', { toSec: Math.max(0, (Number(play().positionSec) || 0) - 30) }); });
+    on('tv-fwd30', 'click', function () { action('seek', { toSec: (Number(play().positionSec) || 0) + 30 }); });
+    on('tv-prev', 'click', function () { action('prev'); });
+    on('tv-next', 'click', function () { action('next'); });
     var seek = $('tv-seek');
     if (seek) {
       seek.oninput = function () { state.seeking = true; };
@@ -370,44 +399,44 @@
         action('seek', { toSec: Number(seek.value) || 0 });
       };
     }
-    $('tv-subs').onchange = function () {
+    on('tv-subs', 'change', function () {
       action('track', { kind: 'subs', idx: Number($('tv-subs').value) });
-    };
-    $('tv-audio-apply').onclick = function () {
+    });
+    on('tv-audio-apply', 'click', function () {
       action('track', { kind: 'audio', idx: Number($('tv-audio').value) || 0 });
-    };
+    });
 
     /* Уровень ТВ: питание, запуск, браузер, звук. */
-    $('tv-power-on').onclick = function () {
+    on('tv-power-on', 'click', function () {
       api('/api/v1/tv/power', { method: 'POST', body: { state: 'on' }, retries: 0 })
         .then(function () { if (orc.toast) { orc.toast('Сигнал пробуждения отправлен'); } }, fail);
-    };
-    $('tv-power-off').onclick = function () {
+    });
+    on('tv-power-off', 'click', function () {
       api('/api/v1/tv/power', { method: 'POST', body: { state: 'off' }, retries: 0 })
         .then(null, fail);
-    };
-    $('tv-app-launch').onclick = function () {
+    });
+    on('tv-app-launch', 'click', function () {
       var appId = $('tv-app-id').value.trim();
       if (!appId) { fail(new Error('Укажите appId приложения ТВ')); return; }
       api('/api/v1/tv/remote/app', {
         method: 'POST', body: { appId: appId }, retries: 0
       }).then(null, fail);
-    };
-    $('tv-browser-open').onclick = function () {
+    });
+    on('tv-browser-open', 'click', function () {
       var url = $('tv-url').value.trim();
       if (!url) { fail(new Error('Укажите адрес страницы')); return; }
       api('/api/v1/tv/remote/browser', {
         method: 'POST', body: { url: url }, retries: 0
       }).then(null, fail);
-    };
-    $('tv-volup').onclick = function () { remote('KEY_VOLUP'); };
-    $('tv-voldown').onclick = function () { remote('KEY_VOLDOWN'); };
-    $('tv-mute').onclick = function () { remote('KEY_MUTE'); };
-    $('tv-info').onclick = function () {
+    });
+    on('tv-volup', 'click', function () { remote('KEY_VOLUP'); });
+    on('tv-voldown', 'click', function () { remote('KEY_VOLDOWN'); });
+    on('tv-mute', 'click', function () { remote('KEY_MUTE'); });
+    on('tv-info', 'click', function () {
       api('/api/v1/tv/info', { timeout: 12000, retries: 0 }).then(function (info) {
         $('tv-log').textContent = JSON.stringify(info, null, 2);
       }, fail);
-    };
+    });
   }
 
   /* ---- клавиатура как пульт ----
@@ -465,6 +494,22 @@
   }
 
   /* ---- старт ---- */
+
+  /* Без моста от морды (window.orc.api) раздел неработоспособен: команды
+     отправлять нечем. Говорим об этом прямым текстом вместо того, чтобы молча
+     умереть на первом же опросе — иначе пользователь видит «смотрю…» вечно. */
+  if (typeof api !== 'function') {
+    var dead = $('tv-state-line');
+    if (dead) {
+      dead.innerHTML = '<span class="tv-bad">Морда не загрузилась</span> — ' +
+        'перезагрузите страницу (F5): без неё панель не может ни опрашивать ТВ, ' +
+        'ни слать команды';
+    }
+    if (window.console && console.error) {
+      console.error('[tv] нет моста window.orc.api — морда не загрузилась');
+    }
+    return;
+  }
 
   buildPad();
   bindUi();

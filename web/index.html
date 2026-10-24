@@ -3,16 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>orc — панель управления</title>
+  <title>orc — терминал медиа-моста</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Перейти к содержанию</a>
 
-  <header>
+  <!-- Терминальная статус-строка: живое состояние систем, а не декор. -->
+  <div class="sysbar" role="status" aria-label="Состояние систем">
+    <span><b>sys</b><span class="v" id="sys-state">online</span></span>
+    <span class="sep">/</span>
+    <span><b>status</b><span class="v" id="status">проверяю…</span></span>
+    <span class="sep">/</span>
+    <span><b>orc</b><span class="v" id="sys-ver">—</span></span>
+    <span class="sep">/</span>
+    <span><b>latency</b><span class="v" id="sys-latency">—</span></span>
+    <span class="sep">/</span>
+    <span><b>uptime</b><span class="v" id="sys-uptime">—</span></span>
+    <span class="sep">/</span>
+    <span><b>tv</b><span class="v" id="sys-tv">молчит</span></span>
+    <span class="sep">/</span>
+    <span><b>session</b><span class="live" id="sys-clock">--:--:--</span></span>
+  </div>
+
+  <header class="top">
     <div class="brand">
-      <h1><span class="mark">●</span> orc <span id="version" class="muted"></span></h1>
-      <span id="status" class="pill">проверяю состояние…</span>
+      <h1><span class="mark">●</span> orc</h1>
+      <span class="ver" id="version"></span>
     </div>
     <nav class="sections" aria-label="Разделы">
       <a href="#health-panel">Состояние</a>
@@ -24,8 +41,31 @@
   </header>
 
   <main id="main">
+    <!-- Главный экран: чем управляем и что прямо сейчас происходит. -->
+    <div class="hero">
+      <div class="kicker">orc · media bridge <span class="note">pc → tv</span></div>
+      <h2>SIGNAL <em>DESCENT</em></h2>
+      <p class="tagline">Imago ab alto descendit</p>
+      <p class="lede">Мост между ПК и телевизором: 4K с онлайн-плееров и торренты,
+        рендер на ПК, доставка на ТВ. Экран ПК остаётся чистым, служба работает в фоне,
+        управление — с панели и с пульта, одинаково.</p>
+
+      <div class="stats" id="stats">
+        <div class="stat"><span class="k">tv link</span><span class="v" id="stat-link">—</span></div>
+        <div class="stat"><span class="k">uptime</span><span class="v" id="stat-uptime">—</span></div>
+        <div class="stat"><span class="k">torrents</span><span class="v" id="stat-torrents">—</span></div>
+        <div class="stat"><span class="k">down</span><span class="v" id="stat-down">—</span></div>
+        <div class="stat"><span class="k">screen</span><span class="v" id="stat-screen">—</span></div>
+      </div>
+    </div>
+
+    <!-- Лента данных: раздачи, скорость, что играет. -->
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track" id="ticker-track">загрузка данных…</div>
+    </div>
+
     <section id="auth-panel">
-      <header><h2><span class="ico">⚿</span>Доступ</h2></header>
+      <header><h3>Доступ</h3><span class="aside">auth.token</span></header>
       <p class="hint">Токен из <code>config\orc.config.json</code> (поле <code>auth.token</code>) — тот же, что вводится на телевизоре. Хранится только в этом браузере.</p>
       <div class="row">
         <input id="token" type="password" placeholder="токен доступа" autocomplete="off" aria-label="Токен доступа">
@@ -34,14 +74,26 @@
     </section>
 
     <section id="health-panel">
-      <header><h2><span class="ico">♥</span>Состояние</h2><span class="muted" id="health-age"></span></header>
+      <header>
+        <div>
+          <div class="kicker">состояние</div>
+          <h3>Системы</h3>
+        </div>
+        <span class="aside" id="health-age"></span>
+      </header>
       <div class="table-wrap">
         <table id="health-table"><tbody></tbody></table>
       </div>
     </section>
 
     <section id="torrent-panel">
-      <header><h2><span class="ico">⬇</span>Раздачи</h2><span id="torrents-total" class="muted"></span></header>
+      <header>
+        <div>
+          <div class="kicker">раздачи</div>
+          <h3>Торренты</h3>
+        </div>
+        <span class="aside" id="torrents-total"></span>
+      </header>
       <div class="row">
         <input id="magnet" type="text" placeholder="magnet:?xt=urn:btih:…" autocomplete="off" aria-label="Magnet-ссылка">
         <button id="add-magnet" class="btn btn-primary">Добавить</button>
@@ -60,7 +112,13 @@
     </section>
 
     <section id="files-panel">
-      <header><h2><span class="ico">🗀</span>Файлы на ПК</h2></header>
+      <header>
+        <div>
+          <div class="kicker">файлы</div>
+          <h3>Файлы на ПК</h3>
+        </div>
+        <span class="aside">fs · roots</span>
+      </header>
       <div class="row">
         <input id="path" type="text" placeholder="D:\Movies (пусто — разрешённые корни)" aria-label="Путь">
         <button id="browse" class="btn">Открыть</button>
@@ -71,7 +129,10 @@
 
     <section id="tv-panel">
       <header>
-        <h2><span class="ico">📺</span>ТВ</h2>
+        <div>
+          <div class="kicker">тв</div>
+          <h3>Телевизор</h3>
+        </div>
         <span class="kbd-hint">клавиатура = пульт: <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd> <kbd>Backspace</kbd> <kbd>Space</kbd> <kbd>Esc</kbd></span>
       </header>
 
@@ -85,12 +146,12 @@
 
       <div class="tv-grid">
         <div class="tv-box">
-          <h3>Зеркало ТВ</h3>
+          <h4>Зеркало ТВ</h4>
           <table id="tv-mirror-table"><tbody id="tv-mirror"></tbody></table>
         </div>
 
         <div class="tv-box">
-          <h3>Пульт</h3>
+          <h4>Пульт</h4>
           <div id="tv-pad" class="tv-pad" role="group" aria-label="Крестовина пульта"></div>
           <div id="tv-keys" class="tv-keys" role="group" aria-label="Клавиши пульта"></div>
           <div class="row">
@@ -101,7 +162,7 @@
         </div>
 
         <div class="tv-box">
-          <h3>Сейчас играет</h3>
+          <h4>Сейчас играет</h4>
           <div id="tv-now" class="muted">…</div>
           <div class="tv-seek-row">
             <time id="tv-pos">0:00</time>
@@ -126,7 +187,7 @@
         </div>
 
         <div class="tv-box">
-          <h3>Уровень ТВ</h3>
+          <h4>Уровень ТВ</h4>
           <div class="row">
             <button id="tv-power-on" class="btn btn-sm btn-ok">Включить (WOL)</button>
             <button id="tv-power-off" class="btn btn-sm btn-danger">Выключить</button>
@@ -151,7 +212,13 @@
     </section>
 
     <section id="net-panel">
-      <header><h2><span class="ico">⇄</span>Сеть и правила</h2></header>
+      <header>
+        <div>
+          <div class="kicker">сеть</div>
+          <h3>Сеть и правила</h3>
+        </div>
+        <span class="aside">throne · lan sharing</span>
+      </header>
       <p class="hint">Сетевой контур (шлюз = ПК, правила VPN/напрямую/блок) — Sprint 6. Параметры маршрутизации Windows orc не изменяет никогда: см. <code>docs/13</code>.</p>
       <button id="net-status" class="btn">Проверить состояние</button>
       <pre id="net-out"></pre>
@@ -161,8 +228,8 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <footer>
-    <span id="ports"></span>
-    <span class="muted">морда orc · без внешних библиотек · управление ТВ — с пульта и отсюда, одинаково</span>
+    <span class="ports" id="ports"></span>
+    <span class="dim">морда orc · без внешних библиотек · управление ТВ — с пульта и отсюда, одинаково</span>
   </footer>
   <script src="/app.js"></script>
   <script src="/tv.js"></script>

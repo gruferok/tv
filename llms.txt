@@ -62,6 +62,7 @@
 - [client/tools/check-sprint8-dod.py](client/tools/check-sprint8-dod.py): DoD Спринта 8 по коду.
 - [tools/check-no-network-mutation.py](tools/check-no-network-mutation.py): параметры маршрутизации Windows не изменяются.
 - [tools/check-ui.py](tools/check-ui.py): оформление — offline, фокус с клавиатуры, контраст, 10-футовые нормы морды и клиента.
+- [tools/check-gotests.py](tools/check-gotests.py): юнит-тесты Go — на месте, парсятся, только `testing` + stdlib, без обращений к сети.
 - [tools/check-plan.py](tools/check-plan.py): план остаётся машино-читаемым и покрывает все заглушки.
 - [tools/gen-proxy-rules.py](tools/gen-proxy-rules.py): генератор правил маршрутизации для прокси-клиента ПК.
 

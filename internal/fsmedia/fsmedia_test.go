@@ -1,0 +1,96 @@
+package fsmedia
+
+import "testing"
+
+// contentType решает, с каким Content-Type отдаём файл ТВ. Ошибка здесь — это
+// либо отказ плеера, либо попытка скачать вместо показа.
+func TestContentType(t *testing.T) {
+	cases := []struct{ path, want string }{
+		{"D:/m/Дюна.mkv", "video/x-matroska"},
+		{"D:/m/Дюна.MKV", "video/x-matroska"},
+		{"D:/m/film.mp4", "video/mp4"},
+		{"D:/m/film.m4v", "video/mp4"},
+		{"D:/m/stream.ts", "video/mp2t"},
+		{"D:/m/old.avi", "video/x-msvideo"},
+		{"D:/m/clip.mov", "video/quicktime"},
+		{"D:/m/subs.srt", "application/x-subrip"},
+		{"D:/m/subs.vtt", "text/vtt; charset=utf-8"},
+		// Не-медиа и файлы без расширения отдаём потоком байтов: браузер
+		// скачает файл, а не попытается его проиграть.
+		{"D:/m/notes.txt", "application/octet-stream"},
+		{"D:/m/noext", "application/octet-stream"},
+		{"", "application/octet-stream"},
+	}
+	for _, c := range cases {
+		if got := contentType(c.path); got != c.want {
+			t.Errorf("contentType(%q) = %q, ожидалось %q", c.path, got, c.want)
+		}
+	}
+}
+
+// sortEntries: каталоги всегда выше файлов — с пульта это единственный способ
+// не потеряться в списке. Внутри группы — по выбранному полю.
+func TestSortEntriesByName(t *testing.T) {
+	in := []Entry{
+		{Type: "file", Name: "b.mkv"},
+		{Type: "dir", Name: "z-dir"},
+		{Type: "file", Name: "a.mkv"},
+		{Type: "dir", Name: "a-dir"},
+	}
+	sortEntries(in, "name")
+	want := []string{"a-dir", "z-dir", "a.mkv", "b.mkv"}
+	for i, w := range want {
+		if in[i].Name != w {
+			t.Fatalf("позиция %d = %q, ожидалось %q (весь список: %v)", i, in[i].Name, w, names(in))
+		}
+	}
+}
+
+func TestSortEntriesBySizeDesc(t *testing.T) {
+	in := []Entry{
+		{Type: "file", Name: "small.mkv", Size: 10},
+		{Type: "dir", Name: "dir", Size: 1},
+		{Type: "file", Name: "big.mkv", Size: 100},
+	}
+	sortEntries(in, "size")
+	// Каталог первый, затем файлы по убыванию размера.
+	if in[0].Type != "dir" {
+		t.Fatalf("каталог должен быть первым, получили %q", in[0].Name)
+	}
+	if in[1].Name != "big.mkv" || in[2].Name != "small.mkv" {
+		t.Fatalf("порядок по размеру: %v", names(in))
+	}
+}
+
+func TestSortEntriesByDateDesc(t *testing.T) {
+	in := []Entry{
+		{Type: "file", Name: "old.mkv", MTime: "2020-01-01T00:00:00Z"},
+		{Type: "file", Name: "new.mkv", MTime: "2026-01-01T00:00:00Z"},
+	}
+	sortEntries(in, "date")
+	if in[0].Name != "new.mkv" {
+		t.Fatalf("по дате ожидалось «сначала новые», получили %v", names(in))
+	}
+}
+
+func TestSortEntriesStable(t *testing.T) {
+	// Одинаковые имена (бывает на разных дисках) не должны меняться местами
+	// между вызовами: sort.SliceStable это гарантирует, проверяем, что не сломано.
+	in := []Entry{
+		{Type: "file", Name: "same.mkv", Size: 1},
+		{Type: "file", Name: "same.mkv", Size: 2},
+	}
+	sortEntries(in, "size")
+	sortEntries(in, "size")
+	if in[0].Size != 2 || in[1].Size != 1 {
+		t.Fatalf("неустойчивая сортировка: %v", []int64{in[0].Size, in[1].Size})
+	}
+}
+
+func names(list []Entry) []string {
+	out := make([]string, 0, len(list))
+	for _, e := range list {
+		out = append(out, e.Name)
+	}
+	return out
+}
