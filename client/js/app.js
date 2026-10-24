@@ -56,8 +56,11 @@
       ORC.app.go('settings');
       return;
     }
+    ORC.store.loadClientVersion();
     var last = ORC.store.lastView();
     ORC.app.go(views[last] && last !== 'player' ? last : 'home');
+    /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
+    ORC.tvlink.start();
   }
 
   function menuGroup() {
@@ -218,6 +221,17 @@
 
     currentView: function () { return current() ? current().name : ''; },
     stackSize: function () { return stack.length; },
+
+    /* key(code, ev) — выполнить клавишу тем же путём, что и пульт.
+       Нужен js/tvlink.js: команды из панели не имеют права вести себя иначе. */
+    key: function (code, ev) { return onKey(code, ev || {}); },
+
+    /* menuOpen() — открыто ли боковое меню (уходит в зеркало состояния). */
+    menuOpen: function () {
+      var layer = menuLayer();
+      return !!layer && layer.className.indexOf('hidden') < 0;
+    },
+
     boot: boot
   };
 

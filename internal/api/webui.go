@@ -44,6 +44,14 @@ func (s *Server) serveWebAsset(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(name, ".css"):
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=300")
+	case strings.HasSuffix(name, ".woff2"):
+		// Шрифты морды лежат рядом (self-hosted). Без явного типа браузер
+		// получит application/octet-stream и шрифт не применится.
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	case strings.HasSuffix(name, ".txt"):
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
 	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {

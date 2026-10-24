@@ -18,6 +18,9 @@
     var group = null;
     var container = null;
     var note = '';
+    /* alive: отложенный ответ каталога не перерисовывает слой после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function kind() { return KINDS[kindIndex]; }
 
@@ -80,12 +83,14 @@
       ORC.ui.spinner(true);
       return ORC.api.catalog(kind().id, page).then(function (res) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         var list = res && res.length !== undefined ? res : (res && res.items) || [];
         items = page > 1 ? items.concat(list) : list;
         note = '';
         paint();
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         items = [];
         note = 'каталог ещё не наполняется (Sprint 4): ' + ORC.err(err);
         paint();
@@ -95,10 +100,14 @@
     return {
       title: 'Каталог',
       mount: function (layer) {
+        alive = true;
         render(layer);
         load(1);
       },
-      unmount: function () { ORC.focus.pop('catalog-grid'); },
+      unmount: function () {
+        alive = false;
+        ORC.focus.pop('catalog-grid');
+      },
       refresh: function () { return load(page); },
       onKey: function (code) {
         var C = ORC.keys.CODES;
@@ -111,6 +120,8 @@
         }
         if (code === C.CH_UP) { if (page > 1) { load(page - 1); } return true; }
         if (code === C.CH_DOWN) { load(page + 1); return true; }
+        /* Подсказка на экране обещает «TOOLS — обновить»: держим слово. */
+        if (code === C.INFO || code === C.TOOLS) { this.refresh(); return true; }
         return false;
       }
     };

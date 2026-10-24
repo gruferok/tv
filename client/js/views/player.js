@@ -33,6 +33,9 @@
     var offs = [];
     var statsBox = null;
     var hideTimer = null;
+    /* alive: отложенный старт/отказ плеера не трогает слой после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function button(label, action) {
       var node = ORC.ui.el('div', 'pbtn', label);
@@ -205,6 +208,7 @@
     return {
       title: 'Плеер',
       mount: function (layer, opts) {
+        alive = true;
         viewLayer = layer;
         layer.className = 'screen transparent';
         ORC.ui.clear(layer);
@@ -225,9 +229,11 @@
           subsTrack: params && params.subsTrack
         }).then(function () {
           ORC.ui.spinner(false);
+          if (!alive) { return; }
           autoHide(true);
         }).catch(function (err) {
           ORC.ui.spinner(false);
+          if (!alive) { return; }
           ORC.ui.modal({
             title: 'Не удалось начать просмотр',
             text: ORC.err(err),
@@ -245,6 +251,7 @@
         });
       },
       unmount: function () {
+        alive = false;
         var i;
         for (i = 0; i < offs.length; i += 1) { offs[i](); }
         offs = [];

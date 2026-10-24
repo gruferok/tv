@@ -151,6 +151,22 @@
 
     close: function () { if (state.open) { close(false); } },
     isOpen: function () { return state.open; },
-    value: function () { return state.value; }
+    value: function () { return state.value; },
+
+    /* insert(text) — вставить текст в открытую клавиатуру (команда text из панели,
+       docs/08 §12: на ТВ нет аппаратной клавиатуры, печатать с пульта долго). */
+    insert: function (text) {
+      if (!state.open || !text) { return false; }
+      applyKey(String(text).slice(0, 256), null);
+      return true;
+    },
+
+    /* backspace(n) — стереть n символов (команда text из панели). */
+    backspace: function (n) {
+      if (!state.open) { return false; }
+      var i;
+      for (i = 0; i < (Number(n) || 1); i += 1) { applyKey(null, 'back'); }
+      return true;
+    }
   };
 }());

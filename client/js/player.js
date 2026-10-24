@@ -476,6 +476,9 @@
     state: function () { return state; },
     session: function () { return session; },
     plan: function () { return plan; },
+    /* source() — источник текущей сессии ({type,id,hash,fileId}): он нужен, чтобы
+       перезапустить тот же поток (смена дорожки, next/prev из панели). */
+    source: function () { return currentSource; },
     position: function () { return position; },
     duration: function () { return duration; },
     buffered: function () { return buffered; },

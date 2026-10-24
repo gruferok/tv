@@ -18,6 +18,9 @@
     var sortIndex = 0;
     var entries = [];
     var mediaOnly = true;
+    /* alive: отложенный ответ /files не трогает список и фокус после ухода
+       (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function currentPath() {
       return stack[stack.length - 1].path;
@@ -31,7 +34,7 @@
 
       var meta = ORC.ui.el('div', 'screen-subtitle',
         'сортировка: ' + SORTS[sortIndex] + ' · ' + (mediaOnly ? 'только видео' : 'все файлы') +
-        ' · TOOLS — сортировка, A — список/сетка');
+        ' · TOOLS — сортировка, RED — все/видео, GREEN — пересканировать');
       screen.appendChild(meta);
 
       var box = ORC.ui.el('div', 'list');
@@ -87,6 +90,7 @@
       ORC.ui.spinner(true);
       return ORC.api.files(currentPath(), SORTS[sortIndex]).then(function (res) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         entries = (res && res.entries ? res.entries : []).slice();
         if (mediaOnly) {
           var filtered = [];
@@ -101,6 +105,7 @@
         if (entries.length) { list.focusIndex(0); }
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Не удалось прочитать папку: ' + ORC.err(err), 'error');
         if (list) { list.setItems([]); }
       });
@@ -129,8 +134,14 @@
 
     view = {
       title: 'Файлы',
-      mount: buildScreen,
-      unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : GROUP); },
+      mount: function (layer) {
+        alive = true;
+        buildScreen(layer);
+      },
+      unmount: function () {
+        alive = false;
+        ORC.focus.pop(list && list.group ? list.group.id : GROUP);
+      },
       refresh: load,
       onKey: function (code, ev) {
         var C = ORC.keys.CODES;

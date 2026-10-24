@@ -187,17 +187,28 @@ Invoke-Step -What ("открыть DNS UDP/TCP 53 только для " + $lanCi
         -Protocol TCP -LocalPort 53 -RemoteAddress $lanCidr -Profile Private -Description 'DNS orc для ТВ (TCP)' | Out-Null
 }
 
-if (-not $SkipForwarding) {
-    Invoke-Step -What 'включить маршрутизацию IPv4 на всех интерфейсах' -Action {
-        Set-NetIPInterface -Forwarding Enabled -AddressFamily IPv4
-        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'IPEnableRouter' -Value 1
-    }
-    Invoke-Step -What 'проверить, что проброс включён' -Action {
-        $state = Get-NetIPInterface -AddressFamily IPv4 | Select-Object -ExpandProperty Forwarding
-        if ($state -notcontains 'Enabled') {
-            Write-Warning 'Часть интерфейсов не пробрасывает трафик — смотрите tools\net-check.ps1'
-        }
-    }
+# --- ЗАПРЕЩЕНО ТРОГАТЬ ПАРАМЕТРЫ МАРШРУТИЗАЦИИ WINDOWS ---------------------
+# Заказчик запретил когда-либо изменять:
+#   * HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\IPEnableRouter
+#   * Get/Set-NetIPInterface -Forwarding
+#     (эквивалент: netsh interface ipv4 set interface <интерфейс> forwarding=...)
+# и любые другие параметры маршрутизации и проброса трафика в системе.
+#
+# Почему: на ПК работает VPN/прокси-ПО (Throne и подобное). Включение
+# IP-форвардинга и IPEnableRouter ломает на такой машине интернет целиком —
+# провайдерское/туннельное ПО перестаёт работать. Раньше здесь форвардинг
+# включался ради режима «ПК как роутер для ТВ» (сетевой контур, Спринт 6);
+# этот режим отклонён. ТВ получает контент напрямую с ПК по его адресу
+# (HLS, Range-раздача файлов, DNS), для основного объёма задач — 4K с
+# плееров, отрендеренных на ПК, и торрентов — проброс чужого трафика не нужен.
+# Поэтому установщик этих параметров НЕ КАСАЕТСЯ: ни включает, ни выключает.
+# Правило проверяет харнесс tools/check-no-network-mutation.py — он падает,
+# если параметры снова появятся в коде или скриптах.
+#
+# Переключатель -SkipForwarding оставлен только для совместимости старых
+# командных строк: он ничего не делает и на маршрутизацию не влияет.
+if ($SkipForwarding) {
+    Write-Output 'Параметр -SkipForwarding устарел: маршрутизация Windows и так не трогается.'
 }
 
 Write-Output ''

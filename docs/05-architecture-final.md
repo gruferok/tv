@@ -45,9 +45,11 @@
 | `TorrServer.exe` | 8090 (только локально! см. §7) | дочерний процесс orc (с watchdog) | вместе с orc | `logs/torrserver.log` |
 | `sing-box.exe` | TUN-интерфейс, без TCP-портов | дочерний процесс orc | вместе с orc | `logs/core.log` + `logs/connections.jsonl` |
 | `ffmpeg.exe` | — | по запросу | — | `logs/ffmpeg-<job>.log` |
+| `chrome.exe` (фоновый профиль) | `9222` (CDP) — **только `127.0.0.1`** | orc: в сессии пользователя (BG-1) либо `--headless=new` (BG-2, запасной) | вместе с orc | `logs/browser.log` |
 | Throne (GUI) | 2080 (локальный прокси), если используется | вручную (как источник профилей/подписок) | не обязателен | свой |
 
 Правило: **наружу (в интернет) не смотрит ни один порт.** Всё живёт в LAN; TorrServer слушает только `127.0.0.1` и доступен исключительно orc.
+CDP фонового Chrome (`9222`) тоже слушает только `127.0.0.1`: в LAN его не видно, управление — только через API orc.
 
 ## 3. Потоки данных
 
@@ -97,7 +99,8 @@
 ```
 C:\tv\
   bin\            orc.exe, torrserver.exe, sing-box.exe, ffmpeg.exe, ffprobe.exe
-  config\         orc.config.json, rules.json, vpn-profiles\, tv-profile.json
+  config\         orc.config.json, rules.json, vpn-profiles\, tv-profile.json,
+                  browser.recipes.json, extensions\ (распакованные расширения Chrome)
   data\           library.db, posters\, subtitles\, cache\
   client\         app.js, app.css, index.html (то, что подтягивает ТВ)
   logs\           orc-*.log, core.log, connections.jsonl, ffmpeg-*.log, torrserver.log

@@ -1,11 +1,20 @@
-/* Веб-морда orc: без фреймворков, ES5+ (морда живёт в обычном браузере ПК,
- * ограничения Tizen 3.0 к ней не относятся — но зависимостей всё равно нет). */
+/* Веб-морда orc: без фреймворков, без сборки, ES5-стиль (морда живёт в обычном
+ * браузере ПК, ограничения Tizen 3.0 к ней не относятся — но зависимостей нет).
+ * Оформление — web/style.css, правила сверяет tools/check-ui.py (docs/14 P-34). */
 (function () {
   'use strict';
 
-  var state = { token: '', ports: {} };
+  var state = { token: '', ports: {}, torrents: [] };
 
   function $(id) { return document.getElementById(id); }
+
+  /* txt(id, v) — записать текст, если элемент на месте. Поля статус-строки могли
+     не дожить до текущей сборки морды: отсутствующий элемент не должен ронять
+     скрипт целиком (вместе с ним умирает мост для раздела «ТВ»). */
+  function txt(id, v) {
+    var el = $(id);
+    if (el) { el.textContent = v; }
+  }
 
   function token() {
     if (state.token) return state.token;
@@ -13,7 +22,12 @@
     return state.token;
   }
 
-  function api(path, options) {
+  var TIMEOUTS = { default: 15000, poll: 32000 };
+
+  /* one(path, options, attempt) — один запрос с таймаутом и повторами.
+     Повторяем только GET: POST (команда, плеер, раздачи) не должен удваиваться
+     из-за секундного обрыва — та же политика, что в client/js/api.js (docs/07 §9). */
+  function one(path, options, attempt) {
     options = options || {};
     options.headers = options.headers || {};
     options.headers['Authorization'] = 'Bearer ' + token();
@@ -21,6 +35,24 @@
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(options.body);
     }
+    var timeout = options.timeout || TIMEOUTS.default;
+    delete options.timeout;
+    var retries = options.retries === undefined ? 1 : options.retries;
+    delete options.retries;
+    attempt = attempt || 0;
+    if (!window.AbortController) { return raw(path, options); }
+    var ac = new AbortController();
+    options.signal = ac.signal;
+    var t = window.setTimeout(function () { ac.abort(); }, timeout);
+    return raw(path, options)['catch'](function (err) {
+      var isGet = !options.method || options.method === 'GET';
+      if (!isGet || attempt >= retries) { throw err; }
+      return new Promise(function (resolve) { window.setTimeout(resolve, 400); })
+        .then(function () { return one(path, options, attempt + 1); });
+    })['finally'](function () { window.clearTimeout(t); });
+  }
+
+  function raw(path, options) {
     return fetch(path, options).then(function (res) {
       if (res.status === 204) return null;
       return res.json().catch(function () { return null; }).then(function (body) {
@@ -35,10 +67,121 @@
     });
   }
 
+  /* on(id, ev, fn) — то же, что в web/tv.js: отсутствующий элемент не должен
+     уносить морду молча, иначе вместе с ней умирает мост для раздела «ТВ». */
+  function on(id, ev, fn) {
+    var el = $(id);
+    if (el) { el['on' + ev] = fn; return; }
+    if (window.console && console.warn) {
+      console.warn('[морда] в разметке нет #' + id + ' — обработчик не навешан');
+    }
+  }
+
+  function api(path, options) { return one(path, options); }
+
+  /* busy(btn, promise) — пока запрос в полёте, кнопка показывает спиннер и не
+     даёт нажать второй раз (раньше повторный клик слал вторую команду). */
+  function busy(btn, promise) {
+    if (!btn) { return promise; }
+    btn.setAttribute('aria-busy', 'true');
+    btn.disabled = true;
+    var done = function () {
+      btn.removeAttribute('aria-busy');
+      btn.disabled = false;
+    };
+    return promise['finally'](done);
+  }
+
+  /* ---- терминальная статус-строка и лента данных ---- */
+
+  function clock() {
+    var d = new Date();
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    txt('sys-clock', p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
+  }
+
+  function fmtUptime(sec) {
+    var m = Math.round((sec || 0) / 60);
+    if (m < 60) { return m + ' min'; }
+    return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+  }
+
+  /* ticker(items) — лента данных. Набор дублируется: сдвиг на -50% тогда
+     бесшовный, стык не виден. Пустое состояние лентой не двигаем — короткая
+     строка, уезжающая и возвращающаяся каждые 42 с, выглядит как поломка. */
+  function ticker(items) {
+    var el = $('ticker-track');
+    if (!el) { return; }
+    if (!items.length) {
+      el.className = 'ticker-track static';
+      el.textContent = 'нет активных раздач';
+      return;
+    }
+    el.className = 'ticker-track';
+    var one = items.join('<span class="dim"> · </span>');
+    el.innerHTML = one + '<span class="dim"> · </span>' + one;
+  }
+
+  /* buildTicker — что происходит прямо сейчас: раздачи и что играет на ТВ.
+     Источник для ТВ — раздел «ТВ» (web/tv.js пишет в window.orc.tvNow). */
+  function buildTicker() {
+    var items = [];
+    var i;
+    for (i = 0; i < state.torrents.length; i += 1) {
+      var t = state.torrents[i];
+      var pct = Math.round((t.progress || 0) * 100);
+      items.push('<span class="down">▼</span> ' +
+        escapeHtml(String(t.title || t.hash).slice(0, 30)) +
+        ' <span class="dim">' + pct + '%</span> ' + mbps(t.downBps || 0) +
+        ' <span class="up">▲</span> ' + mbps(t.upBps || 0));
+    }
+    var tv = window.orc && window.orc.tvNow;
+    if (tv && tv.title) {
+      items.push('<span class="up">▶</span> ' + escapeHtml(tv.title) +
+        ' <span class="dim">' + escapeHtml(tv.label || '') + '</span>');
+    }
+    ticker(items);
+  }
+
+  /* Цвета статусной строки: live/warn/down. Те же смыслы, что были
+     (ok/warn/bad), но в терминальной палитре — пилюля в шапке заменена
+     статус-строкой, поэтому классы другие. */
   function setStatus(text, kind) {
     var el = $('status');
+    if (!el) { return; }
     el.textContent = text;
-    el.className = 'status ' + (kind || '');
+    el.className = 'v ' + (kind === 'bad' ? 'down' : (kind === 'warn' ? 'warn' : 'live'));
+  }
+
+  /* setSys(text, kind) — состояние всей системы в терминальной строке. Отдельное
+     поле рядом со status: строка остаётся главным экраном, и «служба молчит»
+     должно быть видно в ней сразу, а не только в маленькой пилюле. */
+  function setSys(text, kind) {
+    var el = $('sys-state');
+    if (!el) { return; }
+    el.textContent = text;
+    el.className = 'v ' + (kind === 'bad' ? 'down' : (kind === 'warn' ? 'warn' : 'live'));
+  }
+
+  /* Таймер держим в переменной: иначе второй тост, пришедший раньше срока,
+     гасился бы таймером первого — сообщение пропадало бы через миг. */
+  var toastTimer = null;
+
+  function toast(text, kind) {
+    var el = $('toast');
+    if (!el) { return; }
+    if (toastTimer) { window.clearTimeout(toastTimer); toastTimer = null; }
+    el.textContent = text;
+    el.className = 'toast' + (kind ? ' ' + kind : '');
+    toastTimer = window.setTimeout(function () {
+      el.className = 'toast hidden';
+      toastTimer = null;
+    }, kind === 'err' ? 6000 : 2500);
+  }
+
+  function fail(what, err) {
+    var code = err && err.code ? ' (' + err.code + ')' : '';
+    toast(what + ': ' + (err && err.message ? err.message : 'неизвестная ошибка') + code, 'err');
   }
 
   function mbps(bytesPerSec) {
@@ -52,26 +195,65 @@
     return v.toFixed(v < 10 && i > 0 ? 1 : 0) + ' ' + units[i];
   }
 
+  /* Словарь статусов — из internal/api/h_service.go: ok | degraded | down |
+     unknown | disabled. unknown — «не знаем» (жёлтый), disabled — «выключено
+     намеренно» (нейтральный серый): это разные вещи, и путать их нельзя. */
+  function pill(value) {
+    var v = String(value);
+    var kind = v === 'ok' ? 'ok' : (v === 'down' ? 'bad'
+      : (v === 'degraded' || v === 'unknown' ? 'warn' : ''));
+    return '<span class="pill ' + kind + '">' + escapeHtml(v) + '</span>';
+  }
+
+  var SERVICE_LABELS = {
+    orc: 'служба orc', torrserver: 'TorrServer', core: 'ядро', dns: 'DNS'
+  };
+
   function loadHealth() {
     // /health доступен без токена: по нему же удобно проверить, что orc жив.
+    var t0 = Date.now();
     return fetch('/api/v1/health').then(function (r) { return r.json(); }).then(function (h) {
       var rows = [
-        ['orc', h.orc], ['TorrServer', h.torrserver], ['ядро', h.core], ['DNS', h.dns],
-        ['версия', h.version], ['канал ТВ', h.net && h.net.link_mbps ? h.net.link_mbps + ' Мбит/с' : '—'],
-        ['uptime', Math.round(h.uptime_sec / 60) + ' мин']
+        ['Служба orc', pill(h.orc)],
+        ['TorrServer', pill(h.torrserver)],
+        ['Ядро', pill(h.core)],
+        ['DNS', pill(h.dns)],
+        ['Версия', '<span class="mono">' + escapeHtml(h.version || '—') + '</span>'],
+        ['Канал ТВ', h.net && h.net.link_mbps ? h.net.link_mbps + ' Мбит/с' : '—'],
+        ['Время работы', Math.round((h.uptime_sec || 0) / 60) + ' мин']
       ];
       var html = '';
       rows.forEach(function (pair) {
-        html += '<tr><th>' + pair[0] + '</th><td class="v-' + String(pair[1]).replace(/[^a-z]/g, '') + '">' + pair[1] + '</td></tr>';
+        html += '<tr><th>' + pair[0] + '</th><td>' + pair[1] + '</td></tr>';
       });
-      $('health-table').querySelector('tbody').innerHTML = html;
+      var tbody = $('health-table').querySelector('tbody');
+      if (tbody) { tbody.innerHTML = html; }
+      var age = $('health-age');
+      if (age) { age.textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU'); }
       var worst = [h.orc, h.torrserver, h.core, h.dns];
       if (worst.indexOf('down') >= 0) setStatus('есть проблемы', 'bad');
       else if (worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0) setStatus('работает частично', 'warn');
       else setStatus('работает', 'ok');
-      $('version').textContent = h.version;
+
+      /* Терминальная строка: те же данные, но одной строкой и всегда на виду. */
+      var bad = worst.indexOf('down') >= 0;
+      var warn = worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0;
+      setSys(bad ? 'offline' : (warn ? 'degraded' : 'online'),
+             bad ? 'bad' : (warn ? 'warn' : 'ok'));
+      /* Задержка канала панель → orc: измеряем круг запроса /health. Поле
+         терминальной строки обязано быть живым (docs/14 P-37), иначе оно
+         навсегда остаётся прочерком и строке верить нельзя. */
+      txt('sys-latency', (Date.now() - t0) + ' ms');
+      var up = fmtUptime(h.uptime_sec);
+      txt('sys-ver', h.version || '—');
+      txt('sys-uptime', up);
+      txt('stat-uptime', up);
+      txt('stat-link', (h.net && h.net.link_mbps ? h.net.link_mbps : '—') + ' Mbps');
+      $('version').textContent = h.version || '';
     }).catch(function () {
       setStatus('orc не отвечает', 'bad');
+      setSys('offline', 'bad');
+      txt('sys-latency', '—');
     });
   }
 
@@ -84,7 +266,7 @@
         var ap = $('auth-panel');
         if (ap) {
           var pEl = ap.querySelector('p');
-          if (pEl) pEl.innerHTML = '<strong style="color: #4ade80;">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
+          if (pEl) pEl.innerHTML = '<strong style="color: var(--ok);">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
           $('token').style.display = 'none';
           $('save-token').style.display = 'none';
         }
@@ -92,44 +274,63 @@
     }).catch(function () { /* токен ещё не введён */ });
   }
 
+  function renderTorrents() {
+    var filter = ($('torrent-filter') && $('torrent-filter').value || '').toLowerCase();
+    var list = state.torrents.filter(function (t) {
+      if (!filter) return true;
+      return String(t.title || t.hash || '').toLowerCase().indexOf(filter) >= 0;
+    });
+    var rows = list.map(function (t) {
+      var title = escapeHtml(t.title || t.hash);
+      var hash = String(t.hash || '');
+      return '<tr>' +
+        '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hash.slice(0, 16)) + '…</span></td>' +
+        '<td>' + escapeHtml(t.state || '') + '</td>' +
+        '<td class="num">' + Math.round((t.progress || 0) * 100) + '%</td>' +
+        '<td class="num">' + mbps(t.downBps || 0) + '</td>' +
+        '<td class="num">' + mbps(t.upBps || 0) + '</td>' +
+        '<td class="num">' + (t.seeds || 0) + '</td>' +
+        '<td><button data-hash="' + hash + '" class="btn btn-sm btn-danger">удалить</button></td>' +
+        '<td><button class="btn btn-sm tv-send" data-send=\'' +
+          JSON.stringify({ type: 'torrent', hash: hash, fileId: 0 }) + '\'>на ТВ</button></td>' +
+        '</tr>';
+    });
+    var tbody = $('torrents-table').querySelector('tbody');
+    if (tbody) {
+      tbody.innerHTML = rows.join('') ||
+        '<tr><td colspan="8" class="muted">' + (state.torrents.length ? 'ничего не найдено по фильтру' : 'раздач нет') + '</td></tr>';
+    }
+    var total = $('torrents-total');
+    if (total) {
+      var down = 0, up = 0, i;
+      for (i = 0; i < state.torrents.length; i += 1) {
+        down += state.torrents[i].downBps || 0;
+        up += state.torrents[i].upBps || 0;
+      }
+      total.textContent = 'активных: ' + state.torrents.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up);
+      txt('stat-torrents', String(state.torrents.length));
+      txt('stat-down', mbps(down));
+      buildTicker();
+    }
+    var dels = $('torrents-table').querySelectorAll('button.btn-danger');
+    for (var j = 0; j < dels.length; j++) {
+      dels[j].onclick = function (ev) {
+        var hash = ev.target.getAttribute('data-hash');
+        if (!hash) { return; }
+        busy(ev.target, api('/api/v1/torrents/' + hash + '?dropCache=true', { method: 'DELETE' }))
+          .then(loadTorrents, function (e) { fail('не удалось удалить', e); });
+      };
+    }
+  }
+
   function loadTorrents() {
     return api('/api/v1/torrents').then(function (data) {
       /* docs/08 §4: ответ — массив раздач (итоговые скорости считаем на месте). */
-      var list = data && data.length !== undefined ? data : (data.torrents || []);
-      var down = 0;
-      var up = 0;
-      var i;
-      for (i = 0; i < list.length; i += 1) {
-        down += list[i].downBps || 0;
-        up += list[i].upBps || 0;
-      }
-      var rows = list.map(function (t) {
-        return '<tr>' +
-          '<td>' + escapeHtml(t.title || t.hash) + '</td>' +
-          '<td>' + escapeHtml(t.state || '') + '</td>' +
-          '<td>' + Math.round((t.progress || 0) * 100) + '%</td>' +
-          '<td>' + mbps(t.downBps || 0) + '</td>' +
-          '<td>' + mbps(t.upBps || 0) + '</td>' +
-          '<td>' + (t.seeds || 0) + '</td>' +
-          '<td><button data-hash="' + t.hash + '" class="del">удалить</button></td>' +
-          '</tr>';
-      });
-      $('torrents-table').querySelector('tbody').innerHTML = rows.join('') ||
-        '<tr><td colspan="7" class="muted">раздач нет</td></tr>';
-      var total = $('torrents-total');
-      if (total) {
-        total.textContent = 'активных: ' + list.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up);
-      }
-      var dels = $('torrents-table').querySelectorAll('button.del');
-      for (var i = 0; i < dels.length; i++) {
-        dels[i].onclick = function (ev) {
-          var hash = ev.target.getAttribute('data-hash');
-          api('/api/v1/torrents/' + hash + '?dropCache=true', { method: 'DELETE' })
-            .then(loadTorrents, function (e) { alert('не удалось: ' + e.message); });
-        };
-      }
+      state.torrents = data && data.length !== undefined ? data : (data.torrents || []);
+      renderTorrents();
     }).catch(function (e) {
-      if (e.code === 'AUTH_FAILED') setStatus('нужен токен', 'warn');
+      if (e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
+      else { fail('не удалось получить раздачи', e); }
     });
   }
 
@@ -137,20 +338,32 @@
     var url = '/api/v1/files' + (path ? ('?path=' + encodeURIComponent(path)) : '');
     return api(url).then(function (data) {
       var items = (data.entries || []).map(function (e) {
-        var label = (e.type === 'dir' ? '📁 ' : '🎬 ') + escapeHtml(e.name) +
+        var icon = e.type === 'dir' ? '📁' : '🎬';
+        var label = icon + ' ' + escapeHtml(e.name) +
           (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
-        return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a></li>';
+        /* «На ТВ» умеем только для файлов из каталога: /play резолвит источник по id
+           библиотеки (f_xxxx). Остальное — честная подсказка, а не кнопка, которая упадёт. */
+        var send = '';
+        if (e.type !== 'dir' && e.id) {
+          send = ' <button class="btn btn-sm tv-send" data-send=\'' +
+            JSON.stringify({ type: 'file', id: e.id }) + '\'>на ТВ</button>';
+        } else if (e.type !== 'dir' && e.media) {
+          send = ' <span class="muted" title="файл ещё не в каталоге — нажмите «Пересканировать»">не в каталоге</span>';
+        }
+        return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a>' + send + '</li>';
       });
       var el = $('files-list');
-      el.innerHTML = items.join('') || '<li class="muted">пусто</li>';
+      el.innerHTML = items.join('') ||
+        '<li class="empty"><span class="big">🗀</span>пусто — укажите путь или разрешённые корни в конфиге</li>';
       var links = el.querySelectorAll('a');
       for (var i = 0; i < links.length; i++) {
         links[i].onclick = function (ev) {
           ev.preventDefault();
-          loadFiles(ev.target.closest('a').getAttribute('data-path'));
+          var a = ev.target.closest ? ev.target.closest('a') : ev.target;
+          if (a) { loadFiles(a.getAttribute('data-path')); }
         };
       }
-    }).catch(function (e) { alert('не удалось получить список: ' + e.message); });
+    }).catch(function (e) { fail('не удалось получить список', e); });
   }
 
   function escapeHtml(s) {
@@ -161,43 +374,101 @@
 
   // --- обработчики ---
 
-  $('save-token').onclick = function () {
+  on('save-token', 'click', function () {
     window.localStorage.setItem('orc.token', $('token').value.trim());
     state.token = $('token').value.trim();
     loadSchema();
     loadTorrents();
     loadFiles($('path').value.trim());
-  };
+    toast('Токен сохранён', 'ok');
+  });
 
-  $('add-magnet').onclick = function () {
+  on('add-magnet', 'click', function () {
     var magnet = $('magnet').value.trim();
-    if (!magnet) return;
-    api('/api/v1/torrents', { method: 'POST', body: { magnet: magnet, saveToDb: true } })
-      .then(function () { $('magnet').value = ''; loadTorrents(); },
-            function (e) { alert('не удалось добавить: ' + e.message); });
-  };
+    if (!magnet) { toast('Вставьте magnet-ссылку', 'err'); return; }
+    var btn = $('add-magnet');
+    busy(btn, api('/api/v1/torrents', { method: 'POST', body: { magnet: magnet, saveToDb: true } }))
+      .then(function () {
+        $('magnet').value = '';
+        toast('Раздача добавлена', 'ok');
+        return loadTorrents();
+      }, function (e) { fail('не удалось добавить', e); });
+  });
 
-  $('browse').onclick = function () { loadFiles($('path').value.trim()); };
+  on('browse', 'click', function () { loadFiles($('path').value.trim()); });
 
-  $('scan').onclick = function () {
+  on('scan', 'click', function () {
     var roots = $('path').value.trim() ? [$('path').value.trim()] : [];
-    api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } })
-      .then(function (res) { alert('задача запущена: ' + res.jobId); },
-            function (e) { alert('не удалось запустить скан: ' + e.message); });
-  };
+    var btn = $('scan');
+    busy(btn, api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } }))
+      .then(function (res) { toast('Задача запущена: ' + (res && res.jobId ? res.jobId : '—'), 'ok'); },
+            function (e) { fail('не удалось запустить скан', e); });
+  });
 
-  $('net-status').onclick = function () {
-    api('/api/v1/net/status').then(function (s) {
+  var filterEl = $('torrent-filter');
+  if (filterEl) { filterEl.oninput = renderTorrents; }
+
+  on('net-status', 'click', function () {
+    var btn = $('net-status');
+    busy(btn, api('/api/v1/net/status')).then(function (s) {
       $('net-out').textContent = JSON.stringify(s, null, 2);
     }, function (e) {
       $('net-out').textContent = 'недоступно: ' + e.message + (e.code ? ' (' + e.code + ')' : '');
     });
-  };
+  });
+
+  /* Мост для web/tv.js (раздел «ТВ»): тот же транспорт и экранирование. */
+  window.orc = { api: api, escapeHtml: escapeHtml, humanSize: humanSize, toast: toast, busy: busy };
+
+  /* ---- подсветка текущего раздела ----
+     Навигация — якорями, но «где я сейчас» без подсказки не видно: рамка фокуса
+     пропадает после клика, а пять секций не помещаются в экран. Помечаем ссылку
+     раздела, который сейчас ближе всего к верху экрана. */
+  function highlightSection() {
+    var links = document.querySelectorAll('nav.sections a');
+    var sections = [];
+    var i;
+    for (i = 0; i < links.length; i += 1) {
+      var el = document.getElementById(links[i].getAttribute('href').slice(1));
+      if (el) { sections.push({ el: el, link: links[i] }); }
+    }
+    if (!sections.length) { return; }
+    var current = sections[0];
+    for (i = 0; i < sections.length; i += 1) {
+      if (sections[i].el.getBoundingClientRect().top - 100 <= 0) { current = sections[i]; }
+    }
+    for (i = 0; i < sections.length; i += 1) {
+      if (sections[i].link === current.link) {
+        sections[i].link.setAttribute('aria-current', 'page');
+        sections[i].link.className = 'current';
+      } else {
+        sections[i].link.removeAttribute('aria-current');
+        sections[i].link.className = '';
+      }
+    }
+  }
+
+  window.addEventListener('scroll', highlightSection, { passive: true });
 
   // --- старт ---
-  $('token').value = token();
-  loadHealth();
-  setInterval(loadHealth, 15000);
-  loadSchema().then(function () { return loadTorrents(); });
-  loadFiles('');
+  /* Всё, что touching DOM, под защитой: если морда не смогла подняться, пользователь
+     должен увидеть причину, а не пустую страницу. */
+  try {
+    var tokenField = $('token');
+    if (tokenField) { tokenField.value = token(); }
+    highlightSection();
+    clock();
+    setInterval(clock, 1000);
+    loadHealth();
+    buildTicker();
+    setInterval(buildTicker, 5000);
+    setInterval(loadHealth, 15000);
+    loadSchema().then(function () { return loadTorrents(); });
+    loadFiles('');
+  } catch (e) {
+    if (window.console && console.error) {
+      console.error('[морда] не запустилась: ' + (e && e.message ? e.message : e));
+    }
+    toast('морда не запустилась: ' + (e && e.message ? e.message : e), 'err');
+  }
 })();

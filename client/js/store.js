@@ -25,7 +25,10 @@
     audioLang: 'ru',
     subsLang: 'ru',
     autoplayNext: true,
-    scale: 1
+    scale: 1,
+    /* Принимать команды из веб-панели (docs/12 §5, ADR-14). Выключено — панель
+       показывает «ТВ не принимает команды» и не даёт ложной надежды. */
+    acceptRemote: true
   };
 
   var memory = {}; /* резерв, если localStorage недоступен (приватный режим/ошибка квоты) */

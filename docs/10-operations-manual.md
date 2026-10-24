@@ -85,10 +85,11 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 Полное описание — `09-network-policy-spec.md`. Короткая процедура:
 
 1. **В роутере** закрепите IP за ПК (или задайте ПК статический IP, например `192.168.1.10`) — иначе схема «уплывёт».
-2. **На ПК** (админ):
+2. **На ПК:** маршрутизацию Windows (`IPEnableRouter`, `NetIPInterface -Forwarding`)
+   **не трогаем** — на ПК работает VPN/прокси-ПО (Throne), проброс ломает ему
+   интернет. ТВ получает контент с ПК напрямую по адресу ПК.
    ```powershell
-   Set-NetIPInterface -InterfaceAlias 'Ethernet' -Forwarding Enabled
-   .\tools\net-check.ps1           # проверка Forwarding, портов, DNS, доступности
+   .\tools\net-check.ps1           # порты, DNS, доступность; маршрутизация только показывается
    ```
 3. **На ТВ:** `Настройки → Сеть → Состояние сети → Настройки IP → Вручную`:
    * IP: `192.168.1.60` (свободный), маска `255.255.255.0`,

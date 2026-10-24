@@ -87,7 +87,12 @@ try {
     $health = $null
 }
 
-# --- 3. маршрутизация IPv4 ---
+# --- 3. маршрутизация IPv4 (ТОЛЬКО ПОКАЗ, НИКОГДА НЕ ИЗМЕНЯТЬ) ---
+# Заказчик запретил трогать IP-форвардинг и IPEnableRouter: на ПК работает
+# VPN/прокси-ПО (Throne и подобное), для которого включение проброса ломает
+# интернет целиком. Поэтому состояние только читается и сообщается: ни
+# Set-NetIPInterface, ни Set-ItemProperty здесь не вызываются, и требовать
+# «включить маршрутизацию» нельзя — ТВ берёт контент напрямую с ПК.
 $forwardingStates = @()
 try {
     $forwardingStates = @(Get-NetIPInterface -AddressFamily IPv4 | Select-Object -ExpandProperty Forwarding)
@@ -95,9 +100,9 @@ try {
     $forwardingStates = @()
 }
 if ($forwardingStates -contains 'Enabled') {
-    Add-Result -Check 'маршрутизация IPv4' -State 'ok' -Details 'включена хотя бы на одном интерфейсе'
+    Add-Result -Check 'маршрутизация IPv4' -State 'warn' -Details 'форвардинг включен на части интерфейсов — это не требование orc, но учтите, что VPN-ПО на ПК может так работать штатно; orc эти параметры не трогает'
 } else {
-    Add-Result -Check 'маршрутизация IPv4' -State 'fail' -Details 'выключена — ТВ без интернета. Запустите install-services.ps1'
+    Add-Result -Check 'маршрутизация IPv4' -State 'ok' -Details 'выключена — так и должно быть: ТВ получает контент напрямую с ПК по адресу ПК (HLS/Range/DNS), проброс трафика не нужен'
 }
 
 # --- 4. правила файрвола ---

@@ -95,6 +95,11 @@
     var active = 0;
     var carousels = [];
     var loading = false;
+    /* alive: экран на вершине стека. Отложенный ответ API, пришедший после
+       ухода с экрана, не имеет права перерисовать слой — иначе поверх нового
+       экрана возникает старый (ревью: гонка монтирования, харнесс
+       tools/test-view-lifecycle.js). */
+    var alive = false;
 
     function pushSection(index) {
       if (!sections.length) { return; }
@@ -163,16 +168,19 @@
     function load(layer) {
       loading = true;
       ORC.ui.spinner(true);
-      ORC.api.home().then(function (res) {
+      return ORC.api.home().then(function (res) {
+        if (!alive) { return []; }
         sections = buildSectionsFromHome(res);
         if (!sections.length) { return loadFallback(); }
         return sections;
       }).catch(function () {
         /* Каталог (Sprint 4) ещё не готов — собираем главную из доступных ручек. */
+        if (!alive) { return []; }
         return loadFallback();
       }).then(function (list) {
         loading = false;
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         sections = list || [];
         render(layer);
         pushSection(0);
@@ -197,10 +205,12 @@
     return {
       title: 'Главная',
       mount: function (layer) {
+        alive = true;
         render(layer);
         load(layer);
       },
       unmount: function () {
+        alive = false;
         ORC.focus.pop(GROUP);
       },
       refresh: function () {

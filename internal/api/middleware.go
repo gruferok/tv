@@ -123,7 +123,10 @@ func (s *Server) logMW(next http.Handler) http.Handler {
 		}
 		dur := time.Since(start)
 		// В лог не попадают query-параметры (там может быть token).
-		if r.URL.Path == "/api/v1/health" || dur > 2*time.Second || rec.status >= 400 {
+		// Long-poll команд ТВ держится десятки секунд by design — иначе каждая
+		// его итерация выглядела бы «медленным запросом» и прятала настоящие.
+		slowOK := r.URL.Path != "/api/v1/tv/commands"
+		if r.URL.Path == "/api/v1/health" || (dur > 2*time.Second && slowOK) || rec.status >= 400 {
 			s.d.Log.Info("http",
 				"method", r.Method, "path", r.URL.Path, "status", rec.status,
 				"ms", dur.Milliseconds(), "client", remoteHost(r))
