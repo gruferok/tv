@@ -113,7 +113,7 @@ html, body {
   top: 0;
   width: 1920px;
   height: 1080px;
-  padding: 48px 64px 40px 64px;
+  padding: 48px 64px 48px 64px; /* safe-zone: 5 % от 1080 — overscan не срежет */
   -webkit-box-sizing: border-box;
   box-sizing: border-box;
 }

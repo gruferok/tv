@@ -22,10 +22,15 @@
   };
 
   /* Клавиши уровня приложения — имена как в client/js/keys.js (§5.2). */
-  var PAD = [['up', '▲'], ['left', '◀'], ['enter', 'OK'], ['right', '▶'], ['down', '▼']];
-  var KEYS = ['play', 'pause', 'stop', 'rew', 'ff', 'return', 'exit', 'menu', 'info',
-              'tools', 'red', 'green', 'yellow', 'blue', 'chup', 'chdown', 'home'];
-  var DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+  var PAD = [['up', '▲', 'Вверх'], ['left', '◀', 'Влево'], ['enter', 'OK', 'Выбор'],
+              ['right', '▶', 'Вправо'], ['down', '▼', 'Вниз']];
+  /* Группы клавиш: подпись помогает найти нужную, а не читать 27 кнопок рядом. */
+  var KEY_GROUPS = [
+    ['Воспроизведение', ['play', 'pause', 'stop', 'rew', 'ff']],
+    ['Навигация', ['return', 'exit', 'menu', 'info', 'tools', 'home', 'chup', 'chdown']],
+    ['Цветные', ['red', 'green', 'yellow', 'blue']],
+    ['Цифры', ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']]
+  ];
 
   function $(id) { return document.getElementById(id); }
 
@@ -155,16 +160,21 @@
     var now = $('tv-now');
     var seek = $('tv-seek');
     var active = !!p.active;
+    var posEl = $('tv-pos');
+    var durEl = $('tv-dur');
     if (active) {
       var pos = Number(p.positionSec) || 0;
       var dur = Number(p.durationSec) || 0;
       now.innerHTML =
-        '<b>' + esc(p.title || '—') + '</b>' +
-        '<div class="muted">' + esc(p.kind || '') + ' · режим ' + esc(p.mode || '—') +
-        ' · аудио ' + esc(p.audio || '—') + ' · субтитры ' + esc(p.subs || '—') +
-        ' · буфер ' + Math.round(Number(p.bufferedSec) || 0) + ' с</div>' +
-        '<div>' + humanTime(pos) + ' / ' + humanTime(dur) + ' · ' +
-        esc(p.state || '') + '</div>';
+        '<div class="tv-now-title">' + esc(p.title || '—') + '</div>' +
+        '<div class="tv-now-meta">' +
+          '<span class="pill">' + esc(p.state || '—') + '</span> ' +
+          esc(p.kind || '') + ' · режим ' + esc(p.mode || '—') + ' · аудио ' +
+          esc(p.audio || '—') + ' · субтитры ' + esc(p.subs || '—') +
+          ' · буфер ' + Math.round(Number(p.bufferedSec) || 0) + ' с' +
+        '</div>';
+      if (posEl) { posEl.textContent = humanTime(pos); }
+      if (durEl) { durEl.textContent = humanTime(dur); }
       if (seek) {
         if (!state.seeking) {
           seek.max = String(dur > 0 ? Math.floor(dur) : 0);
@@ -175,6 +185,8 @@
     } else {
       now.innerHTML = '<span class="muted">Ничего не играет. «Отправить на ТВ» — кнопка в ' +
         'списках файлов и раздач ниже.</span>';
+      if (posEl) { posEl.textContent = '0:00'; }
+      if (durEl) { durEl.textContent = '0:00'; }
       if (seek) { seek.value = '0'; seek.disabled = true; }
     }
     var pp = $('tv-pp');
@@ -249,7 +261,9 @@
     var html = '';
     var i;
     for (i = 0; i < PAD.length; i += 1) {
-      html += '<button class="tv-key tv-pad-' + PAD[i][0] + '" data-key="' + PAD[i][0] + '">' +
+      var round = PAD[i][0] === 'enter' ? ' round' : '';
+      html += '<button class="tv-key tv-pad-' + PAD[i][0] + round + '" data-key="' +
+        PAD[i][0] + '" title="' + PAD[i][2] + '" aria-label="' + PAD[i][2] + '">' +
         PAD[i][1] + '</button>';
     }
     box.innerHTML = html;
@@ -264,10 +278,14 @@
 
     var keys = $('tv-keys');
     if (keys) {
-      var all = KEYS.concat(DIGITS);
       var h2 = '';
-      for (i = 0; i < all.length; i += 1) {
-        h2 += '<button class="tv-key" data-key="' + all[i] + '">' + esc(all[i]) + '</button>';
+      for (var g = 0; g < KEY_GROUPS.length; g += 1) {
+        h2 += '<div class="tv-keys-group">' + esc(KEY_GROUPS[g][0]) + '</div>';
+        var group = KEY_GROUPS[g][1];
+        for (i = 0; i < group.length; i += 1) {
+          h2 += '<button class="tv-key" data-key="' + group[i] + '">' +
+            esc(group[i]) + '</button>';
+        }
       }
       keys.innerHTML = h2;
       var kn = keys.querySelectorAll('button');
@@ -384,10 +402,50 @@
     };
   }
 
+  /* ---- клавиатура как пульт ----
+     Управлять ТВ можно не только мышью: когда курсор не в поле ввода, стрелки и
+     Enter работают как крестовина, Backspace — «назад», Esc — «выход»,
+     пробел — пауза, +/− — звук, PageUp/PageDown — каналы. Страница при этом не
+     прокручивается: preventDefault на всех этих клавишах. */
+  var KEYMAP = {
+    ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+    Enter: 'enter', Backspace: 'return', Escape: 'exit'
+  };
+  var KEY_LABEL = {
+    up: 'Вверх', down: 'Вниз', left: 'Влево', right: 'Вправо',
+    enter: 'Выбор', 'return': 'Назад', exit: 'Выход'
+  };
+
+  function bindKeyboard() {
+    document.onkeydown = function (ev) {
+      var tag = (ev.target && ev.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'select' || tag === 'textarea') { return; }
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) { return; }
+      var name = KEYMAP[ev.key];
+      if (name) {
+        ev.preventDefault();
+        key(name);
+        if (orc.toast) { orc.toast(KEY_LABEL[name] || name); }
+        return;
+      }
+      if (ev.key === ' ') {
+        ev.preventDefault();
+        action(play().state === 'paused' ? 'resume' : 'pause');
+        return;
+      }
+      if (ev.key === 'PageUp') { ev.preventDefault(); key('chup'); return; }
+      if (ev.key === 'PageDown') { ev.preventDefault(); key('chdown'); return; }
+      if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); remote('KEY_VOLUP'); return; }
+      if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); remote('KEY_VOLDOWN'); return; }
+      if (ev.key === 'm' || ev.key === 'M') { ev.preventDefault(); remote('KEY_MUTE'); }
+    };
+  }
+
   /* ---- старт ---- */
 
   buildPad();
   bindUi();
+  bindKeyboard();
   poll();
   state.timer = window.setInterval(poll, 1000);
   /* Списки файлов и раздач перерисовывает морда — цепляем «на ТВ» после каждой отрисовки. */

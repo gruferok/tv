@@ -7,59 +7,80 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Перейти к содержанию</a>
+
   <header>
-    <h1>orc <span id="version" class="muted"></span></h1>
-    <div id="status" class="status">проверяю состояние…</div>
+    <div class="brand">
+      <h1><span class="mark">●</span> orc <span id="version" class="muted"></span></h1>
+      <span id="status" class="pill">проверяю состояние…</span>
+    </div>
+    <nav class="sections" aria-label="Разделы">
+      <a href="#health-panel">Состояние</a>
+      <a href="#torrent-panel">Раздачи</a>
+      <a href="#files-panel">Файлы</a>
+      <a href="#tv-panel">ТВ</a>
+      <a href="#net-panel">Сеть</a>
+    </nav>
   </header>
 
-  <main>
+  <main id="main">
     <section id="auth-panel">
-      <h2>Доступ</h2>
-      <p class="muted">Токен из <code>config\orc.config.json</code> (поле <code>auth.token</code>) — тот же, что вводится на телевизоре.</p>
-      <input id="token" type="password" placeholder="токен доступа" autocomplete="off">
-      <button id="save-token">Сохранить в браузере</button>
+      <header><h2><span class="ico">⚿</span>Доступ</h2></header>
+      <p class="hint">Токен из <code>config\orc.config.json</code> (поле <code>auth.token</code>) — тот же, что вводится на телевизоре. Хранится только в этом браузере.</p>
+      <div class="row">
+        <input id="token" type="password" placeholder="токен доступа" autocomplete="off" aria-label="Токен доступа">
+        <button id="save-token" class="btn btn-primary">Сохранить в браузере</button>
+      </div>
     </section>
 
     <section id="health-panel">
-      <h2>Состояние</h2>
-      <table id="health-table">
-        <tbody></tbody>
-      </table>
+      <header><h2><span class="ico">♥</span>Состояние</h2><span class="muted" id="health-age"></span></header>
+      <div class="table-wrap">
+        <table id="health-table"><tbody></tbody></table>
+      </div>
     </section>
 
     <section id="torrent-panel">
-      <h2>Раздачи</h2>
+      <header><h2><span class="ico">⬇</span>Раздачи</h2><span id="torrents-total" class="muted"></span></header>
       <div class="row">
-        <input id="magnet" type="text" placeholder="magnet:?xt=urn:btih:…" autocomplete="off">
-        <button id="add-magnet">Добавить</button>
+        <input id="magnet" type="text" placeholder="magnet:?xt=urn:btih:…" autocomplete="off" aria-label="Magnet-ссылка">
+        <button id="add-magnet" class="btn btn-primary">Добавить</button>
       </div>
-      <p id="torrents-total" class="muted"></p>
-      <table id="torrents-table">
-        <thead>
-          <tr><th>Название</th><th>Состояние</th><th>Прогресс</th><th>↓</th><th>↑</th><th>Сиды</th><th></th><th>На ТВ</th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+      <div class="row">
+        <input id="torrent-filter" type="text" placeholder="фильтр по названию…" autocomplete="off" aria-label="Фильтр раздач">
+      </div>
+      <div class="table-wrap">
+        <table id="torrents-table">
+          <thead>
+            <tr><th>Название</th><th>Состояние</th><th>Прогресс</th><th class="num">↓</th><th class="num">↑</th><th class="num">Сиды</th><th></th><th>На ТВ</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </section>
 
     <section id="files-panel">
-      <h2>Файлы на ПК</h2>
+      <header><h2><span class="ico">🗀</span>Файлы на ПК</h2></header>
       <div class="row">
-        <input id="path" type="text" placeholder="D:\Movies (пусто — разрешённые корни)">
-        <button id="browse">Открыть</button>
-        <button id="scan">Пересканировать</button>
+        <input id="path" type="text" placeholder="D:\Movies (пусто — разрешённые корни)" aria-label="Путь">
+        <button id="browse" class="btn">Открыть</button>
+        <button id="scan" class="btn">Пересканировать</button>
       </div>
-      <ul id="files-list"></ul>
+      <ul id="files-list" class="list"></ul>
     </section>
 
     <section id="tv-panel">
-      <h2>ТВ</h2>
+      <header>
+        <h2><span class="ico">📺</span>ТВ</h2>
+        <span class="kbd-hint">клавиатура = пульт: <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd> <kbd>Backspace</kbd> <kbd>Space</kbd> <kbd>Esc</kbd></span>
+      </header>
+
       <div class="row">
-        <span id="tv-state-line" class="muted">смотрю…</span>
-        <button id="tv-refresh">Обновить</button>
-        <label class="tv-check"><input type="checkbox" id="tv-follow" checked> следить (1 Гц)</label>
-        <label class="tv-check"><input type="checkbox" id="tv-hold"> удержание</label>
-        <label class="tv-check" title="играть с начала, а не с сохранённой на ТВ позиции"><input type="checkbox" id="tv-from-start"> с начала</label>
+        <span id="tv-state-line" class="tv-state-line muted">смотрю…</span>
+        <button id="tv-refresh" class="btn btn-sm">Обновить</button>
+        <label class="check"><input type="checkbox" id="tv-follow" checked> следить (1 Гц)</label>
+        <label class="check"><input type="checkbox" id="tv-hold"> удержание</label>
+        <label class="check" title="играть с начала, а не с сохранённой на ТВ позиции"><input type="checkbox" id="tv-from-start"> с начала</label>
       </div>
 
       <div class="tv-grid">
@@ -70,73 +91,78 @@
 
         <div class="tv-box">
           <h3>Пульт</h3>
-          <div id="tv-pad" class="tv-pad"></div>
-          <div id="tv-keys" class="tv-keys"></div>
-          <div class="row" style="margin-top:12px">
-            <input id="tv-text" type="text" placeholder="текст на ТВ" autocomplete="off">
-            <button id="tv-text-send">Отправить</button>
-            <button id="tv-text-bs" class="del" title="стереть символ">&#8592;</button>
+          <div id="tv-pad" class="tv-pad" role="group" aria-label="Крестовина пульта"></div>
+          <div id="tv-keys" class="tv-keys" role="group" aria-label="Клавиши пульта"></div>
+          <div class="row">
+            <input id="tv-text" type="text" placeholder="текст на ТВ" autocomplete="off" aria-label="Текст для ТВ">
+            <button id="tv-text-send" class="btn btn-sm">Отправить</button>
+            <button id="tv-text-bs" class="btn btn-sm" title="стереть символ" aria-label="Стереть символ">←</button>
           </div>
         </div>
 
         <div class="tv-box">
           <h3>Сейчас играет</h3>
           <div id="tv-now" class="muted">…</div>
-          <input id="tv-seek" type="range" min="0" max="0" value="0" disabled>
-          <div class="row">
-            <button id="tv-back30">&#8722;30</button>
-            <button id="tv-back10">&#8722;10</button>
-            <button id="tv-pp">&#9208; пауза</button>
-            <button id="tv-fwd10">+10</button>
-            <button id="tv-fwd30">+30</button>
-            <button id="tv-stop" class="del">стоп</button>
-            <button id="tv-prev">пред</button>
-            <button id="tv-next">след</button>
+          <div class="tv-seek-row">
+            <time id="tv-pos">0:00</time>
+            <input id="tv-seek" type="range" min="0" max="0" value="0" disabled aria-label="Позиция воспроизведения">
+            <time id="tv-dur">0:00</time>
           </div>
           <div class="row">
-            <select id="tv-subs" disabled><option value="-1">без субтитров</option></select>
-            <select id="tv-audio" disabled><option value="0">дорожка 0</option></select>
-            <button id="tv-audio-apply" disabled>дорожка звука</button>
+            <button id="tv-back30" class="btn btn-sm">−30</button>
+            <button id="tv-back10" class="btn btn-sm">−10</button>
+            <button id="tv-pp" class="btn btn-sm btn-primary">⏸ пауза</button>
+            <button id="tv-fwd10" class="btn btn-sm">+10</button>
+            <button id="tv-fwd30" class="btn btn-sm">+30</button>
+            <button id="tv-stop" class="btn btn-sm btn-danger">стоп</button>
+            <button id="tv-prev" class="btn btn-sm">пред</button>
+            <button id="tv-next" class="btn btn-sm">след</button>
+          </div>
+          <div class="tv-track-row">
+            <select id="tv-subs" disabled aria-label="Субтитры"><option value="-1">без субтитров</option></select>
+            <select id="tv-audio" disabled aria-label="Дорожка звука"><option value="0">дорожка 0</option></select>
+            <button id="tv-audio-apply" class="btn btn-sm" disabled>применить</button>
           </div>
         </div>
 
         <div class="tv-box">
           <h3>Уровень ТВ</h3>
           <div class="row">
-            <button id="tv-power-on">Включить (WOL)</button>
-            <button id="tv-power-off" class="del">Выключить</button>
+            <button id="tv-power-on" class="btn btn-sm btn-ok">Включить (WOL)</button>
+            <button id="tv-power-off" class="btn btn-sm btn-danger">Выключить</button>
           </div>
           <div class="row">
-            <input id="tv-app-id" type="text" value="OrcTv00.App" autocomplete="off">
-            <button id="tv-app-launch">Запустить приложение</button>
+            <input id="tv-app-id" type="text" value="OrcTv00.App" autocomplete="off" aria-label="Идентификатор приложения">
+            <button id="tv-app-launch" class="btn btn-sm">Запустить приложение</button>
           </div>
           <div class="row">
-            <input id="tv-url" type="text" placeholder="https://… — открыть в ТВ-браузере" autocomplete="off">
-            <button id="tv-browser-open">Открыть</button>
+            <input id="tv-url" type="text" placeholder="https://… — открыть в ТВ-браузере" autocomplete="off" aria-label="Адрес для ТВ-браузера">
+            <button id="tv-browser-open" class="btn btn-sm">Открыть</button>
           </div>
           <div class="row">
-            <button id="tv-voldown">&#8722; звук</button>
-            <button id="tv-mute">без звука</button>
-            <button id="tv-volup">+ звук</button>
-            <button id="tv-info">Сведения о ТВ</button>
+            <button id="tv-voldown" class="btn btn-sm">− звук</button>
+            <button id="tv-mute" class="btn btn-sm">без звука</button>
+            <button id="tv-volup" class="btn btn-sm">+ звук</button>
+            <button id="tv-info" class="btn btn-sm">Сведения о ТВ</button>
           </div>
-          <pre id="tv-log"></pre>
+          <pre id="tv-log" aria-live="polite"></pre>
         </div>
       </div>
     </section>
 
     <section id="net-panel">
-      <h2>Сеть и правила</h2>
-      <p class="muted">Сетевой контур (шлюз = ПК, правила VPN/напрямую/блок) — Sprint 6. Пока состояние недоступно.</p>
-      <button id="net-status">Проверить состояние</button>
+      <header><h2><span class="ico">⇄</span>Сеть и правила</h2></header>
+      <p class="hint">Сетевой контур (шлюз = ПК, правила VPN/напрямую/блок) — Sprint 6. Параметры маршрутизации Windows orc не изменяет никогда: см. <code>docs/13</code>.</p>
+      <button id="net-status" class="btn">Проверить состояние</button>
       <pre id="net-out"></pre>
     </section>
   </main>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <footer class="muted">
+  <footer>
     <span id="ports"></span>
+    <span class="muted">морда orc · без внешних библиотек · управление ТВ — с пульта и отсюда, одинаково</span>
   </footer>
   <script src="/app.js"></script>
   <script src="/tv.js"></script>
