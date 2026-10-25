@@ -127,8 +127,16 @@
       onerror: function (err) {
         var code = err && err.name ? err.name : 'PLAYER_ERROR_UNKNOWN';
         var message = humanError(code, err && err.message ? err.message : '');
-        setState('error', message);
+        /* Отчёт отправляем ДО обнуления session. Затем обязательно гасим поток:
+           иначе AVPlay продолжал играть (часто только звуком) за экраном ошибки,
+           а heartbeat держал сессию на сервере живой (ревью 10, п.5.1). */
         reportError(code, message, { mode: plan ? plan.mode : '', position: position });
+        stopHeartbeat();
+        stopProgress();
+        stopAvplay();
+        session = null;
+        if (ORC.subs) { ORC.subs.clear(); }
+        setState('error', message);
         emit('error', { code: code, message: message, position: position });
       },
       onevent: function (type, data) {
@@ -247,6 +255,15 @@
         if (finished) { return; }
         finished = true;
         if (prepareTimer) { window.clearTimeout(prepareTimer); }
+        /* Освобождаем поток: после таймаута AVPlay оставался в OPENING, а на
+           части прошивок Tizen 3.0 такое состояние не даёт открыть следующий
+           поток (ревью 10, п.5.2). В лог — состояние для dlog. */
+        var stateAtFail = '';
+        try { stateAtFail = webapis.avplay.getState ? String(webapis.avplay.getState()) : ''; } catch (e) { stateAtFail = ''; }
+        stopAvplay();
+        if (window.console && console.warn) {
+          console.warn('player: подготовка не удалась (' + message + '), состояние AVPlay было ' + (stateAtFail || 'неизвестно'));
+        }
         reject(new Error(message));
       }
 
@@ -413,8 +430,10 @@
     session = null;
     stopAvplay();
     setState('idle', reason || '');
-    if (prev && at > 0) {
-      ORC.api.stop(prev, at).catch(function () { /* оффлайн-остановка не критична */ });
+    /* stop отправляем и на нулевой позиции: иначе сессия и ffmpeg живут до
+       серверного Reap (30 с), а панель показывает «сейчас играет» (ревью 10, п.5.3). */
+    if (prev) {
+      ORC.api.stop(prev, at > 0 ? at : 0).catch(function () { /* оффлайн-остановка не критична */ });
     }
     if (ORC.subs) { ORC.subs.clear(); }
     return Promise.resolve(true);

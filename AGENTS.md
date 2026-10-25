@@ -52,7 +52,7 @@ python3 tools/review/runner.py
 # 2) ревью кода (15 агентов, C01–C15)
 python3 tools/code-review/runner.py --jobs 8
 
-# 3) ES5-гейт клиента (21 файл)
+# 3) ES5-гейт клиента (22 файла: client/js + css + loader.js)
 node client/tools/lint-es5.js
 
 # 4) харнесс канала «панель ↔ приложение на ТВ» (13 сценариев, 51 проверка)

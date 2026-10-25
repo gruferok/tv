@@ -24,7 +24,7 @@
 
 | Ограничение Tizen 3.0 / Chromium M47 | Правило в нашем коде |
 |---|---|
-| Нет `class`, `let/const` в части случаев, стрелок, `async/await`, `?.`, `??`, spread | **пишем ES5-совместимый код**; сборка через Babel (`@babel/preset-env`, targets: `chrome 47`) + esbuild для бандла |
+| Нет `class`, `let/const` в части случаев, стрелок, `async/await`, `?.`, `??`, spread | **пишем ES5-совместимый код**; сборка через Babel (`@babel/preset-env`, targets: `chrome 47`) + esbuild для бандла; гейт `client/tools/lint-es5.js` проверяет **в том числе `client/loader.js`** (первый исполняемый файл) — 34 правила из `es5-banned.json` |
 | Нет CSS-переменных | «тема» — JS подставляет значения в CSS-текст при старте (`theme.js`), один раз |
 | Нет CSS Grid, частично flexbox | layout — `position:absolute` + flexbox с `-webkit-` префиксами; все размеры — в px (ТВ 1080p-tile UI; при 4K-панели интерфейс масштабируется через `@media` или JS-scale) |
 | Нет `<video>`+HLS/4K/HDR (в браузере ТВ) | **всё видео — только AVPlay** (`webapis.avplay`), см. §7 |

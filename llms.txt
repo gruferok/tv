@@ -56,6 +56,7 @@
 - [client/tools/lint-es5.js](client/tools/lint-es5.js): ES5-гейт клиента и морды.
 - [client/tools/test-tvlink.js](client/tools/test-tvlink.js): 13 сценариев канала «панель ↔ ТВ».
 - [docs/specs/black-screen-review-2026-10-24.md](docs/specs/black-screen-review-2026-10-24.md): ревью чёрного экрана на ТВ 24.10.2026 — причины, правки, проверка.
+- [docs/specs/reviews-2026-10-25/00-index.md](docs/specs/reviews-2026-10-25/00-index.md): 10 независимых ревью 25.10.2026 — мандаты, полигоны, найденный блокер авторизации медиа-URL, исправления и открытые пункты.
 - [client/tools/test-boot.js](client/tools/test-boot.js): старт приложения — порядок модулей из loader.js, регистрация всех экранов, непустой слой `#layer-view` (чёрный экран = провал), `ORC.app.key` из панели.
 - [client/tools/test-tv-panel.js](client/tools/test-tv-panel.js): панель «ТВ» в морде — зеркало, «сейчас играет», клавиатура-пульт.
 - [client/tools/test-web-app.js](client/tools/test-web-app.js): морда — тосты, занятость кнопок, статусы, фильтр, терминальная строка, лента.

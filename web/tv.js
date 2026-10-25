@@ -7,7 +7,13 @@
 
   var orc = window.orc || {};
   var api = orc.api;
-  var esc = orc.escapeHtml || function (s) { return String(s); };
+  /* Фолбэк обязан экранировать, а не пропускать как есть: если app.js не
+     загрузился, все innerHTML-подстановки иначе идут в DOM сырыми (ревью 10, п.6.2). */
+  var esc = orc.escapeHtml || function (s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  };
 
   var state = {
     follow: true,      /* опрашивать зеркало раз в секунду */

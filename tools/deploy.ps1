@@ -63,7 +63,7 @@ if (Test-Path -LiteralPath $configPath) {
 }
 $appId = $tvEnv['TV_APP_ID']
 $package = $tvEnv['TV_PACKAGE']
-if ((-not $appId -or -not $package) -and $configText) {
+if (((-not $appId) -or (-not $package)) -and $configText) {
     $appMatch = [regex]::Match($configText, '<tizen:application\s+id="([^"]+)"\s+package="([^"]+)"')
     if ($appMatch.Success) {
         if (-not $appId) { $appId = $appMatch.Groups[1].Value }
@@ -124,13 +124,27 @@ if ($tizen) {
     if ($LASTEXITCODE -ne 0) { throw 'sdb install завершился с ошибкой.' }
 }
 
+$runFailed = $false
 if (-not $NoRun) {
     Write-Output "Запускаю $appId"
     if ($tizen) {
         # tizen run принимает ИДЕНТИФИКАТОР ПРИЛОЖЕНИЯ (package.App), а не пакет.
         & tizen run -p $appId -t $devTarget
+        if ($LASTEXITCODE -ne 0) { $runFailed = $true }
     } else {
         & sdb -s $target shell 0 app_launcher -s $appId
+        if ($LASTEXITCODE -ne 0) { $runFailed = $true }
+    }
+    # Проверяем, что приложение действительно запустилось: «установилось» и
+    # «показывает картинку» — разные вещи (чёрный экран после установки).
+    Start-Sleep -Seconds 5
+    $running = & sdb -s $target shell 0 vd_applist 2>$null | Select-String -SimpleMatch $appId
+    if (-not $running) { $runFailed = $true }
+    if ($runFailed) {
+        Write-Warning ("Приложение $appId установлено, но не запустилось. Проверьте: Dev Mode, подпись сертификатом, " +
+                       "id в config.xml совпадает с $appId. Логи: sdb -s $target dlog -a $appId")
+    } else {
+        Write-Output "Приложение запущено: $appId"
     }
 }
 

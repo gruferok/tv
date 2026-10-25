@@ -230,7 +230,10 @@
         placeholder: '192.168.1.10:8000',
         onSubmit: function (value) {
           ORC.store.setServer(value, ORC.store.server().token);
-          ORC.ui.toast('Адрес сохранён: ' + ORC.store.server().url, 'info');
+          /* Пустой ввод — это «стереть адрес», а не «оставить как было». */
+          ORC.ui.toast(ORC.store.server().url
+            ? 'Адрес сохранён: ' + ORC.store.server().url
+            : 'Адрес сервера очищен — укажите его заново', ORC.store.server().url ? 'info' : 'warn');
           render(document.getElementById('layer-view'));
         }
       });

@@ -375,6 +375,27 @@ if (appMatch) {
     deploySrc.indexOf('tizen:application') >= 0);
 }
 
+/* ---- 1в. авторизация медиа: токен обязан ехать в URL (AVPlay без заголовков) ---- */
+
+console.log('== авторизация медиа-URL (ревью 10) ==');
+
+var apiSrc = fs.readFileSync(path.join(CLIENT, 'js', 'api.js'), 'utf8');
+check('api.art() дописывает token в URL постера',
+  /token=' \+ encodeURIComponent\(token\(\)\)/.test(apiSrc),
+  'без токена WebView получает 401 и постеры пустые');
+var middlewareSrc = fs.readFileSync(path.join(ROOT, 'internal', 'api', 'middleware.go'), 'utf8');
+check('?token= принимается только для медиа-путей',
+  middlewareSrc.indexOf('isMediaPath') >= 0 && middlewareSrc.indexOf('"/api/v1/hls/"') >= 0,
+  'иначе токен принимается для любого GET и утекает в историю/Referer');
+var mediaSrc = fs.readFileSync(path.join(ROOT, 'internal', 'api', 'h_media.go'), 'utf8');
+check('StreamURL содержит токен (master.m3u8 и прямой файл)',
+  mediaSrc.indexOf('hls.AuthQuery(s.d.Cfg)') >= 0,
+  'без токена AVPlay получает 401 на первом сегменте — чёрный экран при включённом auth');
+var hlsSrc = fs.readFileSync(path.join(ROOT, 'internal', 'hls', 'proxy.go'), 'utf8');
+check('ссылки сегментов в плейлисте переписаны с токеном',
+  hlsSrc.indexOf('p.withAuth(uri)') >= 0,
+  'относительные ссылки плейлиста не наследуют query мастера');
+
 /* ---- 2. загрузка и первый экран без настроенного сервера ---- */
 
 console.log('== холодный старт: сервер не настроен ==');

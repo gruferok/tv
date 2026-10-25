@@ -24,7 +24,13 @@
     "\\bIntersectionObserver\\b",
     "(?<!XMLHttpRequest\\.)\\bfetch\\s*\\(",
     "\\bPromise\\.allSettled\\b",
-    "\\.includes\\("
+    "\\.includes\\(",
+    "Promise\\.finally",
+    "\\.trimStart\\(",
+    "\\.trimEnd\\(",
+    "\\.replaceChildren\\(",
+    "\\bURLSearchParams\\b",
+    "\\bAbortController\\b"
   ],
   "css": [
     ":root",

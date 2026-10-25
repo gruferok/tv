@@ -263,13 +263,19 @@
       return api.post('/api/v1/play/' + enc(session) + '/error', body || {}, { retries: 0, timeout: 5000 });
     },
 
-    /* art(name) — абсолютный URL постера (кэшируется WebView). */
+    /* art(name) — абсолютный URL постера (кэшируется WebView).
+       background-image не умеет отправить Authorization, поэтому токен идёт в
+       query — иначе при включённой авторизации постеры отдавали 401 и на ТВ
+       оставались пустые места (ревью 10). */
     art: function (name) {
       var v = String(name || '');
       if (!v) { return ''; }
-      if (v.indexOf('http') === 0) { return v; }          /* уже абсолютный адрес */
-      if (v.charAt(0) === '/') { return baseUrl() + v; }  /* путь с сервера: /api/v1/art/… */
-      return baseUrl() + '/api/v1/art/' + enc(v);
+      var url;
+      if (v.indexOf('http') === 0) { url = v; }            /* уже абсолютный адрес */
+      else if (v.charAt(0) === '/') { url = baseUrl() + v; }  /* путь с сервера: /api/v1/art/… */
+      else { url = baseUrl() + '/api/v1/art/' + enc(v); }
+      if (!token() || url.indexOf('token=') >= 0 || url.indexOf('http') !== 0) { return url; }
+      return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(token());
     },
 
     /* ---- сеть (Sprint 6, контракт уже есть) ---- */

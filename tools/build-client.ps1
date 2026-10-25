@@ -86,6 +86,24 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Output 'ES5-гейт: пройден'
 
+# Поведенческие гейты: линт проверяет синтаксис, а не «стартует ли приложение».
+# Именно они поймали прошлый чёрный экран (порядок модулей в loader.js).
+$bootTest = Join-Path $clientDir 'tools\test-boot.js'
+if (Test-Path -LiteralPath $bootTest) {
+    & node $bootTest
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Гейт старта приложения (test-boot.js) не пройден — сборка остановлена.'
+    }
+    Write-Output 'Гейт старта: пройден'
+}
+$lifeTest = Join-Path $clientDir 'tools\test-view-lifecycle.js'
+if (Test-Path -LiteralPath $lifeTest) {
+    & node $lifeTest
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Гейт жизненного цикла экранов не пройден — сборка остановлена.'
+    }
+}
+
 # --- шаг 3: сборка бандла, если попросили ---
 if ($Bundle) {
     Require-Command -Name 'npm' -Hint 'Нужен npm для esbuild/babel (client/package.json).' | Out-Null
@@ -143,12 +161,21 @@ if (Test-Path -LiteralPath $bundleFile) {
 $configPath = Join-Path $pkgDir 'config.xml'
 $configText = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8
 $configText = $configText.Replace('__VERSION__', $Version).Replace('__ORC_HOST__', $allowNavigation)
-Set-Content -LiteralPath $configPath -Value $configText -Encoding UTF8 -NoNewline
+# Пишем UTF-8 БЕЗ BOM: в PowerShell 5.1 «-Encoding UTF8» добавляет BOM, а JSON.parse
+# на BOM падает — клиент не видел ни версию, ни адрес сервера из сборки.
+function Write-Utf8NoBom([string]$Path, [string]$Text, [switch]$NoNewline) {
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    if (-not $NoNewline) { $Text = $Text + "`r`n" }
+    [System.IO.File]::WriteAllText($Path, $Text, $enc)
+    $first = [System.IO.File]::ReadAllText($Path) | Select-Object -First 1
+    if ($first -eq [char]0xFEFF) { throw "BOM попал в $Path — клиент не сможет прочитать файл." }
+}
+Write-Utf8NoBom -Path $configPath -Text $configText -NoNewline
 if ($configText.Contains('__VERSION__') -or $configText.Contains('__ORC_HOST__')) {
     throw 'В config.xml остались неподставленные заглушки — проверьте шаблон.'
 }
 $versionJson = Join-Path $pkgDir 'version.json'
-Set-Content -LiteralPath $versionJson -Encoding UTF8 -Value ('{"version":"' + $Version + '","host":"' + $orcHost + '"}')
+Write-Utf8NoBom -Path $versionJson -Text ('{"version":"' + $Version + '","host":"' + $orcHost + '"}')
 Write-Output "Пакет подготовлен: $pkgDir (allow-navigation $allowNavigation)"
 
 # --- шаг 5: упаковка .wgt ---

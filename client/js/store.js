@@ -43,7 +43,9 @@
       xhr.open('GET', 'version.json', false);
       xhr.send(null);
       if (xhr.status === 200 || xhr.status === 0) {
-        var v = JSON.parse(xhr.responseText);
+        /* PowerShell 5.1 с -Encoding UTF8 пишет BOM, а JSON.parse на BOM падает:
+           без срезания версия и хост из сборки молча терялись (ревью 10, п.9.1). */
+        var v = JSON.parse(String(xhr.responseText).replace(/^\uFEFF/, ''));
         if (v) {
           if (v.version) { clientVersionCache = String(v.version); }
           if (v.host) { clientHostCache = String(v.host); }
@@ -132,12 +134,14 @@
       return { url: url, token: s.token || '' };
     },
 
+    /* setServer(url, token) — сохранить адрес и токен. Явно переданная пустая
+       строка означает «стереть» (раньше пустой ввод молча игнорировался, а тост
+       рапортовал об успехе — ревью 10, п.1.3). */
     setServer: function (url, token) {
       var s = ORC.store.server();
-      return writeJSON(KEYS.SERVER, {
-        url: normalizeServer(typeof url === 'string' && url ? url : s.url),
-        token: typeof token === 'string' && token ? token : s.token
-      });
+      var nextUrl = typeof url === 'string' ? normalizeServer(url) : s.url;
+      var nextToken = typeof token === 'string' ? token : s.token;
+      return writeJSON(KEYS.SERVER, { url: nextUrl, token: nextToken });
     },
 
     isConfigured: function () {

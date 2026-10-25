@@ -250,6 +250,15 @@
   }
 
   /* collectState — что прямо происходит на ТВ (зеркало для панели, docs/12 §5.3). */
+  /* sessionId — id сессии в любом виде: плеер отдаёт строку, старые ответы
+     сервера — объект {id}. Раньше здесь было (session.id || session.session),
+     и для строки в зеркало всегда уходило пустое значение (ревью 10, п.1.2). */
+  function sessionId(session) {
+    if (!session) { return ''; }
+    if (typeof session === 'string') { return session; }
+    return String(session.id || session.session || '');
+  }
+
   function collectState() {
     var session = ORC.player.session() || null;
     var plan = ORC.player.plan() || {};
@@ -259,7 +268,7 @@
     if (session || playerState !== 'idle') {
       play = {
         active: !!session,
-        session: session ? (session.id || session.session || '') : '',
+        session: sessionId(session),
         kind: plan.type || (session && session.type) || '',
         title: (plan.title || session && session.title) || '',
         positionSec: Math.round((ORC.player.position() || 0) * 10) / 10,

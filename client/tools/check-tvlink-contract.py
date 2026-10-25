@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Сверка контракта зеркала ТВ: ключи, которые шлёт клиент, ↔ json-теги Go.
+"""Сверка контракта канала ТВ: поля зеркала (клиент ↔ json-теги Go) и словарь
+команд (KEYMAP клиента ↔ appKeys/appActions Go ↔ кнопки веб-панели).
 
 Зачем: `decodeBody` в API использует `DisallowUnknownFields`, поэтому любое новое
 поле на стороне клиента даст 400 BAD_REQUEST на `POST /api/v1/tv/state` — канал
@@ -65,6 +66,66 @@ def keys_at_depth1(src, start):
     return out
 
 
+# --- словарь команд: три независимых списка одного контракта (docs/08 §12) ---
+
+def js_keymap(js):
+    """KEY_NAMES клиента: {'left': 'LEFT', ...} → {'left', ...} + цифры 0..9,
+    которые клиент обрабатывает отдельной ветвью codeFor()."""
+    m = re.search(r'var KEY_NAMES = \{(.*?)\n  \};', js, flags=re.S)
+    if not m:
+        return set()
+    out = set(re.findall(r"([a-z0-9]+)\s*:", m.group(1)))
+    if "name >= '0' && name <= '9'" in js:
+        out.update(str(d) for d in range(10))
+    return out
+
+
+def go_map(go, name):
+    """appKeys/appActions Go: map[string]bool{...} → множество ключей."""
+    m = re.search(r'var %s = map\[string\]bool\{(.*?)\n\}' % name, go, flags=re.S)
+    if not m:
+        return set()
+    return set(re.findall(r'"([a-z0-9]+)"\s*:', m.group(1)))
+
+
+def panel_keys(panel):
+    """Кнопки пульта в веб-панели: массив строк внутри «Навигация» и соседей."""
+    out = set()
+    for m in re.finditer(r"key\('([a-z0-9]+)'\)", panel):
+        out.add(m.group(1))
+    # KEY_GROUPS: ['Подпись', ['play', 'pause', …]] и PAD: [['up', '▲', …], …]
+    for block in re.finditer(r"\[[^\[\]]*\[((?:'[a-z0-9]+'\s*,\s*)+)", panel):
+        out.update(re.findall(r"'([a-z0-9]+)'", block.group(1)))
+    return out
+
+
+def check_vocabulary(js, go):
+    """Сравнить KEYMAP клиента, appKeys/appActions Go и кнопки панели."""
+    bad = []
+    client = js_keymap(js)
+    keys = go_map(go, 'appKeys')
+    actions = go_map(go, 'appActions')
+    panel = set()
+    panel_path = os.path.join(ROOT, 'web', 'tv.js')
+    if os.path.exists(panel_path):
+        panel = panel_keys(io.open(panel_path, encoding='utf-8').read())
+
+    print('словарь    клиент %-2d · Go appKeys %-2d · панель %-2d'
+          % (len(client), len(keys), len(panel)))
+    only_client = sorted(client - keys)
+    only_go = sorted(keys - client)
+    only_panel = sorted(panel - keys)
+    if only_client:
+        bad.append('KEYMAP клиента содержит %s — appKeys Go отвергнет команду' % only_client)
+    if only_go:
+        bad.append('appKeys Go содержит %s — клиент такую клавишу не понимает' % only_go)
+    if only_panel:
+        bad.append('панель шлёт %s — appKeys Go такой клавиши не знает' % only_panel)
+    if not actions:
+        bad.append('в internal/tvlink нет appActions — контракт действий потерян')
+    return bad
+
+
 def main():
     js = io.open(JS, encoding='utf-8').read()
     go = io.open(GO, encoding='utf-8').read()
@@ -99,12 +160,14 @@ def main():
         if only_go:
             bad.append('%s: Go ждёт %s — клиент не шлёт' % (struct, only_go))
 
+    bad.extend(check_vocabulary(js, go))
+
     for line in bad:
         print('  ПРОБЛЕМА: ' + line)
     if bad:
         print('РАСХОЖДЕНИЙ: %d' % len(bad))
         return 1
-    print('контракт зеркала совпадает')
+    print('контракт зеркала и словарь команд совпадают')
     return 0
 
 

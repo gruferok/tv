@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"orc/internal/config"
 )
 
 // contentTypeFor решает, с каким типом отдаём сегмент ТВ. Не тот тип — и плеер
@@ -50,5 +52,40 @@ func TestCountSegmentsMissingDir(t *testing.T) {
 	// пока ffmpeg не создал первый сегмент.
 	if got := countSegments(filepath.Join(t.TempDir(), "no-such-dir")); got != 0 {
 		t.Fatalf("countSegments(несуществующий) = %d, ожидалось 0", got)
+	}
+}
+
+// TestAuthQuery — токен для AVPlay: пусто при выключенной авторизации, ?token=…
+// при включённой, с экранированием (ревью 10 от 25.10.2026: без токена в URL
+// плеер получал 401 и показывал чёрный экран).
+func TestAuthQuery(t *testing.T) {
+	if got := AuthQuery(nil); got != "" {
+		t.Fatalf("AuthQuery(nil) = %q, ожидалось пусто", got)
+	}
+	cfg := &config.Config{}
+	cfg.Auth.Disabled = true
+	if got := AuthQuery(cfg); got != "" {
+		t.Fatalf("при auth.disabled токен не нужен, получено %q", got)
+	}
+	cfg.Auth.Disabled = false
+	cfg.Auth.Token = "abc123"
+	if got := AuthQuery(cfg); got != "?token=abc123" {
+		t.Fatalf("AuthQuery = %q, ожидалось ?token=abc123", got)
+	}
+}
+
+// TestWithAuthKeepsQuery — ссылка из плейлиста может уже иметь query (TorrServer
+// отдаёт ?id=123): токен обязан дописываться через &, а не затирать параметр.
+func TestWithAuthKeepsQuery(t *testing.T) {
+	p := &Proxy{authQuery: "?token=abc"}
+	if got := p.withAuth("seg-1.ts"); got != "seg-1.ts?token=abc" {
+		t.Fatalf("без query = %q", got)
+	}
+	if got := p.withAuth("video.m3u8?id=7"); got != "video.m3u8?id=7&token=abc" {
+		t.Fatalf("с query = %q", got)
+	}
+	off := &Proxy{}
+	if got := off.withAuth("seg-1.ts"); got != "seg-1.ts" {
+		t.Fatalf("без авторизации ссылку менять нельзя, получено %q", got)
 	}
 }

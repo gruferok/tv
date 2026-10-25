@@ -279,7 +279,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
 		})
-		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8"
+		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
@@ -313,7 +313,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		})
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
-			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID)
+			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg))
 			session.State = "playing"
 			s.persistPlaybackStart(r, session, plan, src.ID)
 			writeJSON(w, http.StatusOK, PlayResponse{
@@ -322,7 +322,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8"
+		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
@@ -527,8 +527,8 @@ func (s *Server) webUI() http.Handler {
 	})
 }
 
-func streamURLFile(host string, port int, sourceID string) string {
-	return "http://" + host + ":" + itoa(port) + "/api/v1/file/" + sourceID
+func streamURLFile(host string, port int, sourceID string, authQuery string) string {
+	return "http://" + host + ":" + itoa(port) + "/api/v1/file/" + sourceID + authQuery
 }
 
 func sourceFromRequest(req PlayRequest) playback.Source {

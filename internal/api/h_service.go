@@ -128,15 +128,22 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.d.Cfg
+	/* Сначала проверяем ВСЁ, потом применяем: раньше files применялись до
+	   проверки playback, и ответ 400 «ничего не сохранено» оставлял изменённые
+	   в памяти корни (ревью 10 от 25.10.2026, п.7.1). */
+	if req.Files != nil && len(req.Files.Roots) == 0 {
+		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
+		return
+	}
+	if req.Playback != nil && (req.Playback.LinkBudgetPercent <= 0 || req.Playback.LinkBudgetPercent > 100) {
+		s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
+		return
+	}
 	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
 	   фоновый колбэк токена паринга ТВ (cmd/orc). */
 	cfg.Begin()
 	defer cfg.End()
 	if req.Files != nil {
-		if len(req.Files.Roots) == 0 {
-			s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
-			return
-		}
 		cfg.Files = *req.Files
 		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
 		if s.d.Files != nil {
@@ -144,10 +151,6 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Playback != nil {
-		if req.Playback.LinkBudgetPercent <= 0 || req.Playback.LinkBudgetPercent > 100 {
-			s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
-			return
-		}
 		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
 		cfg.Playback = *req.Playback
 		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
