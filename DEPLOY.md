@@ -137,13 +137,16 @@ C:\tv\bin\ffmpeg.exe
 C:\tv\bin\ffprobe.exe
 ```
 
-Запуск TorrServer вручную для проверки (порт только на loopback, база — в `data\`):
+Запуск TorrServer вручную для проверки (порт только на loopback, база и конфиг — в `data\`):
 
 ```powershell
-.\bin\torrserver.exe --port 8090 --db .\data\torrserver.db
+.\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver
 # проверить, что слушает только loopback:
 netstat -ano | findstr :8090        # ожидается 127.0.0.1:8090
 ```
+
+Флаги — из справки самого TorrServer (`torrserver.exe --help`): порт `--port/-p`, адрес
+`--ip/-i`, каталог базы и конфига **`--path/-d`**. Флага `--db` у TorrServer нет.
 
 Важно: **orc не запускает TorrServer сам** (в этой версии). Автозапуск делает служба `torrserver`
 из `tools\install-services.ps1` (шаг 10) или запуск вручную. Пока TorrServer не поднят,
@@ -426,7 +429,7 @@ cd C:\tv
 | `не удалось открыть лог`/`порт 8000 занят` | порт занят другой программой | `Get-NetTCPConnection -LocalPort 8000 \| Select OwningProcess`, освободить порт; занявший процесс — `Get-Process -Id <PID>` |
 | `конфиг невалиден: …` при старте | правка JSON со синтаксической ошибкой / пустой `dns.allowCidr` | проверить файл (например `Get-Content … \| ConvertFrom-Json`), исправить поле из сообщения |
 | `предупреждение: неизвестные поля` | в конфиге лишний ключ | опечатка в имени поля; сверить с `config\orc.config.example.json` |
-| `health` 503, `torrserver: down` | TorrServer не запущен / другой порт / неверный пароль | запустить `bin\torrserver.exe --port 8090 --db .\data\torrserver.db`; сверить `torrserver.pass` |
+| `health` 503, `torrserver: down` | TorrServer не запущен / другой порт / неверный пароль | запустить `bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver`; сверить `torrserver.pass` |
 | `health` даёт `dns: unknown`, `core: unknown` | так и должно быть в Sprint 1 | ничего не делать, это Sprint 6 |
 | `401 AUTH_FAILED` на API | нет/неверный токен | `--gen-token`, затем заголовок `Authorization: Bearer <токен>` (или `?token=` в GET) |
 | 424 `SOURCE_NOT_READY` / `TORRENT_NO_PIECES` | у раздачи ещё нет пиров/начальных кусков | подождать, включить preload; проверить сиды раздачи |

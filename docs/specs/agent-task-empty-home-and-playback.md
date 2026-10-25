@@ -89,9 +89,11 @@ $LASTEXITCODE
 
 ## 4. Поднять TorrServer (без него раздачи и торренты недоступны)
 
-Сначала — факты «как есть»:
+Сначала — факты «как есть» (включая версию бинарника и его справку — они нужны в отчёте):
 
 ```powershell
+.\bin\torrserver.exe --version 2>&1 | Tee-Object "$run\04-version.txt"
+.\bin\torrserver.exe --help    2>&1 | Out-File "$run\04-help.txt" -Encoding utf8
 Get-Service torrserver -ErrorAction SilentlyContinue |
   Select-Object Name, Status, StartType | Format-List | Out-File "$run\04-svc-before.txt"
 netstat -ano | findstr :8090 | Tee-Object "$run\04-netstat-before.txt"
@@ -115,8 +117,12 @@ Start-Sleep -Seconds 3
 PowerShell** и оставить его открытым:
 
 ```powershell
-Start-Process powershell -ArgumentList '-NoExit','-Command','cd ''<папка репозитория>''; .\bin\torrserver.exe --port 8090 --db .\data\torrserver.db'
+Start-Process powershell -ArgumentList '-NoExit','-Command','cd ''<папка репозитория>''; .\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver'
 ```
+
+Флаги проверены по справке TorrServer (`--help`): порт — `--port`, адрес — `--ip`,
+каталог базы и конфига — **`--path`** (он же `-d`). Флага `--db` не существует: с ним
+процесс не стартует, и это выглядело бы как «TorrServer не запускается».
 
 Проверка после запуска (повторить):
 
@@ -178,13 +184,13 @@ Start-Process powershell -ArgumentList '-NoExit','-Command','cd ''<папка р
 $cfg   = Get-Content .\config\orc.config.json -Raw | ConvertFrom-Json
 $token = $cfg.auth.token
 $h     = @{}
-if ($token) { $h['Authorization'] = "Bearer $token" }
+if ($token) { $h['Authorization'] = "Bearer $token" }   # при auth.disabled заголовок не нужен
 
 # что сервер знает про папки и каталог
-curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/v1/config |
-  Out-File "$run\06-config.json" -Encoding utf8
-curl.exe -s -H "Authorization: Bearer $token" http://127.0.0.1:8000/api/v1/home |
-  Out-File "$run\06-home.json" -Encoding utf8
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/config -Headers $h |
+  ConvertTo-Json -Depth 8 | Out-File "$run\06-config.json" -Encoding utf8
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/home -Headers $h |
+  ConvertTo-Json -Depth 8 | Out-File "$run\06-home.json" -Encoding utf8
 
 # повторный скан (roots пустой = «взять сохранённые папки»)
 $scan = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/library/scan `
@@ -196,8 +202,9 @@ Invoke-RestMethod -Uri ("http://127.0.0.1:8000/api/v1/jobs/" + $scan.jobId) -Hea
 ```
 
 Что должно быть в `06-job.json`: `"state":"done"`, в `result` — `"files"` больше нуля,
-`"sources"` больше нуля, `"roots"` содержит твои папки. Если `"state":"failed"` — приложить файл,
-это и есть факт для разработчика.
+`"sources"` больше нуля, `"roots"` содержит твои папки. Если `"state":"failed"` — причина лежит
+в поле `"message"` (например «не заданы папки для сканирования»): приложить файл, это и есть факт
+для разработчика.
 
 ## 7. Проверить воспроизведение локального файла (API)
 
@@ -221,7 +228,7 @@ $play | ConvertTo-Json -Depth 6 | Out-File "$run\07_play_response.json" -Encodin
 $play.session; $play.stream; $play.mode
 ```
 
-Ожидается: `mode` = `direct` или `transcode`, `stream` — адрес вида
+Ожидается: `mode` = `direct`, `remux` или `transcode`, `stream` — адрес вида
 `http://<IP ПК>:8002/api/v1/file/f_…?token=…` или `…:8001/api/v1/hls/…/master.m3u8`.
 
 Проверить, что поток реально отдаётся (первые 200 КБ):
@@ -255,10 +262,9 @@ $sdbp  = ((Get-Content .\tools\tv.env | Where-Object { $_ -match '^SDB_PORT=' })
 if (-not $sdbp) { $sdbp = '26101' }
 "$tvip`:$sdbp" | Tee-Object "$run\08-tvaddr.txt"
 
-# пересобрать и поставить клиент (только если приложение на ТВ старое)
-.\tools\build-client.ps1 -Version 1.0.1
-.\tools\deploy.ps1
-sdb connect ($tvip + ':' + $sdbp)
+# пересобрать и поставить клиент (только если приложение на ТВ старое):
+# deploy.ps1 сам собирает .wgt (-Build), сам подключается к ТВ и запускает приложение
+.\tools\deploy.ps1 -Build -Version 1.0.1
 ```
 
 Дальше — вручную с пульта, приложение `Jellyfin01` (ярлык на ТВ):

@@ -82,7 +82,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
    без этого у файла нет id, кнопка «на ТВ» не работает, а «Продолжить»/«История» остаются пустыми.
    Кнопка «Проверить» показывает: сколько папок, сколько файлов в каталоге, состояние TorrServer.
 5. **TorrServer:** служба `torrserver` (`tools\install-services.ps1 -TorrServerPath .\bin\torrserver.exe`)
-   или ручной запуск `.\bin\torrserver.exe --port 8090 --db .\data\torrserver.db`.
+   или ручной запуск `.\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver`.
    Проверка: `curl.exe -s http://127.0.0.1:8090/echo`. Пока он не поднят, на ТВ раздачи недоступны,
    и приложение пишет об этом прямо («TorrServer не запущен на ПК»), а не «внутренняя ошибка».
 
@@ -193,7 +193,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 | **«Файлы» пустые, «нет идентификатора»** | папки не сохранены или скан не запускался: файл не в каталоге, значит `/play` его не находит | морда → «Файлы» → «Сохранить папки» → «Пересканировать»; на ТВ в «Файлах» нажать GREEN (пересканировать папку) |
 | **«Продолжить»/«История» пустые после просмотра** | запись истории без `media_item_id` (торрент-сессии до правки) | обновить сервер до текущей сборки: торрент-сессии теперь тоже заводятся в каталоге; проверить `data\library.db` → таблица `playback` |
 | **Роутер перезагрузился / раздал адреса заново** | IP ПК изменился (если он был не закреплён) → ТВ смотрит в никуда | закрепить IP ПК в роутере; проверить `net/status`; при смене адреса — поправить шлюз/DNS на ТВ |
-| **TorrServer упал / не отвечает** | потоки рвутся, `/health` жёлтый (`degraded`), на ТВ «TorrServer не запущен на ПК» | сам orc TorrServer **не запускает**. Если служба `torrserver` установлена (`install-services.ps1`), её поднимает восстановление после сбоя Windows (≤5 с): `Get-Service torrserver`, `Start-Service torrserver`. Если службы нет — запустить вручную: `.\bin\torrserver.exe --port 8090 --db .\data\torrserver.db`. Логи: `logs\torrserver.log` (служба) или консоль ручного запуска |
+| **TorrServer упал / не отвечает** | потоки рвутся, `/health` жёлтый (`degraded`), на ТВ «TorrServer не запущен на ПК» | сам orc TorrServer **не запускает**. Если служба `torrserver` установлена (`install-services.ps1`), её поднимает восстановление после сбоя Windows (≤5 с): `Get-Service torrserver`, `Start-Service torrserver`. Если службы нет — запустить вручную: `.\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver`. Логи: `logs\torrserver.log` (служба) или консоль ручного запуска |
 | **Упал/перезапустился orc** | ТВ на пару секунд теряет сервер; маршрутизация кратко отключается (fail-closed) | служба Windows перезапускает автоматически (`restart on failure`); проверить `Get-Service orc` и `logs/orc-<дата>.log` |
 
 ---

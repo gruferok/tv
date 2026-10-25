@@ -146,7 +146,9 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 			if mode != "full" && s.st != nil {
 				// Уже в каталоге и файл не менялся — не трогаем строки: повторный
 				// скан большой библиотеки иначе пишет тысячи одинаковых UPDATE.
-				if prev, perr := s.st.Media.SourceByPath(ctx, path); perr == nil &&
+				// missing=1 (файл когда-то пропадал) — перезаписываем: иначе запись
+				// навсегда осталась бы скрытой в «полке» и на «Главной».
+				if prev, perr := s.st.Media.SourceByPath(ctx, path); perr == nil && !prev.Missing &&
 					prev.Size == info.Size() && prev.MTime.Equal(info.ModTime().UTC()) {
 					res.Unchanged++
 					return nil

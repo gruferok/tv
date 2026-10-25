@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"orc/internal/fsmedia"
 	"orc/internal/store"
@@ -153,11 +154,21 @@ func (s *Server) homeItemFromPlayback(ctx context.Context, p store.Playback) Hom
 	return item
 }
 
+// homeProbeTimeout — сколько «Главная» ждёт TorrServer.
+//
+// Экран не должен висеть из-за чужого процесса: если TorrServer завис (порт
+// открыт, ответа нет), клиентский таймаут 20 с на ТВ выглядел бы как «Главная
+// не грузится». Отказ в соединении приходит мгновенно, так что короткий срок
+// ничего не ухудшает.
+const homeProbeTimeout = 2500 * time.Millisecond
+
 // homeTorrents — активные раздачи TorrServer.
 func (s *Server) homeTorrents(ctx context.Context, limit int) []HomeItem {
 	if s.d.Torrent == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, homeProbeTimeout)
+	defer cancel()
 	list, err := s.d.Torrent.List(ctx)
 	if err != nil {
 		// Мотор не отвечает — причина уйдёт в Status.Hints, полки не будет.
@@ -235,6 +246,8 @@ func (s *Server) torrentState(ctx context.Context) string {
 	if s.d.Torrent == nil {
 		return "unknown"
 	}
+	ctx, cancel := context.WithTimeout(ctx, homeProbeTimeout)
+	defer cancel()
 	if err := s.d.Torrent.Health(ctx); err == nil {
 		return "ok"
 	}

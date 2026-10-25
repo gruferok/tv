@@ -22,7 +22,9 @@ import (
 // Возвращает пустые строки, если хранилище недоступно — воспроизведение из-за
 // этого ломаться не должно.
 func (s *Server) registerTorrentSource(ctx context.Context, info torrent.Info, fileID int) (mediaID, sourceID string) {
-	if s.d.Store == nil {
+	if s.d.Store == nil || fileID <= 0 {
+		// fileIndex=0 у TorrServer — «файл не выбран»: такую запись нельзя
+		// возобновить, поэтому в каталог её не пишем вовсе.
 		return "", ""
 	}
 	file := torrent.FileInfo{}

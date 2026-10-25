@@ -383,6 +383,7 @@
     state.token = $('token').value.trim();
     loadSchema();
     loadTorrents();
+    loadRoots();
     loadFiles($('path').value.trim());
     toast('Токен сохранён', 'ok');
   });
@@ -457,7 +458,13 @@
     return api('/api/v1/config').then(function (cfg) {
       renderRoots(cfg);
       return cfg;
-    }, function (e) { fail('не удалось прочитать конфиг', e); });
+    }, function (e) {
+      /* 401 — токен ещё не введён (или введён неверный): это не ошибка морды,
+         а обычное состояние первого запуска. Тост здесь только мешал бы. */
+      if (e && e.code === 'AUTH_FAILED') { return null; }
+      fail('не удалось прочитать конфиг', e);
+      return null;
+    });
   }
 
   on('roots-save', 'click', function () {
