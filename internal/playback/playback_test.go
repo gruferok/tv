@@ -68,8 +68,8 @@ func TestDecideHeartbeatHealthy(t *testing.T) {
 
 func TestRegistrySessionLifecycle(t *testing.T) {
 	reg := NewRegistry(nil)
-	// New сам выставляет состояние «starting» и генерацию 1 — это его работа,
-	// поэтому проверяем только то, что сессия появилась и доступна по id.
+	// New сам выставляет состояние «starting» и обнуляет generation — это его
+	// работа, поэтому проверяем только то, что сессия появилась и доступна по id.
 	s := reg.New(Session{ID: "s_1", Mode: ModeDirect})
 	if s == nil || s.ID != "s_1" {
 		t.Fatalf("New вернул %+v", s)
