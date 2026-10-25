@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"orc/internal/config"
 )
@@ -77,19 +78,45 @@ func TestMax64Int(t *testing.T) {
 // listBody отдаётся на action=list, getBody — на action=get; счётчики
 // позволяют проверить, что лишних запросов клиент не делает.
 type fakeTorrServer struct {
-	gets   int32
-	adds   int32
-	rems   int32
-	drops  int32
-	ffps   int32
-	listFn func() string
-	getFn  func(hash string) (string, int)
-	addFn  func() string
+	gets    int32
+	adds    int32
+	rems    int32
+	drops   int32
+	ffps    int32
+	streams int32
+	plays   int32
+	// lastStreamQuery/lastPlayRange — что клиент реально прислал в
+	// preload-запросе и в прямой отдаче (проверяют тесты preload/StreamFile).
+	lastStreamQuery atomic.Value // string
+	lastPlayRange   atomic.Value // string
+	listFn          func() string
+	getFn           func(hash string) (string, int)
+	addFn           func() string
 }
 
 func (f *fakeTorrServer) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/stream" {
+			// Настоящий preload мотора: 200 без тела, когда кэш прогрет.
+			atomic.AddInt32(&f.streams, 1)
+			f.lastStreamQuery.Store(r.URL.RawQuery)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/play/") {
+			atomic.AddInt32(&f.plays, 1)
+			f.lastPlayRange.Store(r.Header.Get("Range"))
+			if strings.Contains(r.URL.Path, "missing") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "video/x-matroska")
+			w.Header().Set("Content-Range", "bytes 10-19/100")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, "0123456789")
+			return
+		}
 		if r.URL.Path != "/torrents" && !strings.HasPrefix(r.URL.Path, "/ffp/") {
 			// Служебные пути форка (/gst/remove и т.п.) штатный TorrServer не
 			// знает — 404 без тела, клиент обязан это переживать молча.
@@ -153,6 +180,16 @@ func TestListParsesRealTorrServerShape(t *testing.T) {
 				`"total_peers":12,"active_peers":9,"loaded_size":500,"torrent_size":1000},` +
 				`{"hash":"bbb","title":"Стоит","stat":3,"stat_string":"Torrent working"}]`
 		},
+		// Живой список касается и рабочих раздач (удержание в памяти мотора):
+		// get отвечает теми же числами, что и list.
+		getFn: func(hash string) (string, int) {
+			if hash == "bbb" {
+				return `{"hash":"bbb","title":"Стоит","stat":3,"stat_string":"Torrent working"}`, 200
+			}
+			return `{"hash":"aaa","title":"Качается","stat":3,"stat_string":"Torrent working",` +
+				`"download_speed":2048.7,"upload_speed":512.25,"connected_seeders":7,` +
+				`"total_peers":12,"active_peers":9,"loaded_size":500,"torrent_size":1000}`, 200
+		},
 	}
 	c := newFakeClient(t, f)
 	list, err := c.List(context.Background())
@@ -177,15 +214,20 @@ func TestListParsesRealTorrServerShape(t *testing.T) {
 	if list[0].InDB || list[1].InDB {
 		t.Errorf("рабочие раздачи помечены inDb: %v/%v", list[0].InDB, list[1].InDB)
 	}
-	if got := atomic.LoadInt32(&f.gets); got != 0 {
-		t.Errorf("action=get вызван %d раз для рабочих раздач, ожидалось 0", got)
+	// Обе рабочие раздачи «тронуты» через get ровно по разу: без этого
+	// мотор выгрузил бы их за TorrentDisconnectTimeout=30 с, и «Загрузки»
+	// снова показали бы stat=5 с нулями (полевой разбор 25.10.2026).
+	if got := atomic.LoadInt32(&f.gets); got != 2 {
+		t.Errorf("action=get вызван %d раз для двух рабочих раздач, ожидалось 2 (удержание в памяти)", got)
 	}
 }
 
 // TestListActivatesTorrentsInDB — раздача «только в БД» (stat 5) не должна
 // выглядеть мёртвой: клиент просит мотор её поднять (action=get, ответ —
-// один объект) и отдаёт настоящие числа, не трогая уже поднятые раздачи.
-// Повторный опрос сразу после первого мотор не дёргает (дроссель), Stats — тоже.
+// один объект) и отдаёт настоящие числа. Уже поднятые раздачи тот же get
+// удерживает в памяти мотора (иначе выгрузятся за 30 с и снова станут
+// нулями). Повторный опрос сразу после первого мотор не дёргает (дроссель),
+// Stats — тоже.
 func TestListActivatesTorrentsInDB(t *testing.T) {
 	f := &fakeTorrServer{
 		listFn: func() string {
@@ -194,6 +236,10 @@ func TestListActivatesTorrentsInDB(t *testing.T) {
 				`"download_speed":2048,"connected_seeders":5,"total_peers":6,"loaded_size":40,"torrent_size":100}]`
 		},
 		getFn: func(hash string) (string, int) {
+			if hash == "bbb" {
+				return `{"hash":"bbb","title":"Качается","stat":3,"stat_string":"Torrent working",` +
+					`"download_speed":2048,"connected_seeders":5,"total_peers":6,"loaded_size":40,"torrent_size":100}`, 200
+			}
 			return `{"hash":"aaa","title":"В базе","stat":3,"stat_string":"Torrent working",` +
 				`"download_speed":1024.5,"connected_seeders":7,"total_peers":9,` +
 				`"loaded_size":10,"torrent_size":100,"file_stats":[{"id":1,"path":"a.mkv","length":100}]}`, 200
@@ -220,8 +266,8 @@ func TestListActivatesTorrentsInDB(t *testing.T) {
 	if list[1].Seeds != 5 || list[1].DownBPS != 2048 || list[1].Progress != 0.4 {
 		t.Errorf("обычная раздача испорчена: seeds=%d down=%d progress=%v", list[1].Seeds, list[1].DownBPS, list[1].Progress)
 	}
-	if got := atomic.LoadInt32(&f.gets); got != 1 {
-		t.Fatalf("action=get вызван %d раз, ожидался ровно 1 (только для stat 5)", got)
+	if got := atomic.LoadInt32(&f.gets); got != 2 {
+		t.Fatalf("action=get вызван %d раз, ожидалось 2 (подъём stat5 + удержание рабочей)", got)
 	}
 
 	// Дроссель: немедленный повторный опрос не должен снова дёргать мотор —
@@ -229,8 +275,8 @@ func TestListActivatesTorrentsInDB(t *testing.T) {
 	if _, err := c.List(context.Background()); err != nil {
 		t.Fatalf("повторный List: %v", err)
 	}
-	if got := atomic.LoadInt32(&f.gets); got != 1 {
-		t.Errorf("дроссель поднятия не работает: action=get вызван %d раз за два опроса, ожидался 1", got)
+	if got := atomic.LoadInt32(&f.gets); got != 2 {
+		t.Errorf("дроссель касаний не работает: action=get вызван %d раз за два опроса, ожидалось 2", got)
 	}
 
 	// Stats не должен ждать добора: это агрегат для /health, его опрашивают часто.
@@ -320,24 +366,75 @@ func TestAddParsesAddResponse(t *testing.T) {
 	}
 }
 
-// TestPreloadActivatesViaGet — «поднять раздачу» по OK на ТВ: сначала get
-// (он запускает подъём из БД), и отсутствие /ffp на штатном TorrServer
-// не превращает preload в ошибку.
-func TestPreloadActivatesViaGet(t *testing.T) {
+// TestPreloadStartsEnginePreload — «поднять раздачу» по OK на ТВ и
+// автопрогрев после добавления: Preload обязан не только поднять раздачу
+// через get, но и запустить НАСТОЯЩИЙ preload мотора
+// (/stream?link=…&index=…&preload) — без читателя поднятая раздача куски
+// не тянет, и «Загрузки» на стенде оставались нулями (полевой разбор
+// 25.10.2026). /ffp больше не дёргается; fileId=0 выбирает крупнейший файл.
+func TestPreloadStartsEnginePreload(t *testing.T) {
 	f := &fakeTorrServer{
 		getFn: func(hash string) (string, int) {
-			return `{"hash":"aaa","stat":5,"stat_string":"Torrent in db"}`, 200
+			return `{"hash":"aaa","stat":3,"file_stats":[` +
+				`{"id":1,"path":"sample.mkv","length":10},` +
+				`{"id":2,"path":"film.mkv","length":9000}]}`, 200
 		},
 	}
 	c := newFakeClient(t, f)
-	if err := c.Preload(context.Background(), "aaa", 1, 30); err != nil {
-		t.Fatalf("Preload: %v (404 от /ffp не должен быть ошибкой)", err)
+	if err := c.Preload(context.Background(), "aaa", 0, 30); err != nil {
+		t.Fatalf("Preload: %v", err)
 	}
 	if got := atomic.LoadInt32(&f.gets); got != 1 {
 		t.Errorf("Preload не поднял раздачу: action=get вызван %d раз, ожидался 1", got)
 	}
-	if got := atomic.LoadInt32(&f.ffps); got != 1 {
-		t.Errorf("Preload(fileId=1): /ffp вызван %d раз, ожидался 1 (прогрев лучшим усилием)", got)
+	// Preload-запрос уходит в фоне — ждём его с дедлайном, а не наугад.
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&f.streams) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := atomic.LoadInt32(&f.streams); got != 1 {
+		t.Fatalf("preload мотора вызван %d раз, ожидался 1: без /stream мотор не качает", got)
+	}
+	q, _ := f.lastStreamQuery.Load().(string)
+	if !strings.Contains(q, "link=aaa") || !strings.Contains(q, "index=2") || !strings.Contains(q, "preload") {
+		t.Errorf("preload-запрос не тот: %q, ожидалось link=aaa&index=2 (крупнейший файл)&preload", q)
+	}
+	if got := atomic.LoadInt32(&f.ffps); got != 0 {
+		t.Errorf("Preload дёрнул /ffp %d раз: прогрев — дело /stream, не ffprobe", got)
+	}
+}
+
+// TestStreamFilePassesRange — прямая отдача «смотреть, пока качается»:
+// клиент пробрасывает Range в /play мотора и возвращает поток как есть;
+// неизвестный хэш — ErrNotFound, а не висящий ответ.
+func TestStreamFilePassesRange(t *testing.T) {
+	f := &fakeTorrServer{}
+	c := newFakeClient(t, f)
+	hdr := http.Header{}
+	hdr.Set("Range", "bytes=10-19")
+	resp, err := c.StreamFile(context.Background(), "aaa", 2, hdr)
+	if err != nil {
+		t.Fatalf("StreamFile: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Errorf("StreamFile: статус %d, ожидался 206", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Range"); got != "bytes 10-19/100" {
+		t.Errorf("StreamFile: Content-Range %q, ожидался проброс от мотора", got)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "0123456789" {
+		t.Errorf("StreamFile: тело %q err=%v, ожидался поток мотора без изменений", body, err)
+	}
+	if got, _ := f.lastPlayRange.Load().(string); got != "bytes=10-19" {
+		t.Errorf("мотор получил Range %q, ожидался «bytes=10-19» от ТВ", got)
+	}
+	if _, err := c.StreamFile(context.Background(), "missing", 1, http.Header{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("StreamFile(missing): err=%v, ожидался ErrNotFound", err)
+	}
+	if _, err := c.StreamFile(context.Background(), "aaa", 0, http.Header{}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("StreamFile(fileId=0): err=%v, ожидался ErrNotFound (файл не выбран)", err)
 	}
 }
 

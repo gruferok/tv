@@ -382,14 +382,16 @@
     });
   }
 
-  function loadTorrents() {
+  function loadTorrents(quiet) {
     return api('/api/v1/torrents').then(function (data) {
       /* docs/08 §4: ответ — массив раздач (итоговые скорости считаем на месте). */
       state.torrents = data && data.length !== undefined ? data : (data.torrents || []);
       renderTorrents();
     }).catch(function (e) {
       if (e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
-      else { fail('не удалось получить раздачи', e); }
+      /* Фоновый опрос (quiet) не тостит каждые 3 с, если orc перезапускается:
+         статус-строка честнее и не забивает экран. */
+      else if (!quiet) { fail('не удалось получить раздачи', e); }
     });
   }
 
@@ -619,6 +621,10 @@
     setInterval(buildTicker, 5000);
     setInterval(loadHealth, 15000);
     loadSchema().then(function () { return loadTorrents(); });
+    /* Живые цифры раздач: без периодического перезапроса панель навсегда
+       показывала снимок первого ответа (нули поднятия из БД), а тикер лишь
+       перерисовывал те же числа. Период как у ТВ — 3 с. */
+    setInterval(function () { loadTorrents(true); }, 3000);
     loadRoots();
     loadFiles('');
     loadClientLog();

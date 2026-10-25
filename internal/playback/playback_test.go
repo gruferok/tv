@@ -37,6 +37,19 @@ func TestDecideHeartbeatDirectWithDrops(t *testing.T) {
 	}
 }
 
+// Торрент, который ещё качается, буферизует из-за роя: переключение режима
+// куски не ускорит, но уведёт рабочий direct на GST-путь (полевой разбор
+// 25.10.2026). Дропы кадров при этом по-прежнему переключают: это декодер.
+func TestDecideHeartbeatTorrentBufferingStays(t *testing.T) {
+	s := &Session{Mode: ModeDirect, SourceType: "torrent", State: "buffering", Generation: 9}
+	if d := DecideHeartbeat(s, 0.5, 0); d.Action != "none" {
+		t.Fatalf("торрент + буферизация: %+v, ожидалось none (ждём рой в том же режиме)", d)
+	}
+	if d := DecideHeartbeat(s, 5, 3); d.Action != "switch_mode" || d.Mode != ModeRemux {
+		t.Fatalf("торрент + дропы: %+v, ожидалось переключение на remux", d)
+	}
+}
+
 func TestDecideHeartbeatRemuxSmallBuffer(t *testing.T) {
 	s := &Session{Mode: ModeRemux, Generation: 1}
 	d := DecideHeartbeat(s, 0.5, 0)

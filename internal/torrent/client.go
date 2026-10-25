@@ -5,6 +5,8 @@
 //
 //	POST /torrents            — действия list/get/add/rem/drop (JSON-тело)
 //	POST /torrent/upload      — загрузка .torrent-файла
+//	GET  /play/<hash>/<id>    — прямая потоковая отдача файла (Range; качает по мере чтения)
+//	GET  /stream?link=<hash>&index=<id>&preload — настоящий preload кусков в кэш мотора
 //	GET  /ffp/<hash>/<id>     — ffprobe по файлу раздачи (статус — GET /ffp/status)
 //	GET  /gst/<hash>/master.m3u8, video.m3u8, seg/*, subs/*, heartbeat
 //	GET/POST /gst/settings, /settings, /storage/settings
@@ -29,7 +31,17 @@
 //     JSON просто нет.
 //   - поднятие раздачи из БД асинхронно: GetTorrent для stat=5 СРАЗУ отдаёт
 //     статус из БД (нули) и только в фоне создаёт раздачу в моторе
-//     (server/torr/apihelper.go) — настоящие скорости видны со следующего опроса.
+//     (server/torr/apihelper.go) — настоящие скорости видны со следующего опроса;
+//   - мотор ВЫГРУЖАЕТ раздачу из памяти по TorrentDisconnectTimeout (по
+//     умолчанию и при ноле — 30 с; server/settings/btsets.go): раздача без
+//     читателей, которую никто не «трогает», снова становится stat=5 с нулями.
+//     Поэтому живой список (activate) касается КАЖДОЙ раздачи через Get не
+//     реже listActivateMinInterval — GetTorrent сдвигает срок отключения;
+//   - поднятая, но не читаемая раздача ничего НЕ качает: куски тянут только
+//     читатель (/play, /stream) и preload. Настоящий preload запускается
+//     запросом /stream?link=<hash>&index=<id>&preload (server/web/api/stream.go →
+//     torr.Preload): он качает PreloadCache% кэша мотора и держит раздачу
+//     живой, пока идёт. Объём управляется настройками самого TorrServer.
 //
 // Контракт завернут в интерфейс Engine: при смене торрент-мотора меняется только этот пакет.
 package torrent
@@ -65,16 +77,19 @@ var ErrNotReady = errors.New("раздача ещё не готова")
 const statInDB = 5
 
 const (
-	// listActivateWorkers — сколько раздач поднимаем из БД одновременно.
+	// listActivateWorkers — сколько раздач трогаем через Get одновременно.
 	listActivateWorkers = 4
 	// listActivateTimeout — общий бюджет на добор статусов в одном List.
 	listActivateTimeout = 3 * time.Second
-	// listActivateMinInterval — минимальный интервал между попытками поднять
-	// одну и ту же раздачу из БД. Панель и ТВ опрашивают список раз в 3 с;
-	// без дросселя каждый опрос дёргал бы мотор по всем раздачкам из БД и
-	// бесконечно продлевал им жизнь в памяти (GetTorrent сдвигает срок
-	// отключения), хотя поднятие асинхронно и результат виден не сразу.
-	listActivateMinInterval = 30 * time.Second
+	// listActivateMinInterval — минимальный интервал между Get одной раздачи
+	// из живого списка. ОБЯЗАН быть заметно меньше TorrentDisconnectTimeout
+	// мотора (по умолчанию 30 с): иначе раздача без читателей успевает
+	// выгрузиться из памяти между касаниями, и «Загрузки» вечно показывают
+	// stat=5 и нули — это был корень полевого бага «скорость не
+	// показывается и не увеличивается» (полевой разбор 25.10.2026,
+	// docs/specs/review-2026-10-25-live-downloads.md). Панель и ТВ
+	// опрашивают список раз в 3 с, значит касание уходит раз в ~6 с.
+	listActivateMinInterval = 5 * time.Second
 )
 
 // ErrNotRunning — TorrServer не слушает свой порт (запущен ли вообще?).
@@ -138,6 +153,11 @@ type Engine interface {
 	// FetchRaw отдаёт сырое содержимое пути TorrServer (использует HLS-прокси:
 	// /gst/<hash>/video.m3u8, /gst/<hash>/seg/..., субтитры).
 	FetchRaw(ctx context.Context, path string) ([]byte, error)
+	// StreamFile открывает прямую потоковую отдачу файла раздачи
+	// (/play/<hash>/<id>) с пробросом заголовков Range/If-Range из header.
+	// Тело ответа закрывает вызывающий. Это путь «смотреть, пока качается»
+	// для режима direct: работает на штатном TorrServer без GST.
+	StreamFile(ctx context.Context, hash string, fileID int, header http.Header) (*http.Response, error)
 }
 
 // Stats — агрегат для /health и экрана «Загрузки».
@@ -155,16 +175,24 @@ type Client struct {
 	user string
 	pass string
 	hc   *http.Client
-	lg   *log.Logger
+	// streamHC — клиент без суммарного таймаута: потоковая отдача фильма и
+	// preload живут минутами-часами, общий Timeout=20с их обрубал бы.
+	streamHC *http.Client
+	lg       *log.Logger
 
 	mu    sync.RWMutex
 	lastOK time.Time
 	fails int
 
-	// actLast — когда последний раз просили мотор поднять раздачу из БД
-	// (дроссель listActivateMinInterval, см. activate).
+	// actLast — когда последний раз касались раздачи через Get из живого
+	// списка (дроссель listActivateMinInterval, см. activate).
 	actMu   sync.Mutex
 	actLast map[string]time.Time
+
+	// preloads — идущие сейчас preload'ы («hash|fileID»): повторный вызов
+	// Preload для того же файла не должен плодить второй читатель мотора.
+	preloadMu sync.Mutex
+	preloads  map[string]bool
 }
 
 // New создаёт клиент. Адрес обязан быть loopback (проверяем — это часть контура безопасности).
@@ -180,20 +208,23 @@ func New(cfg config.TorrServer, lg *log.Logger) (*Client, error) {
 	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		return nil, fmt.Errorf("torrent: TorrServer должен слушать loopback, а не %q (docs/06 §7)", host)
 	}
+	tr := &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	return &Client{
 		base: "http://" + addr,
 		user: cfg.User,
 		pass: cfg.Pass,
 		hc: &http.Client{
-			Timeout: 20 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        32,
-				MaxIdleConnsPerHost: 16,
-				IdleConnTimeout:     90 * time.Second,
-			},
+			Timeout:   20 * time.Second,
+			Transport: tr,
 		},
-		lg:      lg,
-		actLast: make(map[string]time.Time),
+		streamHC: &http.Client{Transport: tr},
+		lg:       lg,
+		actLast:  make(map[string]time.Time),
+		preloads: make(map[string]bool),
 	}, nil
 }
 
@@ -387,7 +418,9 @@ func (c *Client) waitMeta(ctx context.Context, hash string) (Info, error) {
 // просим поднять запросом action=get: GetTorrent в фоне создаёт раздачу в
 // моторе, и СО СЛЕДУЮЩЕГО опроса list отдаёт настоящие скорости, сиды и пиры
 // (первый get асинхронен и сам ещё отвечает статусом из БД — поэтому в этом
-// ответе честно оставляем InDB=true). Ошибка добора не портит список.
+// ответе честно оставляем InDB=true). Поднятые раздачи тем же Get удерживаем
+// в памяти (мотор выгружает нечитаемые за TorrentDisconnectTimeout=30 с).
+// Ошибка добора не портит список.
 func (c *Client) List(ctx context.Context) ([]Info, error) {
 	return c.list(ctx, true)
 }
@@ -404,35 +437,40 @@ func (c *Client) list(ctx context.Context, activate bool) ([]Info, error) {
 		return nil, err
 	}
 	out := make([]Info, 0, len(torrents))
-	var pending []int
 	for _, t := range torrents {
 		out = append(out, convertInfo(t))
-		if t.Stat == statInDB {
-			pending = append(pending, len(out)-1)
-		}
 	}
-	if activate && len(pending) > 0 {
+	if activate && len(out) > 0 {
+		// Касаемся КАЖДОЙ раздачи, а не только stat=5: поднятая в прошлый
+		// опрос раздача без читателей выгрузится по TorrentDisconnectTimeout
+		// (30 с) и снова станет нулями из БД. Пока «Загрузки» открыты, мотор
+		// обязан держать раздачи живыми — это и даёт ненулевые пиры/сиды.
+		pending := make([]int, 0, len(out))
+		for i := range out {
+			pending = append(pending, i)
+		}
 		c.activate(ctx, out, pending)
 	}
 	return out, nil
 }
 
-// activate поднимает в моторе раздачи, лежащие только в БД (stat=5), и подменяет
-// их нулевые состояния настоящими.
+// activate касается раздач через Get: лежащие только в БД (stat=5) это
+// поднимает в мотор, уже поднятым — продлевает жизнь в памяти
+// (TorrentDisconnectTimeout мотора по умолчанию 30 с, см. шапку пакета).
 //
 // Ограничения выбраны так, чтобы «Загрузки» не ждали мотор:
 //   - не больше listActivateWorkers запросов одновременно;
 //   - общий бюджет listActivateTimeout на весь добор (панель опрашивает список
 //     раз в несколько секунд, зависать на нём нельзя);
-//   - одну раздачу просим поднять не чаще listActivateMinInterval: поднятие в
-//     TorrServer асинхронно, а каждый Get заодно продлевает раздаче жизнь в
-//     памяти — дёргать мотор на каждый опрос незачем и вредно;
+//   - одну раздачу касаемся не чаще listActivateMinInterval (5 с — заметно
+//     реже опроса в 3 с и заметно чаще отключения за 30 с);
 //   - ошибка отдельной раздачи не влияет на остальные.
 //
-// Если get уже вернул раздачу в работе (stat != 5) — подменяем элемент
-// настоящими числами; если мотор только начал подъём и статус по-прежнему
-// «в базе» — оставляем InDB=true: интерфейс пишет «в базе», а не нули, и
-// следующий опрос (панель/ТВ — раз в 3 с) покажет поднятую раздачу.
+// Если get вернул раздачу в работе (stat != 5) — подменяем элемент его
+// числами; если мотор только начал подъём и статус по-прежнему «в базе»
+// (или раздача успела выгрузиться между list и get) — оставляем снимок из
+// list: интерфейс пишет «в базе», а не нули, и следующий опрос покажет
+// поднятую раздачу.
 func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
 	actCtx, cancel := context.WithTimeout(ctx, listActivateTimeout)
 	defer cancel()
@@ -478,7 +516,7 @@ func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
 	wg.Wait()
 }
 
-// shouldActivate — дроссель поднятия из БД: не чаще одного раза в
+// shouldActivate — дроссель касаний: не чаще одного Get в
 // listActivateMinInterval на хэш. Старые записи вычищаются, чтобы карта не
 // росла вместе с историей раздач.
 func (c *Client) shouldActivate(hash string) bool {
@@ -612,29 +650,133 @@ func (c *Client) Remove(ctx context.Context, hash string, dropCache bool) error 
 	return err
 }
 
-// Preload поднимает раздачу в моторе и «подкачивает» начало файла.
+// Preload поднимает раздачу в моторе и реально «подкачивает» начало файла.
 //
 // Порядок важен: сначала action=get — для раздачи «только в БД» именно он
-// запускает подъём в память (см. Get), ради этого экран «Загрузки» и зовёт
-// preload по OK. Дальше — probe/ffp как «лучшее усилие»: он заставляет мотор
-// читать начало файла, но эндпоинт есть не во всех сборках TorrServer,
-// поэтому его ошибка прогрев не отменяет. Раньше здесь был только /ffp —
-// на штатном TorrServer без /ffp кнопка «поднять раздачу» падала с ошибкой,
-// а раздача так и оставалась в базе.
+// запускает подъём в память (см. Get) и отдаёт список файлов. Затем в фоне
+// уходит настоящий preload мотора /stream?...&preload (см. startPreload):
+// одного get мало — поднятая, но не читаемая раздача куски не тянет, и на
+// стенде «Загрузки» после preload по-прежнему показывали нули (полевой
+// разбор 25.10.2026). seconds — историческое пожелание вызывающих: объём
+// preload'а определяет сам TorrServer (CacheSize × PreloadCache%), запроса
+// с явной длительностью у мотора нет.
 func (c *Client) Preload(ctx context.Context, hash string, fileID, seconds int) error {
 	if seconds <= 0 {
 		seconds = 60
 	}
-	if _, err := c.Get(ctx, hash); err != nil {
+	info, err := c.Get(ctx, hash)
+	if err != nil {
 		return err
 	}
-	if fileID > 0 {
-		if _, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/ffp/%s/%d", hash, fileID), nil, nil); err != nil && c.lg != nil {
-			c.lg.Debug("preload: ffprobe-прогрев недоступен (раздача уже поднимается по get)",
-				"hash", hash, "fileId", fileID, "err", err.Error())
+	if fileID <= 0 {
+		// Файл не выбран — греем самый крупный (обычно это и есть фильм).
+		var bestSize int64
+		for _, f := range info.Files {
+			if f.ID > 0 && f.Size >= bestSize {
+				bestSize = f.Size
+				fileID = f.ID
+			}
 		}
 	}
+	if fileID <= 0 {
+		// Метаданных ещё нет: Get выше уже попросил мотор поднять раздачу —
+		// preload станет возможен со следующего вызова.
+		return ErrNotReady
+	}
+	c.startPreload(hash, fileID)
 	return nil
+}
+
+// startPreload запускает фоновый preload мотора: GET
+// /stream?link=<hash>&index=<id>&preload. Именно этот запрос (а не get и
+// не ffprobe) заставляет TorrServer КАЧАТЬ куски в кэш: хендлер stream с
+// флагом preload вызывает torr.Preload, который читает начало файла,
+// тянет пиров и продлевает раздаче жизнь, пока идёт (server/web/api/stream.go,
+// server/torr/preload.go). Ответ приходит, когда кэш прогрет (минуты на
+// медленном рое), поэтому запрос живёт в отдельной горутине с собственным
+// контекстом и клиентом без суммарного таймаута. Дубли по «hash|fileID»
+// не плодим: второй читатель мотору не нужен.
+func (c *Client) startPreload(hash string, fileID int) {
+	key := strings.ToLower(hash) + "|" + strconv.Itoa(fileID)
+	c.preloadMu.Lock()
+	if c.preloads[key] {
+		c.preloadMu.Unlock()
+		return
+	}
+	c.preloads[key] = true
+	c.preloadMu.Unlock()
+
+	go func() {
+		defer func() {
+			c.preloadMu.Lock()
+			delete(c.preloads, key)
+			c.preloadMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		path := fmt.Sprintf("/stream?link=%s&index=%d&preload", url.QueryEscape(hash), fileID)
+		req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			if c.lg != nil {
+				c.lg.Warn("preload: не собрался запрос", "hash", hash, "fileId", fileID, "err", err.Error())
+			}
+			return
+		}
+		if c.lg != nil {
+			c.lg.Info("preload: грею кэш TorrServer", "hash", hash, "fileId", fileID)
+		}
+		resp, err := c.streamHC.Do(req)
+		if err != nil {
+			if c.lg != nil {
+				c.lg.Warn("preload: запрос к TorrServer оборвался", "hash", hash, "fileId", fileID, "err", err.Error())
+			}
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		if c.lg != nil {
+			c.lg.Info("preload: завершён", "hash", hash, "fileId", fileID, "status", resp.StatusCode)
+		}
+	}()
+}
+
+// StreamFile открывает потоковую отдачу файла раздачи: GET /play/<hash>/<id>
+// с пробросом Range/If-Range. Хендлер TorrServer поднимает раздачу из БД
+// сам (AddTorrent), ждёт метаданные и стримит куски по мере чтения —
+// это и есть «смотреть, пока качается» на штатном моторе без GST.
+// Тело закрывает вызывающий; клиент без суммарного таймаута.
+func (c *Client) StreamFile(ctx context.Context, hash string, fileID int, header http.Header) (*http.Response, error) {
+	if fileID <= 0 {
+		return nil, fmt.Errorf("%w: не указан файл раздачи", ErrNotFound)
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, fmt.Sprintf("/play/%s/%d", hash, fileID), nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range []string{"Range", "If-Range"} {
+		if v := header.Get(h); v != "" {
+			req.Header.Set(h, v)
+		}
+	}
+	resp, err := c.streamHC.Do(req)
+	if err != nil {
+		if isConnRefused(err) {
+			c.markFail(err)
+			return nil, fmt.Errorf("%w: %v", ErrNotRunning, err)
+		}
+		return nil, fmt.Errorf("torrent: поток файла: %w", err)
+	}
+	c.markOK()
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode >= 500 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		resp.Body.Close()
+		return nil, fmt.Errorf("torrent: TorrServer вернул %d на /play: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return resp, nil
 }
 
 // FetchRaw отдаёт содержимое произвольного пути TorrServer (используется HLS-прокси).
@@ -659,10 +801,20 @@ func (c *Client) PlaylistURLRaw(hash, file string) string {
 	return fmt.Sprintf("%s/gst/%s/%s", c.base, hash, url.PathEscape(file))
 }
 
-// Heartbeat продлевает жизнь GStreamer-сессии (иначе TorrServer её закрывает).
+// Heartbeat продлевает жизнь раздачи (и GST-сессии, если сборка с GST).
+//
+// Главный эффект — Get: он сдвигает срок выгрузки раздачи из памяти
+// (TorrentDisconnectTimeout, по умолчанию 30 с). Раньше здесь был только
+// /gst/<hash>/heartbeat: на штатном TorrServer без GST-сессии это 404, и
+// HLS.Start принимал её за «источник не готов» — фильм с торрента не
+// стартовал вовсе (полевой разбор 25.10.2026). GST-heartbeat остался как
+// «лучшее усилие»: его ошибка ничего не значит для прямого режима.
 func (c *Client) Heartbeat(ctx context.Context, hash string) error {
-	_, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/gst/%s/heartbeat", hash), nil, nil)
-	return err
+	if _, err := c.Get(ctx, hash); err != nil {
+		return err
+	}
+	_, _ = c.do(ctx, http.MethodGet, fmt.Sprintf("/gst/%s/heartbeat", hash), nil, nil)
+	return nil
 }
 
 // Health проверяет /echo (используется watchdog'ом и /health).

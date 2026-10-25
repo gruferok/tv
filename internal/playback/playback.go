@@ -488,6 +488,14 @@ func DecideHeartbeat(s *Session, buffered, droppedDelta float64) Decision {
 	if s.Mode == ModeTranscode {
 		return Decision{Action: "none"} // выше некуда, перестраивать незачем
 	}
+	// Торрент, который ещё качается, буферизует из-за роя, а не из-за формата:
+	// ремукс/транскод ждут те же куски, зато уводят с рабочего direct на
+	// GST-путь. «Смотреть, пока качается» должно переживать буферизацию на
+	// месте (полевой разбор 25.10.2026). Дропы кадров выше по-прежнему
+	// переключают: это признак, что не тянет декодер ТВ.
+	if s.SourceType == "torrent" {
+		return Decision{Action: "none"}
+	}
 	if StarvingSignal(buffered, s.State) {
 		if s.Mode == ModeRemux && s.Generation >= 3 {
 			return Decision{Action: "switch_mode", Mode: ModeTranscode, Reason: "буферизация сохраняется — включаем транскод"}

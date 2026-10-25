@@ -40,13 +40,21 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 
 // handleFileByID — GET /api/v1/file/{id} на порту :8002 (Range-раздача для режима direct).
 func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
-	if s.d.Files == nil {
-		s.writeError(w, r, errInternal(errors.New("раздатчик файлов не инициализирован")))
-		return
-	}
 	id := r.PathValue("id")
 	if id == "" {
 		s.writeError(w, r, errBadRequest("не указан идентификатор файла"))
+		return
+	}
+	// Торрент-источник: файла на диске может ещё не быть (или не быть вовсе) —
+	// стрим проксируем из TorrServer /play, который качает по мере чтения.
+	if s.d.Store != nil && s.d.Torrent != nil {
+		if src, err := s.d.Store.Media.Source(r.Context(), id); err == nil && src.Type == "torrent" {
+			s.serveTorrentFile(w, r, src)
+			return
+		}
+	}
+	if s.d.Files == nil {
+		s.writeError(w, r, errInternal(errors.New("раздатчик файлов не инициализирован")))
 		return
 	}
 	if err := s.d.Files.ServeBySourceID(w, r, id); err != nil {
@@ -56,6 +64,29 @@ func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
 		} else if s.d.Log != nil {
 			s.d.Log.Warn("раздача файла прервалась", "id", id, "err", err.Error())
 		}
+	}
+}
+
+// serveTorrentFile проксирует прямую отдачу файла раздачи из TorrServer
+// (/play/<hash>/<id>): пробрасывает Range туда и Content-Range/Length/Type
+// обратно, тело копирует потоком без буферизации. ТВ при этом по-прежнему
+// ходит только на наши адреса, а мотор качает куски по мере чтения.
+func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src store.MediaSource) {
+	resp, err := s.d.Torrent.StreamFile(r.Context(), src.TorrentHash, src.FileIndex, r.Header)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	defer resp.Body.Close()
+	for _, h := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	if _, err := io.Copy(w, resp.Body); err != nil && s.d.Log != nil {
+		// Чаще всего — ТВ закрыл соединение (seek/стоп): не шум выше Debug.
+		s.d.Log.Debug("стрим торрента оборвался", "hash", src.TorrentHash, "fileId", src.FileIndex, "err", err.Error())
 	}
 }
 
@@ -173,6 +204,9 @@ func (s *Server) handleTorrentsAdd(w http.ResponseWriter, r *http.Request) {
 			DownBPS: info.DownBPS, Seeds: info.Seeds, Peers: info.Peers,
 		})
 	}
+	// «Поставил на загрузку» значит «качай»: без читателя/preload мотор
+	// куски не тянет, и фильм вечно висел с нулями (полевой разбор 25.10.2026).
+	s.startPreloadFor(r.Context(), info)
 	status := http.StatusCreated
 	if errors.Is(err, torrent.ErrNotReady) {
 		status = http.StatusAccepted // метаданные ещё собираются — клиент опросит статус
@@ -181,6 +215,18 @@ func (s *Server) handleTorrentsAdd(w http.ResponseWriter, r *http.Request) {
 		Hash: info.Hash, Title: info.Title, State: info.State, Progress: info.Progress,
 		Files: len(info.Files), Ready: len(info.Files) > 0,
 	})
+}
+
+// startPreloadFor запускает фоновый прогрев самого крупного файла раздачи
+// (выбор файла — внутри torrent.Client.Preload). Нет файлов (метаданные ещё
+// не собраны) — нечего греть: подъём и живой список сделают своё позже.
+func (s *Server) startPreloadFor(ctx context.Context, info torrent.Info) {
+	if s.d.Torrent == nil || info.Hash == "" || len(info.Files) == 0 {
+		return
+	}
+	if err := s.d.Torrent.Preload(ctx, info.Hash, 0, 60); err != nil && s.d.Log != nil {
+		s.d.Log.Debug("автопрогрев после добавления не удался", "hash", info.Hash, "err", err.Error())
+	}
 }
 
 // handleTorrentGet — GET /api/v1/torrents/{hash}
@@ -286,6 +332,31 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
 		})
+		// Греем начало файла в моторе (preload уходит в фон внутри клиента):
+		// без читателя поднятая раздача куски не тянет, и старт упирался в
+		// холодный кэш (docs/06 §7). Ошибка прогрева просмотр не отменяет —
+		// /play и GST читают файл сами, просто старт будет медленнее.
+		if perr := s.d.Torrent.Preload(ctx, info.Hash, plan.FileID, 60); perr != nil && s.d.Log != nil {
+			s.d.Log.Debug("preload перед просмотром не удался", "hash", info.Hash, "err", perr.Error())
+		}
+		if plan.Mode == playback.ModeDirect && sourceID != "" {
+			// Прямая отдача, как у файлов: ТВ читает /api/v1/file/<sourceId>
+			// на :8002, orc проксирует Range-запросы в /play TorrServer,
+			// который качает куски по мере чтения — фильм смотрится, пока
+			// качается, и GST для этого не нужен. Раньше торренты ВСЕГДА
+			// уходили в HLS/GST, а HLS.Start падал на /gst heartbeat
+			// штатного мотора — просмотр не стартовал вовсе (полевой
+			// разбор 25.10.2026).
+			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg))
+			session.State = "playing"
+			s.persistPlaybackStart(r, session, plan, sourceID)
+			writeJSON(w, http.StatusOK, PlayResponse{
+				Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+				DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
+				Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
+			})
+			return
+		}
 		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{}); err != nil {
 			s.d.Registry.Remove(session.ID)
