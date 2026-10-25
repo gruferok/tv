@@ -738,6 +738,18 @@ check('плеер показывает слой видео перед avplay.ope
   playerSrc.indexOf('videoLayer(true)') < playerSrc.indexOf('webapis.avplay.open('),
   'слой включается после open — кадр может не появиться');
 
+/* Совет сервера switch_mode — это полный перезапуск плеера, поэтому на клиенте
+   обязаны быть ограничители: иначе ложный сигнал превращается в «карусель»
+   stop/open и выглядит как чёрный экран (ревью 25.10.2026, раунд 9). */
+check('плеер ограничивает перестроение потока (20 с и 3 раза за просмотр)',
+  playerSrc.indexOf('SWITCH_COOLDOWN_MS') >= 0 && playerSrc.indexOf('SWITCH_MAX') >= 0 &&
+  playerSrc.indexOf('switchCount >= SWITCH_MAX') >= 0 &&
+  playerSrc.indexOf('now - lastSwitchAt) < SWITCH_COOLDOWN_MS') >= 0,
+  'без ограничителей switch_mode перезапускает поток в цикле');
+check('перестроение потока сохраняет дорожку и субтитры',
+  playerSrc.indexOf('playOpts') >= 0 && playerSrc.indexOf('requestPlay(src, at, playOpts') >= 0,
+  'иначе после switch_mode сбрасывается выбранная звуковая дорожка');
+
 /* ---- итог ---- */
 
 console.log('');

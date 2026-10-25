@@ -235,8 +235,27 @@ Authorization: Bearer <token>
 Каждые 10 с: `{ "positionSec": 845.2, "bufferedSec": 12.0, "droppedFrames": 0, "state":"playing|paused|buffering|stopped" }`
 → `{ "action":"none|switch_mode|stop", "mode":"transcode", "reason":"bitrate drop" }` — сервер может попросить клиента перезапустить сессию в другом режиме (плавный переход ADR-1/3.4).
 
+#### 5.1 Как сервер решает про `switch_mode`
+
+* `bufferedSec` — **измеренный** объём буфера. Клиент, который не умеет его
+  измерить (AVPlay на Tizen), присылает `0`; это значит «неизвестно», а не
+  «голодает». Признак голодания — `bufferedSec > 0 && bufferedSec < 2` **или**
+  `state: "buffering"`.
+* `state: "paused"`/`"preparing"` — не повод перестраивать поток.
+* Режим поднимается на один шаг: `direct → remux → transcode`; в `transcode`
+  расти некуда, поэтому `switch_mode` больше не выдаётся.
+* Шаг `remux → transcode` требует трёх heartbeat подряд с признаками голодания
+  (счётчик `generation` сбрасывается первым же здоровым heartbeat).
+* После выдачи `switch_mode` сервер запоминает «пол» режима для источника
+  (`source`, до 10 минут): следующий `POST /play` того же файла вернёт режим не
+  ниже поднятого. Без этого сервер снова выбирал `direct` по тем же
+  характеристикам файла, и клиент перестраивал поток бесконечно.
+* `action: "stop"` сервер выдаёт, когда клиент сам прислал `state: "stopped"`;
+  сессия при этом закрывается, HLS-ресурсы освобождаются, а запись в `playback`
+  получает `ended_at`.
+
 ### `POST /api/v1/play/{session}/stop`
-`{ "positionSec": 845.2, "reason":"user|error|end" }` → `204`. Пишет в `playback`, останавливает ffmpeg/TorrServer-стрим, освобождает сессию.
+`{ "positionSec": 845.2, "reason":"user|error|end" }` → `204`. Пишет в `playback`, останавливает ffmpeg/TorrServer-стрим, освобождает сессию. Тело можно не присылать (или прислать `positionSec: 0`): нулевая позиция **не** затирает ранее сохранённую, иначе «Продолжить просмотр» начинал фильм с начала.
 
 ### `POST /api/v1/play/{session}/error`
 `{ "code":"AVPLAY_ERROR", "message":"…", "details":{…} }` — для авто-фолбэка и логов.

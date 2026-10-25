@@ -465,10 +465,18 @@ VALUES(?,?,?,?,?,?,?,?)`, NewID("p"), "", "", session, "", nowISO(), pos, dur)
 }
 
 // Finish закрывает сессию (POST /play/{session}/stop).
+//
+// Позицию перезаписываем только положительным значением: клиент вправе закрыть
+// сессию без тела (или с positionSec=0, если экран уже погас), и раньше это
+// обнуляло запомненное место — «Продолжить просмотр» начинал фильм с начала
+// (ревью 25.10.2026, раунд 9).
 func (r *PlaybackRepo) Finish(ctx context.Context, session string, pos float64, dropped int) error {
 	_, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET ended_at=?, position_sec=?, dropped_frames=? WHERE session=? AND ended_at=''`,
-		nowISO(), pos, dropped, session)
+		`UPDATE playback SET ended_at=?,
+		        position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
+		        dropped_frames=?
+		 WHERE session=? AND ended_at=''`,
+		nowISO(), pos, pos, dropped, session)
 	return err
 }
 

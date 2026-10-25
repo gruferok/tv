@@ -13,6 +13,13 @@
   var SEEK_TRIES = 3;
   var READY_RETRY_MS = 4000;      /* повтор /play при 424 SOURCE_NOT_READY */
   var READY_MAX_MS = 40000;
+  /* Защита от «карусели режимов»: сервер может советовать switch_mode, но AVPlay
+     не меняет поток на лету, поэтому каждое переключение — полный перезапуск
+     плеера. Раньше совет принимался без ограничений, и при ложном сигнале
+     (сервер считал неизвестный буфер голоданием) поток перезапускался каждые
+     10 с — на экране это выглядит как чёрный экран. */
+  var SWITCH_COOLDOWN_MS = 20000;
+  var SWITCH_MAX = 3;
 
   /* Коды ошибок AVPlay → человеческий текст (docs/07 §7, таблица ошибок). */
   var AVPLAY_ERRORS = {
@@ -44,6 +51,9 @@
   var prepareTimer = null;
   var avplayAvailable = null;
   var currentSource = null;
+  var playOpts = null;        /* дорожка/субтитры исходного запроса — переживают switchMode */
+  var switchCount = 0;
+  var lastSwitchAt = 0;
 
   /* ensurePlayerObject() — плагин AVPlay живёт в <object type="application/avplayer">.
      В обычной сборке он уже есть в index.html. Вариант сборки без этого элемента
@@ -348,6 +358,10 @@
   function startSession(source, opts) {
     opts = opts || {};
     currentSource = source;
+    /* Новый запрос пользователя — начинаем счётчик перестроек заново. */
+    switchCount = 0;
+    lastSwitchAt = 0;
+    playOpts = { audioTrack: opts.audioTrack, subsTrack: opts.subsTrack };
     var resumeFrom = opts.startPositionSec || 0;
     if (!resumeFrom) {
       var local = ORC.store.resume(resumeKey(source));
@@ -382,6 +396,14 @@
     var at = position;
     var src = currentSource;
     if (!src) { return Promise.resolve(false); }
+    /* Ограничители: не чаще одного перестроения в 20 с и не больше трёх подряд.
+       Дальше честно сообщаем, что поток сам не поднимается, — иначе бесконечная
+       карусель stop/open на ТВ. */
+    var now = nowMs();
+    if (switchCount >= SWITCH_MAX) { return Promise.resolve(false); }
+    if (lastSwitchAt && (now - lastSwitchAt) < SWITCH_COOLDOWN_MS) { return Promise.resolve(false); }
+    switchCount += 1;
+    lastSwitchAt = now;
     ORC.ui.toast('Перестраиваю поток: ' + reason, 'warn');
     stopHeartbeat();
     stopProgress();
@@ -391,7 +413,9 @@
     if (prev) { ORC.api.stop(prev, at).catch(function () { /* сессия всё равно закрыта */ }); }
     setState('preparing', 'Перестраиваю поток…');
 
-    return requestPlay(src, at, {}).then(function (res) {
+    /* Дорожку и субтитры сохраняем: раньше перестроение сбрасывало выбор
+       пользователя на первую дорожку. */
+    return requestPlay(src, at, playOpts || {}).then(function (res) {
       plan = res;
       session = res.session;
       duration = res.durationSec || 0;

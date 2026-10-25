@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-25 02:59:47",
+ "started_at": "2026-10-25 03:09:04",
  "repo": "/home/user/tv",
  "agents": [
   "A01-structure",
@@ -27,7 +27,7 @@
    "doc": "docs/",
    "line": 0,
    "title": "Разъезжаются пути развёртывания",
-   "detail": "Встречаются: ['C:\\\\Users\\\\Miia\\\\Videos', 'C:\\\\tv', 'C:\\\\tv\\\\bin', 'C:\\\\tv\\\\bin\\\\orc', 'C:\\\\tv\\\\bin\\\\torrserver', 'C:\\\\tv\\\\client', 'C:\\\\tv\\\\config', 'C:\\\\tv\\\\config\\\\bin\\\\ffmpeg', 'C:\\\\tv\\\\config\\\\data\\\\library', 'C:\\\\tv\\\\config\\\\logs', 'C:\\\\tv\\\\config\\\\orc', 'C:\\\\tv\\\\data', 'C:\\\\tv\\\\logs', 'C:\\\\tv\\\\logs\\\\orc-', 'C:\\\\tv\\\\tools', 'D:\\\\Backups\\\\tv-', 'D:\\\\Movies', 'D:\\\\Series', 'D:\\\\\\\\Movies', 'D:\\\\\\\\Movies\\\\\\\\Dune', 'D:\\\\\\\\Movies\\\\\\\\old', 'D:\\\\\\\\Movies\\\\\\\\Дюна', 'D:\\\\\\\\Series'].",
+   "detail": "Встречаются: ['C:\\\\Users\\\\Miia\\\\Videos', 'C:\\\\orc\\\\logs\\\\orc-', 'C:\\\\orc\\\\orc', 'C:\\\\tv', 'C:\\\\tv\\\\bin', 'C:\\\\tv\\\\bin\\\\orc', 'C:\\\\tv\\\\bin\\\\torrserver', 'C:\\\\tv\\\\client', 'C:\\\\tv\\\\config', 'C:\\\\tv\\\\config\\\\bin\\\\ffmpeg', 'C:\\\\tv\\\\config\\\\data\\\\library', 'C:\\\\tv\\\\config\\\\logs', 'C:\\\\tv\\\\config\\\\orc', 'C:\\\\tv\\\\data', 'C:\\\\tv\\\\logs', 'C:\\\\tv\\\\logs\\\\orc-', 'C:\\\\tv\\\\tools', 'D:\\\\Backups\\\\tv-', 'D:\\\\Movies', 'D:\\\\Series', 'D:\\\\\\\\Movies', 'D:\\\\\\\\Movies\\\\\\\\Dune', 'D:\\\\\\\\Movies\\\\\\\\old', 'D:\\\\\\\\Movies\\\\\\\\Дюна', 'D:\\\\\\\\Series'].",
    "recommendation": "Зафиксировать корень установки (C:\\tv) и папки данных отдельно.",
    "confidence": "high",
    "agent": "A09-ops"

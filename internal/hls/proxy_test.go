@@ -76,8 +76,16 @@ func TestAuthQuery(t *testing.T) {
 
 // TestWithAuthKeepsQuery — ссылка из плейлиста может уже иметь query (TorrServer
 // отдаёт ?id=123): токен обязан дописываться через &, а не затирать параметр.
+// proxyWithToken — прокси с включённой авторизацией и заданным токеном.
+// Токен больше не хранится в прокси, поэтому берём его из конфига.
+func proxyWithToken(tok string) *Proxy {
+	cfg := &config.Config{}
+	cfg.Auth.Token = tok
+	return &Proxy{cfg: cfg}
+}
+
 func TestWithAuthKeepsQuery(t *testing.T) {
-	p := &Proxy{authQuery: "?token=abc"}
+	p := proxyWithToken("abc")
 	if got := p.withAuth("seg-1.ts"); got != "seg-1.ts?token=abc" {
 		t.Fatalf("без query = %q", got)
 	}
@@ -93,7 +101,7 @@ func TestWithAuthKeepsQuery(t *testing.T) {
 // TestWithAuthAttrs — токен должен попадать и в URI-атрибуты тегов плейлиста:
 // fMP4 живёт в #EXT-X-MAP:URI="init.mp4", и без токена AVPlay получал на нём 401.
 func TestWithAuthAttrs(t *testing.T) {
-	p := &Proxy{authQuery: "?token=abc"}
+	p := proxyWithToken("abc")
 	cases := []struct{ in, want string }{
 		{`#EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"`, `#EXT-X-MAP:URI="init.mp4?token=abc",BYTERANGE="100@0"`},
 		{`#EXT-X-KEY:METHOD=AES-128,URI="key.bin"`, `#EXT-X-KEY:METHOD=AES-128,URI="key.bin?token=abc"`},
@@ -122,5 +130,24 @@ func TestAuthQueryEscapesToken(t *testing.T) {
 	on.Auth.Token = "ab+c/d"
 	if got := AuthQuery(on); got != "?token=ab%2Bc%2Fd" {
 		t.Fatalf("AuthQuery = %q, ожидалось экранирование спецсимволов", got)
+	}
+}
+
+// TestWithAuthFollowsTokenRotation — токен читается на каждый запрос: после смены
+// токена в веб-морде (POST /api/v1/auth/token/rotate) плейлист обязан отдавать
+// новый токен, иначе ТВ получал 401 на сегменты (чёрный экран) до перезапуска orc.
+func TestWithAuthFollowsTokenRotation(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Auth.Token = "old"
+	p := &Proxy{cfg: cfg}
+	if got := p.withAuth("seg1.ts"); got != "seg1.ts?token=old" {
+		t.Fatalf("до смены токена: %q", got)
+	}
+	cfg.Auth.Token = "new"
+	if got := p.withAuth("seg1.ts"); got != "seg1.ts?token=new" {
+		t.Fatalf("после смены токена: %q, ожидалось seg1.ts?token=new", got)
+	}
+	if got := p.withAuthAttrs(`#EXT-X-MAP:URI="init.mp4"`); got != `#EXT-X-MAP:URI="init.mp4?token=new"` {
+		t.Fatalf("URI-атрибут после смены токена: %q", got)
 	}
 }
