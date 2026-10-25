@@ -10,7 +10,10 @@
     2. пускает ли брандмауэр Windows входящие на эти порты из локальной сети;
     3. тот ли адрес ПК указан в tools/tv.env (ORC_HOST = IP, который видит ТВ);
     4. виден ли ТВ по sdb и что за прошивка;
-    5. какой именно .wgt стоит и не устарел ли он относительно исходников.
+    5. отвечает ли orc по LAN-адресу и что клиент ТВ сам о себе сообщил
+       (GET /api/v1/client-log: стадия старта, причина падения, версия сборки);
+    6. какой именно .wgt собран, не устарел ли он и какой адрес orc зашит
+       внутри пакета (version.json из самого .wgt, а не из исходников).
 
   Примеры:
     .\tools\diagnose.ps1                    # всё подряд
@@ -182,15 +185,57 @@ if ($TvIp) {
 
 # --- проверка доступности сервера с ТВ ---
 Say ''
-Say '5) Дойдёт ли ТВ до сервера'
-Info 'На ТВ нет curl, поэтому проверяется обратный признак: разрешённые порты + ответ сервера на этом ПК.'
+Say '5) Дойдёт ли ТВ до сервера и что клиент уже сообщил о себе'
+$apiPort = 8000
+if ($tvEnv['ORC_API_PORT']) {
+    $pp = 0
+    if ([int]::TryParse($tvEnv['ORC_API_PORT'], [ref]$pp) -and $pp -gt 0) { $apiPort = $pp }
+}
 $healthHost = '127.0.0.1'
 if ($tvEnv['ORC_HOST']) { $healthHost = $tvEnv['ORC_HOST'] }
+$healthOk = $false
 try {
-    $resp = Invoke-WebRequest -Uri ('http://' + $healthHost + ':8000/api/v1/health') -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
-    Good ('health отвечает: ' + $resp.StatusCode + ' ' + $resp.Content)
+    $resp = Invoke-WebRequest -Uri ('http://' + $healthHost + ':' + $apiPort + '/api/v1/health') -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+    $healthOk = $true
+    Good ('health отвечает по LAN-адресу ' + $healthHost + ':' + $apiPort + ': ' + $resp.StatusCode + ' ' + $resp.Content)
 } catch {
-    Bad ('health не отвечает по адресу ПК: ' + $_.Exception.Message) 'сначала поднимите orc; если он работает — это брандмауэр'
+    Bad ('health не отвечает по адресу ПК (' + $healthHost + ':' + $apiPort + '): ' + $_.Exception.Message) 'сначала поднимите orc; если он работает на 127.0.0.1 — проверьте http.bind в конфиге (нужен 0.0.0.0) и брандмауэр'
+}
+
+# Журнал клиента ТВ на самом orc: телевизор присылает стадию старта и причину
+# падения (POST /api/v1/client-log). Пустой журнал при установленном приложении
+# — сам по себе диагноз: клиент ни разу не достучался (адрес в пакете, сеть,
+# брандмауэр) либо на ТВ стоит сборка без журнала.
+if ($healthOk) {
+    $token = ''
+    foreach ($cfgCandidate in @((Join-Path $repoRoot 'config\orc.config.json'), 'C:\tv\config\orc.config.json')) {
+        if (-not $token -and (Test-Path -LiteralPath $cfgCandidate)) {
+            try {
+                $cfgObj = Get-Content -LiteralPath $cfgCandidate -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($cfgObj.auth -and $cfgObj.auth.token) { $token = [string]$cfgObj.auth.token }
+            } catch { Info ('не удалось прочитать токен из ' + $cfgCandidate + ': ' + $_.Exception.Message) }
+        }
+    }
+    $headers = @{}
+    if ($token) { $headers['Authorization'] = 'Bearer ' + $token }
+    try {
+        $log = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $apiPort + '/api/v1/client-log') -Headers $headers -TimeoutSec 5 -ErrorAction Stop
+        $entries = @($log.entries)
+        if ($entries.Count -eq 0) {
+            Bad 'клиент ТВ ни разу не выходил на связь с orc (журнал client-log пуст)' 'запустите приложение на ТВ. Если запускали — пакет на ТВ старый (без журнала), в нём зашит неверный адрес ПК, либо ТВ не пропускает брандмауэр: разделы 2, 3 и 6 выше'
+        } else {
+            $last = $entries | Select-Object -Last 1
+            Good ('клиент ТВ на связи: записей ' + $entries.Count + ', последняя — стадия «' + $last.stage + '», ' + $last.time)
+            Info ('  сообщение: ' + $last.message + $(if ($last.version) { ' · версия клиента ' + $last.version } else { '' }) + $(if ($last.client) { ' · с адреса ' + $last.client } else { '' }))
+            $fails = @($entries | Where-Object { $_.stage -eq 'fail' -or $_.stage -eq 'home' })
+            if ($fails.Count -gt 0) {
+                $f = $fails | Select-Object -Last 1
+                Bad ('клиент сообщал о проблемах: «' + $f.message + '» (' + $f.time + ')') 'полный текст — в панели orc (раздел «Клиент ТВ») и в журнале orc; стадия home = «Главная» не загрузилась, причина в сообщении'
+            }
+        }
+    } catch {
+        Info ('журнал клиента не прочитался: ' + $_.Exception.Message + ' (нужен токен из orc.config.json: config\orc.config.json)')
+    }
 }
 
 # --- 6. пакет ---
@@ -209,6 +254,36 @@ if (Test-Path -LiteralPath $WgtPath) {
     if ($newest -and $newest.LastWriteTime -gt $wgt.LastWriteTime) {
         Bad ("пакет старше исходников: " + $newest.Name + " изменён " + $newest.LastWriteTime) '.wgt на ТВ не содержит текущий код — пересоберите: .\tools\deploy.ps1 -Build'
     } else { Good 'пакет новее исходников' }
+
+    # Заглядываем ВНУТРЬ пакета (.wgt — обычный zip): какой адрес orc реально
+    # зашит в него при сборке. Исходники и tv.env могут быть уже исправлены,
+    # а на ТВ ездит пакет со старым IP — телевизор тогда вечно крутит спиннер.
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($wgt.FullName)
+        try {
+            $vjEntry = $zip.Entries | Where-Object { $_.FullName -like '*version.json' } | Select-Object -First 1
+            if ($vjEntry) {
+                $reader = New-Object System.IO.StreamReader($vjEntry.Open())
+                $vjText = $reader.ReadToEnd()
+                $reader.Close()
+                $vj = $vjText.TrimStart([char]0xFEFF) | ConvertFrom-Json
+                $bakedPort = $vj.apiPort
+                if (-not $bakedPort) { $bakedPort = 8000 }
+                Info ('в пакет зашито: версия ' + $vj.version + ', адрес orc http://' + $vj.host + ':' + $bakedPort + $(if ($vj.built) { ', собрано ' + $vj.built } else { '' }) + $(if ($vj.variant) { ', вариант ' + $vj.variant } else { '' }))
+                $wantHost = $tvEnv['ORC_HOST']
+                if ($wantHost -and $vj.host -ne $wantHost) {
+                    Bad ('в .wgt зашит адрес ' + $vj.host + ', а в tv.env сейчас ORC_HOST=' + $wantHost) 'пакет собран до правки tv.env: пересоберите и переставьте — .\tools\deploy.ps1 -Build'
+                } elseif ($wantHost) {
+                    Good 'адрес orc внутри пакета совпадает с ORC_HOST из tv.env'
+                }
+            } else {
+                Bad 'в .wgt нет version.json' 'пакет собран не tools\build-client.ps1 или повреждён: пересоберите — .\tools\deploy.ps1 -Build'
+            }
+        } finally { $zip.Dispose() }
+    } catch {
+        Info ('не удалось заглянуть внутрь .wgt: ' + $_.Exception.Message)
+    }
 } else {
     Bad ("нет файла " + $WgtPath) 'соберите: .\tools\build-client.ps1 -Version 1.0.0'
 }

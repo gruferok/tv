@@ -199,23 +199,36 @@ schema_version(version INT, applied_at TEXT);
 | Операция orc | Вызов TorrServer |
 |---|---|
 | добавить magnet/torrent | REST API TorrServer (`/torrents`, action=add), затем ожидание метаданных (поллинг с backoff до 30 с) |
-| список раздач/статистика | `/torrents` (state, прогресс, скорости, пиры) |
-| список файлов/дорожек | метаданные раздачи (`GET /torrents`) + **ffprobe по файлу**: `GET /ffp/<hash>/<id>` (статус — `/ffp/status`) |
+| список раздач/статистика | `/torrents` (action=list — **голый массив** статусов; скорости/сиды — см. поля ниже) |
+| одна раздача / поднятие из БД | `/torrents` (action=get — **один объект** статуса; неизвестный хэш — HTTP 404) |
+| список файлов/дорожек | метаданные раздачи (action=get, `file_stats`) + **ffprobe по файлу**: `GET /ffp/<hash>/<id>` (есть не во всех сборках — только «лучшее усилие») |
 | HLS-ремукс/транскод | `/gst/<hash>/master.m3u8`, `video.m3u8`, `init.mp4`, `seg/*.m4s`, `subs/*.m3u8`, `/gst/<hash>/heartbeat` |
 | прямой поток | `/stream`, `/play` (используем только для проверок; ТВ всегда ходит через наш прокси) |
-| удаление | `/torrents` (action=remove) с/без очистки кэша |
+| удаление | `/torrents` (action=**rem** — мотор + БД + кэш). action=drop удалением НЕ является: только выгружает из памяти, раздача из БД возвращается в список |
 | настройки (битрейт, HW, HDR→SDR) | `GET/POST /gst/settings`, `GET/POST /settings`, `GET/POST /storage/settings` |
 | управление сессиями GStreamer | `/gst/remove`, `/gst/echo` |
-| загрузка `.torrent`-файла | `POST /torrent/upload` |
+| загрузка `.torrent`-файла | `POST /torrent/upload` (ответ — один объект статуса) |
 | очистка кэша кусков | `POST /cache` (action) |
 | отметка «просмотрено» | `POST /viewed` |
-| health | `/gst/echo`, `/gst/<hash>/heartbeat` |
+| health | **`GET /echo`** (штатный TorrServer); `/gst/echo` — только у GST-форка |
 | поиск | Torznab-эндпоинты TorrServer/Jackett |
+
+**Формы ответов и поля** (сверено с исходниками YouROK/TorrServer, ревью 25.10.2026 —
+`docs/specs/review-2026-10-25-full.md`): `action=list` отвечает массивом `[...]`,
+`action=get/add` и upload — одним объектом `{...}`, обёртки `{"torrents":[...]}` у
+штатного TorrServer нет. В статусе (`server/torr/state/state.go`) скорости —
+`download_speed`/`upload_speed` числа с плавающей точкой (байт/с), сиды —
+`connected_seeders`, пиры — `total_peers`/`active_peers`, поля `progress` нет
+(прогресс = `loaded_size/torrent_size`), нули опускаются (`omitempty`). Раздача
+«только в БД» (`stat=5`) поднимается запросом `action=get`, но **асинхронно**: первый
+get ещё отвечает статусом из БД, настоящие числа видны со следующего опроса; orc
+дросселирует поднятие (не чаще раза в 30 с на раздачу), чтобы опрос списка не
+держал все раздачи вечно в памяти мотора.
 
 Обязательства:
 * версия TorrServer **фиксируется в `bin/`** и в `config` (`torrserver.version`); апдейт — только осознанно, с прогоном тестов `internal/torrent`;
 * авторизация: TorrServer слушает **только 127.0.0.1**, логин/пароль включён, наружу не виден;
-* наблюдение: раз в 10 с проверка `/gst/echo`; недоступность → `degraded` в `/health` и подсказка в UI
+* наблюдение: проверка `GET /echo`; недоступность → `degraded` в `/health` и подсказка в UI
   (в текущей сборке orc **не перезапускает** TorrServer — это делает служба Windows `torrserver`
   из `tools\install-services.ps1` либо ручной запуск; см. `docs/10` §8);
 * контракт завернут в интерфейс `TorrentEngine` — при смене мотора меняется один пакет.

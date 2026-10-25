@@ -255,7 +255,24 @@
     function checkHealth() {
       ORC.ui.spinner(true);
       return ORC.api.health().then(function (h) {
+        /* /health токена НЕ требует: «связь есть» по нему одному — полуправда
+           (после переустановки .wgt с чистым localStorage токена на ТВ нет, и
+           все остальные запросы получают 401 при «живом» health). Поэтому
+           вторым шагом дёргаем ручку с токеном и честно разделяем исходы. */
+        return ORC.api.tvProfile().then(function () {
+          return { health: h, tokenOk: true };
+        }).catch(function (err) {
+          if (err && err.status === 401) { return { health: h, tokenOk: false }; }
+          return { health: h, tokenOk: true };
+        });
+      }).then(function (res) {
         ORC.ui.spinner(false);
+        var h = res.health || {};
+        if (!res.tokenOk) {
+          ORC.ui.toast('Сервер отвечает (' + (ORC.store.server().url || '') +
+            '), но токен не принят — укажите токен из orc.config.json (auth.token) выше', 'error', 10000);
+          return h;
+        }
         var parts = [];
         parts.push('orc: ' + (h.orc || '?'));
         parts.push('торрент: ' + (h.torrserver || '?'));
@@ -263,11 +280,12 @@
         parts.push('dns: ' + (h.dns || '?'));
         if (h.net && h.net.link_mbps) { parts.push('канал ' + h.net.link_mbps + ' Мбит'); }
         if (h.version) { parts.push('версия ' + h.version); }
-        ORC.ui.toast('Связь есть · ' + parts.join(' · '), 'info', 8000);
+        ORC.ui.toast('Связь есть · токен принят · ' + parts.join(' · '), 'info', 8000);
         return h;
       }).catch(function (err) {
         ORC.ui.spinner(false);
-        ORC.ui.toast('Связи нет: ' + ORC.err(err), 'error', 8000);
+        ORC.ui.toast('Связи нет (' + (ORC.store.server().url || 'адрес не задан') + '): ' +
+          ORC.err(err) + ' · проверьте службу orc и брандмауэр на ПК (порты 8000–8002)', 'error', 10000);
       });
     }
 

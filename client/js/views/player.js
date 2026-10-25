@@ -263,7 +263,11 @@
         var host = playerUi();
         if (host) { ORC.ui.clear(host); host.className = 'hidden'; }
         ORC.ui.spinner(false);
-        if (viewLayer) { viewLayer.className = 'screen'; }
+        /* Слой экрана — общий для всех экранов: возвращаем исходное состояние
+           (без классов), а не 'screen' — иначе паддинги .screen наследуются
+           следующим экраном. mount() ставит 'screen transparent' только на
+           время воспроизведения (прозрачность над видео, docs/07 §4). */
+        if (viewLayer) { viewLayer.className = ''; }
       },
       refresh: function () { updateTime(); },
       onKey: function (code) {
