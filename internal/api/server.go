@@ -99,7 +99,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/config", s.handleConfigPut)
 
 	// 3. Каталог и библиотека
-	m.HandleFunc("GET /api/v1/home", s.notImplemented("каталог (Sprint 4)"))
+	m.HandleFunc("GET /api/v1/home", s.handleHome)
 	m.HandleFunc("GET /api/v1/catalog/{kind}", s.notImplemented("каталог (Sprint 4)"))
 	m.HandleFunc("GET /api/v1/search", s.notImplemented("поиск (Sprint 4)"))
 	m.HandleFunc("GET /api/v1/files", s.handleFiles)

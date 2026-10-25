@@ -68,7 +68,9 @@
         return;
       }
       if (!item.id) {
-        ORC.ui.toast('Файл недоступен для воспроизведения (нет идентификатора)', 'warn');
+        /* id появляется после скана: скан заносит файл в каталог (media_source).
+           Раньше здесь был тупик — человек не знал, что нужно нажать GREEN. */
+        ORC.ui.toast('Файл ещё не в каталоге — нажмите GREEN (пересканировать)', 'warn');
         return;
       }
       ORC.playback.start({ type: 'file', id: item.id }, { title: item.name });
@@ -91,6 +93,11 @@
       return ORC.api.files(currentPath(), SORTS[sortIndex]).then(function (res) {
         ORC.ui.spinner(false);
         if (!alive) { return; }
+        /* Нет разрешённых папок — это не «пусто», а «не настроено». Без этой
+           подсказки экран «Файлы» выглядел сломанным (пусто и ни слова). */
+        if (res && res.roots && !res.roots.length) {
+          ORC.ui.toast('Папки с фильмами не заданы: веб-морда на ПК → «Файлы» → «Сохранить папки»', 'warn', 8000);
+        }
         entries = (res && res.entries ? res.entries : []).slice();
         if (mediaOnly) {
           var filtered = [];

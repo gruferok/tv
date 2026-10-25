@@ -1,6 +1,7 @@
 /* views/home.js — главный экран: секции из GET /api/v1/home (docs/07 §5).
-   Пока серверные секции каталога не готовы (Sprint 4), экран собирается из того,
-   что уже есть: «Продолжить» (/continue), «Раздачи» (/torrents), «Файлы» (/files).
+   Сервер сам отдаёт секции и status.hints — честные причины пустоты (нет
+   TorrServer, не заданы папки, каталог пуст). Резервный путь из /continue,
+   /torrents и /files остаётся на случай старой сборки orc (нет /home).
    Активная секция — своя группа фокуса; ↑/↓ переключают секции, ←/→ — внутри. */
 (function () {
   var ORC = window.ORC;
@@ -17,6 +18,27 @@
     return node;
   }
 
+  /* homeItem приводит карточку сервера к тому виду, который умеет open().
+     kind с сервера: file (по mediaSourceId), torrent (hash+fileId), media (каталог). */
+  function homeItem(src) {
+    var item = {
+      kind: src.kind || 'media',
+      id: src.sourceId || src.id,
+      sourceId: src.sourceId || '',
+      mediaId: src.mediaItemId || '',
+      hash: src.hash || '',
+      fileId: src.fileId,
+      playable: src.playable ? true : false,
+      title: src.title || 'Без названия',
+      poster: src.poster || '',
+      progress: src.progress || 0,
+      positionSec: src.positionSec || 0,
+      badge: src.badge || (src.year ? String(src.year) : '')
+    };
+    if (!item.badge && item.positionSec) { item.badge = ORC.ui.formatTime(item.positionSec); }
+    return item;
+  }
+
   function buildSectionsFromHome(res) {
     var sections = [];
     var list = (res && res.sections) || [];
@@ -26,18 +48,23 @@
       var items = [];
       var src = list[i].items || [];
       for (j = 0; j < src.length; j += 1) {
-        items.push({
-          kind: 'media',
-          id: src[j].id,
-          title: src[j].title,
-          poster: src[j].poster,
-          badge: src[j].year ? String(src[j].year) : '',
-          progress: src[j].progress || 0
-        });
+        items.push(homeItem(src[j]));
       }
       sections.push({ id: list[i].id, title: list[i].title, items: items });
     }
     return sections;
+  }
+
+  /* hintsText — «почему пусто» одной строкой. Тексты приходят с сервера
+     (status.hints), поэтому в приложении нет второй копии причин: разошлись бы. */
+  function hintsText(status) {
+    var hints = (status && status.hints) || [];
+    var out = [];
+    var i;
+    for (i = 0; i < hints.length && out.length < 3; i += 1) {
+      if (hints[i]) { out.push(hints[i]); }
+    }
+    return out.join('; ');
   }
 
   function buildFallbackSections(results) {
@@ -92,6 +119,7 @@
 
   ORC.app.register('home', function () {
     var sections = [];
+    var status = null;
     var active = 0;
     var carousels = [];
     var loading = false;
@@ -129,6 +157,16 @@
         return;
       }
       if (item.kind === 'torrent') {
+        /* Сервер ставит playable=true, если у карточки известен конкретный файл
+           раздачи: тогда «Продолжить» сразу возобновляет просмотр. Иначе —
+           экран «Загрузки» (выбор файла делает человек). */
+        if (item.playable && item.hash) {
+          ORC.playback.start(
+            { type: 'torrent', hash: item.hash, fileId: item.fileId || 0 },
+            { title: item.title, startPositionSec: item.positionSec || 0 }
+          );
+          return;
+        }
         ORC.app.go('downloads', { hash: item.hash });
         return;
       }
@@ -162,8 +200,15 @@
       }
 
       if (!sections.length) {
+        /* Пустой экран без причины — это и был баг: человек видел «Главная» и
+           ничего больше. Теперь пишем, что именно не настроено (status.hints). */
+        var why = hintsText(status);
         screen.appendChild(ORC.ui.el('div', 'screen-subtitle',
-          'Пока пусто: нет раздач, файлов и истории. Откройте «Загрузки», чтобы добавить торрент.'));
+          why || 'Пока пусто: нет раздач, файлов и истории. Откройте «Загрузки», чтобы добавить торрент.'));
+        if (why) {
+          screen.appendChild(ORC.ui.el('div', 'screen-hint',
+            'Настройки → «Диагностика» в приложении и веб-морда на ПК (http://localhost:8000) покажут подробности.'));
+        }
       }
       layer.appendChild(screen);
     }
@@ -173,8 +218,11 @@
       ORC.ui.spinner(true);
       return ORC.api.home().then(function (res) {
         if (!alive) { return []; }
+        status = (res && res.status) || null;
         sections = buildSectionsFromHome(res);
-        if (!sections.length) { return loadFallback(); }
+        /* Пустые секции при живом сервере — это не повод идти в резервный путь:
+           причины уже описаны в status.hints, и они точнее клиентских догадок. */
+        if (!sections.length) { return sections; }
         return sections;
       }).catch(function () {
         /* Каталог (Sprint 4) ещё не готов — собираем главную из доступных ручек. */
@@ -196,6 +244,7 @@
         ORC.api.torrents().catch(function () { return []; }),
         ORC.api.files('').catch(function () { return { entries: [] }; })
       ];
+      status = { hints: ['сервер не отдал /api/v1/home — собрано из отдельных запросов'] };
       return Promise.all(jobs).then(function (res) {
         return buildFallbackSections({
           continueWatching: (res[0] && res[0].items) || [],

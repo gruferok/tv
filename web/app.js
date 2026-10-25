@@ -401,7 +401,94 @@
 
   on('browse', 'click', function () { loadFiles($('path').value.trim()); });
 
+  /* ---- папки с фильмами (files.roots) ----
+     Раньше корни задавались только руками в config\orc.config.json. Без них скан
+     находил 0 файлов, у файлов не было id, /play их не находил, а «Главная» на ТВ
+     оставалась пустой. Здесь — правка того же списка из морды. */
+
+  /* rootsFromText — одна строка = одна папка; пустые строки и дубли отбрасываем. */
+  function rootsFromText(value) {
+    var parts = String(value || '').split(/\r?\n/);
+    var out = [];
+    var i;
+    var t;
+    for (i = 0; i < parts.length; i += 1) {
+      t = parts[i].replace(/^\s+|\s+$/g, '');
+      if (t && out.indexOf(t) < 0) { out.push(t); }
+    }
+    return out;
+  }
+
+  function renderRoots(cfg) {
+    var roots = (cfg && cfg.files && cfg.files.roots) || [];
+    var el = $('roots');
+    if (el) { el.value = roots.join('\n'); }
+    var box = $('roots-status');
+    if (box) {
+      box.innerHTML = '<li class="muted">разрешённых папок: ' + roots.length +
+        (roots.length ? '' : ' — задайте путь и нажмите «Сохранить папки»') + '</li>';
+    }
+    return roots;
+  }
+
+  /* rootsLines — статус «почему пусто» с сервера (GET /api/v1/home → status).
+     Причины считает orc: в морде и на ТВ не должно быть двух разных списков. */
+  function rootsLines(status) {
+    var st = status || {};
+    var lines = ['папок: ' + ((st.fileRoots || []).length) +
+      ' · файлов в каталоге: ' + (st.sources || 0) +
+      ' · torrserver: ' + (st.torrserver || 'неизвестно')];
+    var hints = st.hints || [];
+    var i;
+    for (i = 0; i < hints.length; i += 1) { lines.push(hints[i]); }
+    return lines;
+  }
+
+  function showRootsStatus(lines) {
+    var box = $('roots-status');
+    if (!box) { return; }
+    var out = [];
+    var i;
+    for (i = 0; i < lines.length; i += 1) { out.push('<li>' + escapeHtml(lines[i]) + '</li>'); }
+    box.innerHTML = out.join('');
+  }
+
+  function loadRoots() {
+    return api('/api/v1/config').then(function (cfg) {
+      renderRoots(cfg);
+      return cfg;
+    }, function (e) { fail('не удалось прочитать конфиг', e); });
+  }
+
+  on('roots-save', 'click', function () {
+    var roots = rootsFromText($('roots') ? $('roots').value : '');
+    if (!roots.length) {
+      toast('Укажите хотя бы одну папку с фильмами (например D:\\Movies)', 'warn');
+      return;
+    }
+    var btn = $('roots-save');
+    /* Шлём только files.roots: остальные части блока files orc сохраняет прежними
+       (PUT /api/v1/config — частичное обновление). */
+    busy(btn, api('/api/v1/config', { method: 'PUT', body: { files: { roots: roots } } }))
+      .then(function (cfg) {
+        renderRoots(cfg);
+        toast('Папки сохранены — нажмите «Пересканировать»', 'ok');
+      }, function (e) { fail('не удалось сохранить папки', e); });
+  });
+
+  on('roots-check', 'click', function () {
+    var btn = $('roots-check');
+    busy(btn, api('/api/v1/home')).then(function (res) {
+      showRootsStatus(rootsLines(res && res.status));
+    }, function (e) {
+      showRootsStatus(['orc не ответил: ' + (e && e.message ? e.message : 'ошибка')]);
+    });
+  });
+
   on('scan', 'click', function () {
+    /* Пусто — значит сканируем сохранённые files.roots (их и правит блок выше).
+       Несохранённые строки из поля папок сюда не попадают: orc отклонит путь вне
+       разрешённых корней, и это выглядело бы как «скан сломался». */
     var roots = $('path').value.trim() ? [$('path').value.trim()] : [];
     var btn = $('scan');
     busy(btn, api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } }))
@@ -468,6 +555,7 @@
     setInterval(buildTicker, 5000);
     setInterval(loadHealth, 15000);
     loadSchema().then(function () { return loadTorrents(); });
+    loadRoots();
     loadFiles('');
   } catch (e) {
     if (window.console && console.error) {

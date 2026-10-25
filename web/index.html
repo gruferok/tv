@@ -124,6 +124,16 @@
         <button id="browse" class="btn">Открыть</button>
         <button id="scan" class="btn">Пересканировать</button>
       </div>
+      <!-- Папки с фильмами: одна строка — один корень. Это и есть files.roots
+           из конфига; без него скан находит 0 файлов, и на ТВ пустая «Главная». -->
+      <label class="kicker" for="roots">папки с фильмами (по одной в строке)</label>
+      <textarea id="roots" rows="3" aria-label="Папки с фильмами"
+        placeholder="D:\Movies&#10;E:\Films"></textarea>
+      <div class="row">
+        <button id="roots-save" class="btn">Сохранить папки</button>
+        <button id="roots-check" class="btn">Проверить</button>
+      </div>
+      <ul id="roots-status" class="list"></ul>
       <ul id="files-list" class="list"></ul>
     </section>
 

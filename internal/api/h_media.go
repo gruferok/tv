@@ -95,27 +95,28 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 		if files == nil {
 			return nil, errors.New("раздатчик файлов не инициализирован")
 		}
-		found, dirs := 0, 0
-		for i, root := range roots {
-			entries, err := files.List(root, "name")
-			if err != nil {
-				return nil, err
+		if len(roots) == 0 {
+			// Раньше в этом случае задача «успешно» находила ноль файлов, и на ТВ
+			// это выглядело как пустая «Главная» без причины (docs/10 §8).
+			return nil, fsmedia.ErrNoRoots
+		}
+		// Скан пишет файлы в каталог: без этого у файла нет идентификатора,
+		// /play его не находит, а «Продолжить»/«История» остаются пустыми.
+		res, err := files.Scan(ctx, roots, mode, func(done, total int, msg string) {
+			if total > 0 {
+				rep.Progress(float64(done)/float64(total), msg)
 			}
-			for _, e := range entries {
-				if e.Type == "dir" {
-					dirs++
-				} else if e.Media {
-					found++
-				}
-			}
-			rep.Progress(float64(i+1)/float64(len(roots)), "Сканирую "+root)
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
+		})
+		if err != nil {
+			return nil, err
 		}
 		// Точные метаданные (ffprobe) и сопоставление с TMDB — Sprint 4;
-		// сейчас задача честно сообщает, что нашла.
-		return map[string]any{"files": found, "dirs": dirs, "mode": mode, "roots": roots}, nil
+		// сейчас задача честно сообщает, что нашла и записала.
+		return map[string]any{
+			"files": res.Files, "dirs": res.Dirs, "skipped": res.Skipped,
+			"unchanged": res.Unchanged, "items": res.Items, "sources": res.Sources,
+			"roots": res.Roots, "warnings": res.Warnings, "mode": mode,
+		}, nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": jobID})
 }
@@ -274,8 +275,12 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		// Заводим раздачу в каталоге: без media_item_id история и «Продолжить»
+		// отбрасывали торрент-сессии, и экран выглядел пустым (docs/06 §4).
+		mediaID, sourceID := s.registerTorrentSource(ctx, info, plan.FileID)
 		session := s.d.Registry.New(playback.Session{
 			Mode: plan.Mode, SourceType: "torrent", Hash: info.Hash, FileID: plan.FileID,
+			MediaID: mediaID, SourceID: sourceID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
 		})
@@ -285,7 +290,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
-		s.persistPlaybackStart(r, session, plan, "")
+		s.persistPlaybackStart(r, session, plan, sourceID)
 		writeJSON(w, http.StatusOK, PlayResponse{
 			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
 			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
