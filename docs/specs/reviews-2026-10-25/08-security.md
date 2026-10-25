@@ -103,7 +103,7 @@ Range-файл). Но правило применяется ко **всем** GE
   белый список расширений; `internal/fsmedia.Allowed` имеет тесты на выход за
   корни (`TestAllowedRespectsRoots`) и на симлинк-эскейп
   (`TestAllowedRejectsSymlinkEscape`) — проверено `tools/check-gotests.py`:
-  51 тест, 10 пакетов.
+  57 тестов, 11 пакетов (включая новый `internal/api/middleware_test.go`).
 * `decodeBody` ограничивает тело 4 МБ, загрузка `.torrent` — 8 МБ.
 * `logMW` не пишет query-string (там может быть токен), `log.Redact` маскирует
   ключи `token/pass/secret/…`, `maskedConfig` не отдаёт `auth` и `tmdbKey`.
@@ -124,8 +124,14 @@ Range-файл). Но правило применяется ко **всем** GE
 по умолчанию `auth` ТВ получал `401` на первом сегменте — это и есть «чёрный
 экран при запуске фильма». Исправлено: `hls.AuthQuery()` дописывает токен в
 `StreamURL`, `rewritePlaylist` — в каждую ссылку сегмента, клиент — в URL
-постера. Тесты: `internal/hls/proxy_test.go` (`TestAuthQuery`,
-`TestWithAuthKeepsQuery`), проверки в `client/tools/test-boot.js`.
+постера, `rewritePlaylist` — в `URI="…"` тегов (`#EXT-X-MAP`/`#EXT-X-KEY`/
+`#EXT-X-MEDIA`) через `withAuthAttrs()`. Тесты: `internal/hls/proxy_test.go`
+(`TestAuthQuery`, `TestAuthQueryEscapesToken`, `TestWithAuthKeepsQuery`,
+`TestWithAuthAttrs`), `internal/api/middleware_test.go` (`TestIsMediaPath`,
+`TestBearer` — query-токен только для GET и только для медиа-путей), и
+поведенческие проверки `api.art()` в `client/tools/test-boot.js`.
+Важно: `api.art()` дописывает токен **только** к URL своего сервера и с учётом
+границы хоста — иначе токен уходил на сторонний хост из поля `posterUrl`.
 
 ## Вердикт
 

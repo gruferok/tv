@@ -379,10 +379,6 @@ if (appMatch) {
 
 console.log('== авторизация медиа-URL (ревью 10) ==');
 
-var apiSrc = fs.readFileSync(path.join(CLIENT, 'js', 'api.js'), 'utf8');
-check('api.art() дописывает token в URL постера',
-  /token=' \+ encodeURIComponent\(token\(\)\)/.test(apiSrc),
-  'без токена WebView получает 401 и постеры пустые');
 var middlewareSrc = fs.readFileSync(path.join(ROOT, 'internal', 'api', 'middleware.go'), 'utf8');
 check('?token= принимается только для медиа-путей',
   middlewareSrc.indexOf('isMediaPath') >= 0 && middlewareSrc.indexOf('"/api/v1/hls/"') >= 0,
@@ -447,6 +443,38 @@ warm.fire('DOMContentLoaded');
 warm.flush();
 
 var W = warm.window.ORC || {};
+/* ---- 1г. поведение api.art(): токен только для своего сервера ---- */
+
+console.log('== api.art(): токен и утечки ==');
+
+/* Проверяем ПОВЕДЕНИЕ, а не текст модуля: art() вызывается по-настоящему.
+   Регексп по исходнику прошёл бы и при утечке токена на чужой хост. */
+var artApi = W.api;
+var artOk = artApi && typeof artApi.art === 'function';
+check('api.art() доступен в загруженном приложении', artOk, 'ORC.api.art не объявлен');
+if (artOk) {
+  /* Путь собираем конкатенацией: гейт C08 сверяет литералы с таблицей маршрутов,
+     а маршрут сервера — шаблон /api/v1/art/{name}. */
+  var own = artApi.art('/api/v1/art/' + 'poster.jpg');
+  check('api.art() дописывает token к URL своего сервера',
+    own.indexOf('token=' + encodeURIComponent('token-1')) > 0,
+    'без токена WebView получает 401 и постеры пустые: ' + own);
+  var rel = artApi.art('poster.jpg');
+  check('api.art() собирает абсолютный URL и токен для имени постера',
+    rel.indexOf('http://127.0.0.1:8000/api/v1/art/poster.jpg') === 0 && rel.indexOf('token=') > 0,
+    'получено: ' + rel);
+  var foreign = artApi.art('https://cdn.example.org/poster.jpg');
+  check('api.art() НЕ дописывает token к чужому хосту',
+    foreign === 'https://cdn.example.org/poster.jpg',
+    'утечка токена на сторонний домен: ' + foreign);
+  var trick = artApi.art('http://127.0.0.1:80000/art/x.jpg');
+  check('api.art() не путает свой сервер с похожим префиксом',
+    trick.indexOf('token=') < 0, 'токен ушёл на чужой порт: ' + trick);
+  var withQuery = artApi.art('/api/v1/art/' + 'x.jpg?v=2');
+  check('api.art() дописывает token через & при готовом query',
+    withQuery.indexOf('?v=2&token=') > 0, 'получено: ' + withQuery);
+}
+
 check('boot() выбрал «Главную»', (W.app && W.app.currentView()) === 'home',
   'текущий экран: ' + (W.app ? W.app.currentView() : 'нет ORC.app'));
 

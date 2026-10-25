@@ -167,8 +167,11 @@ function Write-Utf8NoBom([string]$Path, [string]$Text, [switch]$NoNewline) {
     $enc = New-Object System.Text.UTF8Encoding($false)
     if (-not $NoNewline) { $Text = $Text + "`r`n" }
     [System.IO.File]::WriteAllText($Path, $Text, $enc)
-    $first = [System.IO.File]::ReadAllText($Path) | Select-Object -First 1
-    if ($first -eq [char]0xFEFF) { throw "BOM попал в $Path — клиент не сможет прочитать файл." }
+    # Проверяем фактические байты файла: ReadAllText вернул бы строку, а не первый символ.
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        throw "BOM попал в $Path — клиент не сможет прочитать файл (JSON.parse и version.json)."
+    }
 }
 Write-Utf8NoBom -Path $configPath -Text $configText -NoNewline
 if ($configText.Contains('__VERSION__') -or $configText.Contains('__ORC_HOST__')) {

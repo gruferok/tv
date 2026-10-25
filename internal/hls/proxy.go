@@ -231,8 +231,21 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 	for sc.Scan() {
 		line := sc.Text()
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if trimmed == "" {
 			out.WriteString(line)
+			out.WriteByte('\n')
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			// У части тегов внутри есть URI: #EXT-X-MAP:URI="init.mp4" (fMP4),
+			// #EXT-X-KEY:URI="key.bin", #EXT-X-MEDIA:URI="audio.m3u8". Без токена
+			// AVPlay получит на них 401 — то есть чёрный экран на fMP4/шифрованных
+			// потоках, хотя TS-сегменты уже с токеном.
+			if strings.Contains(trimmed, "URI=") {
+				out.WriteString(p.withAuthAttrs(line))
+			} else {
+				out.WriteString(line)
+			}
 			out.WriteByte('\n')
 			continue
 		}
@@ -261,6 +274,34 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 		out.WriteString("# ORC-REWRITTEN\n")
 	}
 	return out.Bytes()
+}
+
+// withAuthAttrs дописывает токен в значения URI="…" внутри строки-тега плейлиста
+// (#EXT-X-MAP / #EXT-X-KEY / #EXT-X-MEDIA). Остальной текст строки не меняется.
+func (p *Proxy) withAuthAttrs(line string) string {
+	if p.authQuery == "" {
+		return line
+	}
+	const marker = `URI="`
+	var b strings.Builder
+	rest := line
+	for {
+		i := strings.Index(rest, marker)
+		if i < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(rest[:i+len(marker)])
+		rest = rest[i+len(marker):]
+		j := strings.IndexByte(rest, '"')
+		if j < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(p.withAuth(rest[:j]))
+		b.WriteByte('"')
+		rest = rest[j+1:]
+	}
 }
 
 // fetchTorrServer тянет файл из TorrServer (только локально).
