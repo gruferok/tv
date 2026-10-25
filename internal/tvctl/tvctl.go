@@ -301,7 +301,7 @@ func (c *Client) keyCmd(ctx context.Context, cmd, key Key) error {
 			"Option":       "false",
 			"TypeOfRemote": "SendRemoteKey",
 		},
-	}, false)
+	})
 	return err
 }
 
@@ -339,16 +339,16 @@ func (c *Client) OpenURL(ctx context.Context, rawURL string) error {
 	if !c.Configured() {
 		return ErrNotConfigured
 	}
-	url := strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-		url = "http://" + url
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "http://" + u
 	}
-	parsed, err := url.Parse(url)
+	parsed, err := url.Parse(u)
 	if err != nil || parsed.Host == "" {
 		return fmt.Errorf("%w: %q не похож на адрес страницы", ErrBadInput, rawURL)
 	}
-	url = parsed.String()
-	err := c.send(ctx, map[string]any{
+	u = parsed.String()
+	err = c.send(ctx, map[string]any{
 		"method": "ms.channel.emit",
 		"params": map[string]any{
 			"event": "ed.apps.launch",
@@ -356,15 +356,15 @@ func (c *Client) OpenURL(ctx context.Context, rawURL string) error {
 			"data": map[string]any{
 				"action_type": "NATIVE_LAUNCH",
 				"appId":       c.cfg.BrowserAppID,
-				"metaTag":     url,
+				"metaTag":     u,
 			},
 		},
-	}, false)
+	})
 	if err != nil {
 		return err
 	}
 	if c.lg != nil {
-		c.lg.Info("ТВ: адрес отправлен в браузер ТВ", "tv", c.cfg.IP, "url", url)
+		c.lg.Info("ТВ: адрес отправлен в браузер ТВ", "tv", c.cfg.IP, "url", u)
 	}
 	return nil
 }
