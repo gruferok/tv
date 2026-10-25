@@ -28,6 +28,15 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 				Message: "доступ разрешён только из локальной сети (auth.allowLanOnly)"})
 			return
 		}
+		// Журнал клиента ТВ принимается и без токена (docs/08 §1.1): сообщение о
+		// падении часто И ЕСТЬ сообщение о неверном токене, и требовать токен здесь
+		// значит никогда не узнать причину с телевизора. Защита — не токен, а
+		// пределы: тело 16 КиБ, ≤30 сообщений в минуту с адреса, запись только в
+		// журнал/кольцевой буфер, чтение (GET) — по токену.
+		if r.Method == http.MethodPost && path == clientLogPath {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
 			next.ServeHTTP(w, r)
 			return

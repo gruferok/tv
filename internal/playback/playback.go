@@ -61,30 +61,186 @@ type Resolver struct {
 	profile config.TVProfile
 	engine  torrent.Engine
 	lg      *log.Logger
+
+	/* lifts — «поднятые» режимы по источникам: после switch_mode сервер обязан
+	   помнить, что этот источник на этом ТВ уже не тянет direct. Без этого
+	   следующий POST /play снова выбирал direct по тем же характеристикам файла,
+	   и клиент перестраивал поток по кругу каждые 10 с (ревью 25.10.2026, раунд 9). */
+	mu    sync.Mutex
+	lifts map[string]liftEntry
+}
+
+// liftTTL — сколько живёт «поднятый» режим. Через 10 минут пробуем снова direct:
+// причиной могла быть временная просадка сети, а не сам файл.
+const liftTTL = 10 * time.Minute
+
+type liftEntry struct {
+	mode  string
+	until time.Time
 }
 
 // NewResolver создаёт resolver.
 func NewResolver(cfg *config.Config, profile config.TVProfile, engine torrent.Engine, lg *log.Logger) *Resolver {
-	return &Resolver{cfg: cfg, profile: profile, engine: engine, lg: lg}
+	return &Resolver{cfg: cfg, profile: profile, engine: engine, lg: lg, lifts: map[string]liftEntry{}}
+}
+
+// modeRank — «тяжесть» режима: переключаться можно только вверх.
+func modeRank(mode string) int {
+	switch mode {
+	case ModeTranscode:
+		return 2
+	case ModeRemux:
+		return 1
+	case ModeDirect:
+		return 0
+	}
+	return -1
+}
+
+// SourceKey — стабильный ключ источника для lifts (совпадает с resume-ключом клиента).
+func SourceKey(s *Session) string {
+	if s == nil {
+		return ""
+	}
+	if s.Hash != "" {
+		return "t:" + s.Hash + ":" + itoa(s.FileID)
+	}
+	if s.SourceID != "" {
+		return "f:" + s.SourceID
+	}
+	return ""
+}
+
+// sourceKeyMedia — ключ источника по записи каталога (для PlanFile/PlanTorrent).
+func sourceKeyMedia(src store.MediaSource) string {
+	if src.TorrentHash != "" {
+		return "t:" + src.TorrentHash + ":" + itoa(src.FileIndex)
+	}
+	if src.ID != "" {
+		return "f:" + src.ID
+	}
+	return ""
+}
+
+// Lift запоминает, что для источника нужен режим не ниже mode (вызывается API
+// при switch_mode, чтобы следующий /play не откатился назад).
+func (r *Resolver) Lift(key, mode string) {
+	if r == nil || key == "" || modeRank(mode) < 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.lifts == nil {
+		r.lifts = map[string]liftEntry{}
+	}
+	cur, ok := r.lifts[key]
+	if !ok || modeRank(mode) > modeRank(cur.mode) || cur.until.Before(time.Now()) {
+		r.lifts[key] = liftEntry{mode: mode, until: time.Now().Add(liftTTL)}
+	}
+	r.mu.Unlock()
+	if r.lg != nil {
+		r.lg.Info("режим источника поднят после switch_mode", "source", key, "mode", mode)
+	}
+}
+
+// lifted возвращает действующий «поднятый» режим для источника (или "").
+func (r *Resolver) lifted(key string) string {
+	if r == nil || key == "" {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.lifts[key]
+	if !ok {
+		return ""
+	}
+	if e.until.Before(time.Now()) {
+		delete(r.lifts, key)
+		return ""
+	}
+	return e.mode
+}
+
+// applyLift не даёт плану откатиться ниже уже поднятого режима.
+func (r *Resolver) applyLift(plan *Plan, src store.MediaSource) {
+	lifted := r.lifted(sourceKeyMedia(src))
+	if lifted == "" || modeRank(lifted) <= modeRank(plan.Mode) {
+		return
+	}
+	if plan.Reason != "" {
+		plan.Reason += "; "
+	}
+	plan.Reason += "режим поднят после switch_mode → " + lifted
+	plan.Mode = lifted
+}
+
+// itoa — маленький помощник, чтобы не тянуть strconv в этом файле.
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
 }
 
 // Profile возвращает текущий профиль ТВ (используется API).
-func (r *Resolver) Profile() config.TVProfile { return r.profile }
+func (r *Resolver) Profile() config.TVProfile {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.profile
+}
 
-// SetProfile обновляет профиль (после Sprint 0/ручной правки в веб-морде).
-func (r *Resolver) SetProfile(p config.TVProfile) { r.profile = p }
+// SetProfile обновляет профиль (после правки бюджета канала в веб-морде).
+//
+// Раньше профиль копировался один раз при старте, а PUT /api/v1/config менял
+// только копию в API: панель показывала новый бюджет, а resolver до перезапуска
+// orc продолжал решать по старому (ревью 25.10.2026, раунд 9).
+func (r *Resolver) SetProfile(p config.TVProfile) {
+	r.mu.Lock()
+	r.profile = p
+	r.mu.Unlock()
+}
 
 // ErrUnsupported — ТВ не сыграет этот файл ни в одном режиме.
 var ErrUnsupported = errors.New("формат не поддерживается телевизором")
 
 // PlanFile решает режим для файла с известными характеристиками.
 // durationSec — длительность из каталога (у media_source длительности нет: она хранится в media_item).
+//
+// Решение принимается по характеристикам файла, а затем поднимается до уже
+// известного «пола» источника (см. applyLift): повторный /play после switch_mode
+// обязан вернуть тот же или более тяжёлый режим, иначе клиент зацикливается.
 func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, durationSec float64, srcReq Source) (Plan, error) {
+	plan, err := r.planFile(ctx, src, durationSec, srcReq)
+	if err != nil {
+		return plan, err
+	}
+	r.applyLift(&plan, src)
+	return plan, nil
+}
+
+// planFile — чистое решение по характеристикам источника, без памяти о прошлых попытках.
+func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, durationSec float64, srcReq Source) (Plan, error) {
 	if src.Missing {
 		return Plan{}, fmt.Errorf("файл %s недоступен (missing)", src.Path)
 	}
 	container := strings.ToLower(strings.TrimPrefix(src.Container, "."))
 	vcodec, acodec := strings.ToLower(src.VCodec), strings.ToLower(src.ACodec)
+	// Профиль читаем одним снимком под замком: его правит веб-морда (SetProfile).
+	profile := r.Profile()
 
 	plan := Plan{StartSec: srcReq.StartSec, FileID: srcReq.FileID, VCodec: vcodec, ACodec: acodec, AudioIdx: srcReq.AudioIdx}
 	plan.Duration = durationSec
@@ -93,10 +249,10 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 	if container == "" {
 		container = "mkv" // контейнер неизвестен: считаем MKV (самый частый случай торрентов)
 	}
-	videoOK := r.profile.VideoSupported(vcodec, container)
+	videoOK := profile.VideoSupported(vcodec, container)
 	if !videoOK && vcodec != "" {
 		// HEVC в недопустимом контейнере лечится ремуксом (перепаковкой без перекодирования).
-		if (vcodec == "hevc" || vcodec == "h265") && r.profile.Video.HEVC {
+		if (vcodec == "hevc" || vcodec == "h265") && profile.Video.HEVC {
 			plan.Mode, plan.Reason = ModeRemux, "hevc в неподдерживаемом контейнере — перепаковка в MKV/TS"
 			return plan, nil
 		}
@@ -104,7 +260,7 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 	}
 
 	// 2. Звук: если первая дорожка не поддержана — ремукс; если и это не помогает — транскод.
-	audioOK, certain := r.profile.AudioSupported(acodec)
+	audioOK, certain := profile.AudioSupported(acodec)
 	if acodec != "" && (!audioOK || !certain) {
 		plan.Mode, plan.Reason = ModeRemux, "звук "+acodec+" не поддержан или не подтверждён (T-7) — транскод звука в AAC"
 	} else {
@@ -112,14 +268,14 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 	}
 
 	// 3. Битрейт выше бюджета канала → транскод (иначе ТВ будет буферизовать бесконечно).
-	budget := r.profile.Video.MaxBitrateMbps
+	budget := profile.Video.MaxBitrateMbps
 	if budget > 0 && src.BitrateKbps > 0 && src.BitrateKbps/1000 > budget {
 		plan.Mode = ModeTranscode
 		plan.Reason = fmt.Sprintf("битрейт %d Мбит/с выше бюджета %d Мбит/с", src.BitrateKbps/1000, budget)
 	}
 
 	// 4. HDR10 не подтверждён (T-6): если файл HDR, а ТВ не подтверждён — транскод в SDR.
-	if strings.EqualFold(src.HDR, "hdr10") && r.profile.Video.HDR10 != "true" {
+	if strings.EqualFold(src.HDR, "hdr10") && profile.Video.HDR10 != "true" {
 		plan.Mode = ModeTranscode
 		plan.Reason = "HDR10 не подтверждён на этом ТВ (тест T-6) — переводим в SDR"
 	}
@@ -221,9 +377,10 @@ func (r *Registry) New(s Session) *Session {
 	}
 	now := time.Now().UTC()
 	s.CreatedAt, s.LastSeen, s.State = now, now, "starting"
-	if s.Generation == 0 {
-		s.Generation = 1
-	}
+	// Generation — счётчик подряд идущих heartbeat с признаками голодания
+	// (см. StarvingSignal). Новая сессия начинает с нуля: предыдущие переключения
+	// уже учтены в lifts resolver'а, а не в счётчике.
+	s.Generation = 0
 	r.mu.Lock()
 	r.sessions[s.ID] = &s
 	r.mu.Unlock()
@@ -294,20 +451,45 @@ type Decision struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// StarvingSignal сообщает, есть ли у нас достоверный признак «ТВ не успевает».
+//
+// Важно: отсутствие данных — это НЕ голодание. Клиент на AVPlay не умеет отдавать
+// объём буфера в секундах и присылает bufferedSec=0; раньше это считалось
+// «буфер меньше 2 с», сервер на каждом heartbeat отвечал switch_mode, клиент
+// пересоздавал сессию — и поток перезапускался каждые 10 с. Достоверные признаки:
+//   - bufferedSec > 0 и меньше двух секунд (клиент реально измерил буфер);
+//   - state=buffering (AVPlay сам сообщил onbufferingstart).
+func StarvingSignal(buffered float64, state string) bool {
+	if strings.EqualFold(state, "buffering") {
+		return true
+	}
+	return buffered > 0 && buffered < 2
+}
+
 // DecideHeartbeat решает, нужно ли переключить режим: если клиент долго буферизует
 // или дропает кадры, переводим direct→remux→transcode (docs/05 §3.1, §6).
+//
+// Функция не меняет сессию: счётчик s.Generation (сколько heartbeat подряд
+// сигналят о голодании) ведёт handleHeartbeat под замком реестра.
+// Переключение имеет смысл только когда есть куда расти: в transcode расти некуда.
 func DecideHeartbeat(s *Session, buffered, droppedDelta float64) Decision {
 	if s.State == "stopped" {
 		return Decision{Action: "stop", Reason: "клиент остановил воспроизведение"}
 	}
-	// Много дропов в direct — почти всегда «ТВ не тянет поток как есть».
+	// Пауза и подготовка — не повод что-то перестраивать: поток не играет не
+	// из-за нехватки скорости, а потому что его остановил человек.
+	if s.State == "paused" || s.State == "preparing" || s.State == "starting" {
+		return Decision{Action: "none"}
+	}
+	// Дропы в direct — почти всегда «ТВ не тянет поток как есть».
 	if s.Mode == ModeDirect && droppedDelta > 0 {
 		return Decision{Action: "switch_mode", Mode: ModeRemux, Reason: "drops в direct — переходим на HLS-ремукс"}
 	}
-	// Буферизация в течение нескольких heartbeat подряд — поднимаем режим.
-	if buffered < 2 && (s.Mode == ModeDirect || s.Mode == ModeRemux) {
-		s.Generation++
-		if s.Generation >= 3 && s.Mode == ModeRemux {
+	if s.Mode == ModeTranscode {
+		return Decision{Action: "none"} // выше некуда, перестраивать незачем
+	}
+	if StarvingSignal(buffered, s.State) {
+		if s.Mode == ModeRemux && s.Generation >= 3 {
 			return Decision{Action: "switch_mode", Mode: ModeTranscode, Reason: "буферизация сохраняется — включаем транскод"}
 		}
 		return Decision{Action: "switch_mode", Mode: ModeRemux, Reason: "малый буфер — перестраиваем поток"}

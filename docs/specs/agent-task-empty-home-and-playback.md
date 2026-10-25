@@ -2,7 +2,8 @@
 
 > **Статус:** готово к выдаче (25.10.2026).
 > **Кому:** исполнитель на Windows-ПК заказчика (там Tizen Studio, `sdb`, телевизор в сети).
-> **Ветка с правками:** `arena/23bfca7c-tv` в этом же репозитории.
+> **Код с правками:** уже в `main` (merge PR #9, коммит `832e8eb`) — отдельную ветку
+> создавать не нужно, работать по `main`.
 > **Важно:** это **не** задача на разработку. Исполнитель **не пишет и не правит код**, не
 > «улучшает» скрипты и конфиги, не придумывает обходных путей. Он запускает команды из списка,
 > сохраняет вывод в файлы и присылает их. Всю разработку делает агент в репозитории.
@@ -34,8 +35,8 @@
 ```powershell
 cd <папка репозитория>            # там, где лежит AGENTS.md
 git fetch origin
-git checkout arena/23bfca7c-tv
-git pull --ff-only origin arena/23bfca7c-tv
+git checkout main
+git pull --ff-only origin main
 git log --oneline -1
 
 $run = "diagnostics\" + (Get-Date -Format 'yyyy-MM-dd-HHmm')
@@ -86,9 +87,16 @@ Test-Path '.\bin\torrserver.exe', '.\bin\ffmpeg.exe', '.\bin\ffprobe.exe' |
 if (Get-Service orc -ErrorAction SilentlyContinue) { Stop-Service orc }
 Start-Sleep -Seconds 2
 
-go build -o bin\orc.exe .\cmd\orc 2>&1 | Tee-Object "$run\03-build.txt"
+go build -ldflags "-X orc/internal/version.Version=1.0.2 `
+  -X orc/internal/version.Commit=$(git rev-parse --short HEAD) `
+  -X orc/internal/version.Date=$(Get-Date -Format o)" `
+  -o bin\orc.exe .\cmd\orc 2>&1 | Tee-Object "$run\03-build.txt"
 $LASTEXITCODE
 ```
+
+`-ldflags` обязателен: без него в `GET /api/v1/health` и в журнале остаётся
+`0.1.0-dev (unknown, unknown)`, и по отчёту нельзя понять, какая сборка работает
+(именно это случилось в прогоне 2026-10-25).
 
 `0` — собралось. Если вывод содержит ошибки компиляции — **стоп**, приложить `03-build.txt`
 и написать разработчику. Ничего в коде не править.
@@ -269,9 +277,16 @@ if (-not $sdbp) { $sdbp = '26101' }
 "$tvip`:$sdbp" | Tee-Object "$run\08-tvaddr.txt"
 
 # пересобрать и поставить клиент (только если приложение на ТВ старое):
-# deploy.ps1 сам собирает .wgt (-Build), сам подключается к ТВ и запускает приложение
-.\tools\deploy.ps1 -Build -Version 1.0.1
+# deploy.ps1 сам собирает .wgt (-Build), сам подключается к ТВ и запускает приложение.
+# Версия должна быть ВЫШЕ установленной на ТВ; если там уже 1.0.1 — взять 1.0.2.
+.\tools\deploy.ps1 -Build -Version 1.0.2
 ```
+
+Эта версия клиента содержит две вещи, без которых разбор «пустого экрана» невозможен:
+заглушка `#boot-screen` **не снимается**, пока в слое экрана нет ни одной строки текста
+(вместо пустого поля будет написана причина), и журнал клиента на ПК
+(`curl.exe -s http://127.0.0.1:8000/api/v1/client-log` — стадия запуска и причина падения,
+docs/08 §8.2).
 
 Дальше — вручную с пульта, приложение `Jellyfin01` (ярлык на ТВ):
 

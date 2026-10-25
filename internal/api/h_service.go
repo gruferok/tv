@@ -165,6 +165,12 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
 		cfg.Playback = *req.Playback
 		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
+		/* Resolver держит свою копию профиля: без этого новый бюджет канала
+		   применялся к решениям о direct/remux/transcode только после перезапуска
+		   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
+		if s.d.Resolver != nil {
+			s.d.Resolver.SetProfile(s.d.TV)
+		}
 	}
 	if req.Log != nil {
 		if req.Log.Level == "" {

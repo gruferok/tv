@@ -71,10 +71,17 @@
         render: function (t) {
           var node = ORC.ui.el('div', '');
           node.appendChild(ORC.ui.el('span', '', t.title || t.hash));
+          /* inDb — раздача есть в БД TorrServer, но мотор её не загрузил (stat 5).
+             Скорости и сиды у неё нулевые не потому, что раздача мёртвая, а потому,
+             что она не поднята: сервер поднимает такие сам при выдаче списка, но если
+             не вышло — пишем причину словами, а не нули (issue 1, 2026-10-25). */
+          var stats = '↓ ' + ORC.ui.formatSpeed(t.downBps) + ' · ↑ ' + ORC.ui.formatSpeed(t.upBps) +
+            ' · сиды ' + (t.seeds || 0) + ' / пиры ' + (t.peers || 0);
+          if (t.inDb) {
+            stats = 'в базе TorrServer, не запущена в моторе — нажмите OK, чтобы поднять';
+          }
           var meta = ORC.ui.el('div', 'item-meta',
-            (t.state || '') + ' · ' + Math.round((t.progress || 0) * 100) + ' % · ↓ ' +
-            ORC.ui.formatSpeed(t.downBps) + ' · ↑ ' + ORC.ui.formatSpeed(t.upBps) +
-            ' · сиды ' + (t.seeds || 0) + ' / пиры ' + (t.peers || 0) +
+            (t.state || '') + ' · ' + Math.round((t.progress || 0) * 100) + ' % · ' + stats +
             (t.files && t.files.length ? ' · файлов ' + t.files.length : ''));
           node.appendChild(meta);
           var bar = ORC.ui.progressBar(Math.round((t.progress || 0) * 100),
@@ -126,9 +133,22 @@
       if (timer) { window.clearInterval(timer); timer = null; }
     }
 
-    /* open(t) — детали раздачи: выбрать файл для просмотра. */
+    /* open(t) — детали раздачи: выбрать файл для просмотра.
+       Для раздачи «только в базе» сначала просим мотор её поднять: иначе файлы
+       не запросятся, а человек увидит нули и решит, что раздача мертва. */
     function open(t) {
       if (!t) { return; }
+      if (t.inDb) {
+        ORC.ui.spinner(true);
+        ORC.api.torrentPreload(t.hash, 0, 30).then(function () {
+          ORC.ui.spinner(false);
+          load();
+        }).catch(function (err) {
+          ORC.ui.spinner(false);
+          ORC.ui.toast('Не удалось запустить раздачу в моторе: ' + ORC.err(err), 'error');
+        });
+        return;
+      }
       ORC.ui.spinner(true);
       ORC.api.torrentGet(t.hash).then(function (details) {
         ORC.ui.spinner(false);

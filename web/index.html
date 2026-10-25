@@ -111,6 +111,31 @@
       </div>
     </section>
 
+    <!-- Журнал клиента ТВ (GET /api/v1/client-log). Нужен ровно тогда, когда на
+         телевизоре пустой экран или «точка в углу»: у ТВ нет консоли, а причина
+         падения приезжает сюда и видна с ПК. -->
+    <section id="clientlog-panel">
+      <header>
+        <div>
+          <div class="kicker">журнал тв</div>
+          <h3>Клиент ТВ</h3>
+        </div>
+        <span class="aside" id="clientlog-age">—</span>
+      </header>
+      <div class="row">
+        <button id="clientlog-refresh" class="btn">Обновить</button>
+        <span class="aside" id="clientlog-hint">сообщения о старте и ошибках экрана</span>
+      </div>
+      <div class="table-wrap">
+        <table id="clientlog-table">
+          <thead>
+            <tr><th>Время</th><th>Стадия</th><th>Сообщение</th><th>Клиент</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
     <section id="files-panel">
       <header>
         <div>

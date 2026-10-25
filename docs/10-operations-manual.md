@@ -259,6 +259,7 @@ sdb dlog | Select-String -Pattern Jellyfin01
 | «orc TV не запустился» + текст ошибки | падение JS до первого кадра | текст на экране → `dlog` (ниже) → исправить |
 | «загрузка не завершилась за 15 с» | старт завис (сеть/хранилище) | `\tools\diagnose.ps1` |
 | Экран есть (Главная/Настройки), ошибки в тостах | приложение работает, недоступен сервер | `\tools\diagnose.ps1` (порты, файрвол, ORC_HOST) |
+| В левом верхнем углу только точка, интерфейса нет | два разных случая: **нет строки-маркера** `orc TV · …` в углу — WebView не показал ни документа, ни разметки (пакет/манифест/нативная заставка ТВ); **строка есть** — рисуем мы, причина в JS и уже отправлена на ПК | `GET http://localhost:8000/api/v1/client-log` или морда → раздел «Клиент ТВ»: там стадия запуска и причина |
 
 Если на вашей прошивке подозрение на поведение плагина AVPlay (полностью чёрный экран без
 текста), есть варианты сборки — код править не нужно, только ключи:
@@ -271,12 +272,37 @@ sdb dlog | Select-String -Pattern Jellyfin01
 Вариант печатается сборкой и записывается в `version.json` установленного пакета — по логам видно,
 что именно стоит на ТВ.
 
+**Журнал клиента ТВ (быстрее, чем `dlog`).** Клиент сам присылает на ПК стадию запуска и
+причину падения (`POST /api/v1/client-log`, docs/08 §8.2). Смотреть:
+
+```powershell
+curl.exe -s http://127.0.0.1:8000/api/v1/client-log     # последние 50 сообщений
+```
+
+или в веб-морде раздел **«Клиент ТВ»**. Если сообщений нет вообще — клиент не смог
+отправить даже это: не задан адрес orc в настройках, нет сети, или приложение не
+запустилось на уровне WebView (см. строку про «точку в углу»).
+
 Логи с ТВ (без консоли):
 
 ```powershell
 sdb -s <TV_IP>:26101 dlog -a <appId> > tv.log      # TV_IP и appId — из tools\tv.env / client\config.xml
 Select-String -Path tv.log -Pattern 'orc boot-guard|orc loader|Uncaught|TypeError|401'
 ```
+
+**Пересборка сервера — по шагам, иначе получаются две типовые ошибки стенда:**
+
+```powershell
+Stop-Service orc -ErrorAction SilentlyContinue            # порт 8000 останется занят старым процессом, если не остановить
+go build -ldflags "-X orc/internal/version.Version=1.0.2 -X orc/internal/version.Commit=$(git rev-parse --short HEAD) -X orc/internal/version.Date=$(Get-Date -Format o)" -o bin\orc.exe .\cmd\orc
+Start-Service orc
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/health | Select-Object version
+```
+
+* без `-ldflags` версия остаётся `0.1.0-dev (unknown, unknown)` — по журналу нельзя понять,
+  какая сборка работает;
+* без `Stop-Service` новый процесс падает с `порт 8000 занят (bind: Only one usage of each
+  socket address …)` — это не дефект orc, а работающая старая служба.
 
 Проверка ПК (только чтение, ничего не меняет):
 

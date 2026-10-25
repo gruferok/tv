@@ -74,6 +74,9 @@ type Server struct {
 	startedAt time.Time
 	requests  int64
 	errors    int64
+
+	// clientLog — кольцевой буфер сообщений клиента ТВ (POST /api/v1/client-log).
+	clientLog *clientLogStore
 }
 
 // New собирает сервер и маршруты.
@@ -81,7 +84,7 @@ func New(d *Deps) *Server {
 	if d.Started.IsZero() {
 		d.Started = time.Now().UTC()
 	}
-	s := &Server{d: d, mux: http.NewServeMux(), startedAt: d.Started}
+	s := &Server{d: d, mux: http.NewServeMux(), startedAt: d.Started, clientLog: newClientLogStore()}
 	s.routes()
 	return s
 }
@@ -159,6 +162,14 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/token/rotate", s.handleRotateToken)
 	m.HandleFunc("GET /api/v1/debug/metrics", s.handleDebugMetrics)
 	m.HandleFunc("POST /api/v1/debug/bundle", s.handleDebugBundle)
+
+	// 8.2 Журнал ТВ-клиента (docs/08 §8.2): причина падения на телевизоре
+	// доезжает до ПК и видна в панели — у ТВ нет консоли.
+	m.HandleFunc("POST /api/v1/client-log", s.handleClientLogPost)
+	m.HandleFunc("GET /api/v1/client-log", s.handleClientLogGet)
+	// Совместимость со сборками клиента ≤1.0.0, которые опрашивают этот путь
+	// и получали 404 каждые 3-5 секунд (журнал orc — 8 800 строк в сутки).
+	m.HandleFunc("GET /api/v1/ws/events", s.handleWSEvents)
 
 	// Постеры каталога (статика из data/posters) — на :8000.
 	m.HandleFunc("GET /api/v1/art/{name}", s.handleArt)

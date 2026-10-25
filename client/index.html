@@ -8,6 +8,18 @@
        #video (AVPlay) → #layer-overlay → #layer-view → #layer-menu → #layer-modal. -->
   <link rel="stylesheet" href="css/base.css"/>
   <style id="theme-style"></style>
+
+  <!-- Критичные правила продублированы инлайном (docs/07 §2.1). Цена — три строки,
+       выгода — целый класс дефектов: если base.css не доехал до ТВ (битый .wgt,
+       кэш WebView), плагин `application/avplayer` получает бокс 1920x1080 и на
+       части прошивок Tizen 3.0 рисует нативную поверхность ПОВЕРХ HTML. Снаружи
+       это выглядит как пустое поле (иногда — точка плагина в углу), хотя разметка
+       и текст на месте. Те же правила есть в css/base.css; здесь — страховка. -->
+  <style>
+    #video { display: none; }
+    #video.on { display: block; }
+    #boot-screen { position: fixed; left: 0; top: 0; width: 100%; height: 100%; }
+  </style>
 </head>
 <body>
   <!-- Слой видео: AVPlay-объект, размеры всегда 1920x1080 (далее масштабируется панелью) -->
@@ -38,6 +50,11 @@
        (её печатает js/boot-guard.js). Убирается после первого экрана. -->
   <div id="boot-screen" style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:9999;background:#0b0d10;color:#f2f4f7;font-family:'Samsung One','Segoe UI',Roboto,Arial,sans-serif;">
     <div style="position:absolute;left:120px;top:280px;font-size:96px;letter-spacing:2px;color:#8fd0ff;">orc TV</div>
+    <!-- Строка в левом верхнем углу: по ней видно, что страница ВООБЩЕ отрисовалась.
+         Если на ТВ в углу только точка заставки телевизора, а этой строки нет —
+         значит WebView не показал ни документа, ни разметки (дефект пакета или
+         манифеста), и искать надо не в JS. -->
+    <div id="boot-corner" style="position:absolute;left:24px;top:20px;font-size:22px;color:#7f8b99;font-family:'Courier New',monospace;">orc TV · клиент запускается</div>
     <div id="boot-status" style="position:absolute;left:124px;top:420px;font-size:34px;color:#ffbc5c;">запуск…</div>
     <div id="boot-detail" style="position:absolute;left:124px;top:490px;width:1670px;font-size:22px;line-height:1.5;white-space:pre-wrap;color:#c9d1da;font-family:'Courier New',monospace;"></div>
   </div>

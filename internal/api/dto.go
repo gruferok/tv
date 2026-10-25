@@ -78,7 +78,12 @@ type TorrentDTO struct {
 	UpBPS    int64            `json:"upBps"`
 	Seeds    int              `json:"seeds"`
 	Peers    int              `json:"peers"`
-	Files    []torrent.FileInfo `json:"files,omitempty"`
+	// Stat/InDB — статус TorrServer. InDB=true означает «раздача есть в БД мотора,
+	// но не загружена в память» (stat 5): нули по скоростям и сидам в этом случае
+	// ничего не значат, и интерфейс обязан написать это словами (issue 1, 2026-10-25).
+	Stat  int                `json:"stat"`
+	InDB  bool               `json:"inDb"`
+	Files []torrent.FileInfo `json:"files,omitempty"`
 }
 
 // TorrentsResponse — GET /api/v1/torrents.
@@ -282,4 +287,35 @@ type LogEntryDTO struct {
 	Level string         `json:"level"`
 	Msg   string         `json:"msg"`
 	Attrs map[string]any `json:"attrs,omitempty"`
+}
+
+// ClientLogEntry — тело POST /api/v1/client-log: сообщение клиента ТВ о себе.
+//
+// Поля намеренно свободные (все с omitempty): клиент шлёт то, что у него есть,
+// а сервер не должен отвергать сообщение об ошибке из-за незнакомого поля.
+type ClientLogEntry struct {
+	Stage   string `json:"stage,omitempty"`   // boot|loader|fail|ready|view|player
+	Message string `json:"message,omitempty"` // короткая причина для человека
+	Detail  string `json:"detail,omitempty"`  // подробности: стек/шаги/модуль
+	Version string `json:"version,omitempty"` // версия клиента из version.json
+	State   string `json:"state,omitempty"`   // loading|ready|failed
+	Env     string `json:"env,omitempty"`     // окружение одной строкой (UA, tizen, avplay)
+}
+
+// ClientLogEntryDTO — запись журнала клиента ТВ на стороне сервера.
+type ClientLogEntryDTO struct {
+	Time    time.Time `json:"time"`
+	Stage   string    `json:"stage,omitempty"`
+	Message string    `json:"message,omitempty"`
+	Detail  string    `json:"detail,omitempty"`
+	Version string    `json:"version,omitempty"`
+	State   string    `json:"state,omitempty"`
+	Env     string    `json:"env,omitempty"`
+	Client  string    `json:"client,omitempty"` // адрес клиента (ТВ/панель)
+}
+
+// ClientLogResponse — GET /api/v1/client-log.
+type ClientLogResponse struct {
+	Entries []ClientLogEntryDTO `json:"entries"`
+	LastAt  *time.Time          `json:"lastAt,omitempty"`
 }

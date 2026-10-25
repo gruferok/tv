@@ -1,6 +1,13 @@
 package playback
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+
+	"orc/internal/config"
+	"orc/internal/store"
+)
 
 func TestExtOf(t *testing.T) {
 	cases := []struct{ path, want string }{
@@ -61,8 +68,8 @@ func TestDecideHeartbeatHealthy(t *testing.T) {
 
 func TestRegistrySessionLifecycle(t *testing.T) {
 	reg := NewRegistry(nil)
-	// New сам выставляет состояние «starting» и генерацию 1 — это его работа,
-	// поэтому проверяем только то, что сессия появилась и доступна по id.
+	// New сам выставляет состояние «starting» и обнуляет generation — это его
+	// работа, поэтому проверяем только то, что сессия появилась и доступна по id.
 	s := reg.New(Session{ID: "s_1", Mode: ModeDirect})
 	if s == nil || s.ID != "s_1" {
 		t.Fatalf("New вернул %+v", s)
@@ -83,5 +90,155 @@ func TestDecideHeartbeatStopped(t *testing.T) {
 	d := DecideHeartbeat(s, 0.1, 5)
 	if d.Action != "stop" {
 		t.Fatalf("stopped: %+v, ожидалось stop", d)
+	}
+}
+
+// StarvingSignal — «неизвестно» не равно «голодает». Клиент на AVPlay присылает
+// bufferedSec=0 (он не умеет отдавать объём буфера в секундах), и если считать это
+// голоданием, сервер советовал switch_mode на каждом heartbeat, а клиент
+// перезапускал поток каждые 10 секунд.
+func TestStarvingSignal(t *testing.T) {
+	cases := []struct {
+		buffered float64
+		state    string
+		want     bool
+	}{
+		{0, "playing", false},   // данных нет — не голодание
+		{0, "paused", false},    // пауза — не голодание
+		{0, "buffering", true},  // AVPlay сам сказал, что буферизует
+		{12, "playing", false},  // буфер есть
+		{0.5, "playing", true},  // клиент реально измерил «меньше 2 с»
+		{2, "playing", false},   // ровно два — уже не голодание
+	}
+	for _, c := range cases {
+		if got := StarvingSignal(c.buffered, c.state); got != c.want {
+			t.Errorf("StarvingSignal(%.1f, %q) = %v, ожидалось %v", c.buffered, c.state, got, c.want)
+		}
+	}
+}
+
+// TestDecideHeartbeatUnknownBufferNoSwitch — регрессия «карусели режимов»:
+// здоровый direct с неизвестным буфером не должен перестраиваться.
+func TestDecideHeartbeatUnknownBufferNoSwitch(t *testing.T) {
+	s := &Session{Mode: ModeDirect, State: "playing", Generation: 0}
+	if d := DecideHeartbeat(s, 0, 0); d.Action != "none" {
+		t.Fatalf("direct с неизвестным буфером: %+v, ожидалось none", d)
+	}
+	s2 := &Session{Mode: ModeRemux, State: "playing"}
+	if d := DecideHeartbeat(s2, 0, 0); d.Action != "none" {
+		t.Fatalf("remux с неизвестным буфером: %+v, ожидалось none", d)
+	}
+}
+
+// Пауза и подготовка — не повод перестраивать поток: его остановил человек.
+func TestDecideHeartbeatPausedNoSwitch(t *testing.T) {
+	s := &Session{Mode: ModeDirect, State: "paused", Generation: 0}
+	if d := DecideHeartbeat(s, 0.1, 0); d.Action != "none" {
+		t.Fatalf("пауза: %+v, ожидалось none", d)
+	}
+	s2 := &Session{Mode: ModeDirect, State: "preparing"}
+	if d := DecideHeartbeat(s2, 0.1, 0); d.Action != "none" {
+		t.Fatalf("подготовка: %+v, ожидалось none", d)
+	}
+}
+
+// В transcode расти некуда: дальнейшие switch_mode только рвут просмотр.
+func TestDecideHeartbeatTranscodeIsTerminal(t *testing.T) {
+	s := &Session{Mode: ModeTranscode, State: "buffering", Generation: 9}
+	if d := DecideHeartbeat(s, 0.1, 0); d.Action != "none" {
+		t.Fatalf("transcode + голодание: %+v, ожидалось none", d)
+	}
+}
+
+// TestResolverLift — после switch_mode режим источника не откатывается: иначе
+// следующий /play снова выбирал direct и клиент перестраивал поток по кругу.
+func TestResolverLift(t *testing.T) {
+	r := NewResolver(nil, config.TVProfile{}, nil, nil)
+	src := store.MediaSource{ID: "src_1"}
+	r.Lift("f:src_1", ModeRemux)
+
+	plan := Plan{Mode: ModeDirect}
+	r.applyLift(&plan, src)
+	if plan.Mode != ModeRemux {
+		t.Fatalf("после Lift: режим %q, ожидался remux", plan.Mode)
+	}
+
+	// Понизить уже поднятый режим нельзя.
+	plan2 := Plan{Mode: ModeTranscode}
+	r.applyLift(&plan2, src)
+	if plan2.Mode != ModeTranscode {
+		t.Fatalf("transcode не должен понижаться, получено %q", plan2.Mode)
+	}
+
+	// Чужой источник не задет.
+	plan3 := Plan{Mode: ModeDirect}
+	r.applyLift(&plan3, store.MediaSource{ID: "src_2"})
+	if plan3.Mode != ModeDirect {
+		t.Fatalf("другой источник задет: %q", plan3.Mode)
+	}
+
+	// Раздача: ключ учитывает файл внутри торрента.
+	r.Lift("t:abc:2", ModeTranscode)
+	plan4 := Plan{Mode: ModeDirect}
+	r.applyLift(&plan4, store.MediaSource{TorrentHash: "abc", FileIndex: 2})
+	if plan4.Mode != ModeTranscode {
+		t.Fatalf("торрент-источник: %q, ожидался transcode", plan4.Mode)
+	}
+}
+
+// Просроченное «поднятие» не применяется: причиной могла быть временная просадка сети.
+func TestResolverLiftExpires(t *testing.T) {
+	r := NewResolver(nil, config.TVProfile{}, nil, nil)
+	r.mu.Lock()
+	r.lifts["f:src_9"] = liftEntry{mode: ModeTranscode, until: time.Now().Add(-time.Second)}
+	r.mu.Unlock()
+	plan := Plan{Mode: ModeDirect}
+	r.applyLift(&plan, store.MediaSource{ID: "src_9"})
+	if plan.Mode != ModeDirect {
+		t.Fatalf("просроченный lift применился: %q", plan.Mode)
+	}
+}
+
+func TestSourceKey(t *testing.T) {
+	cases := []struct {
+		s    *Session
+		want string
+	}{
+		{&Session{Hash: "abc", FileID: 2}, "t:abc:2"},
+		{&Session{SourceID: "src_1"}, "f:src_1"},
+		{&Session{}, ""},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		if got := SourceKey(c.s); got != c.want {
+			t.Errorf("SourceKey(%+v) = %q, ожидалось %q", c.s, got, c.want)
+		}
+	}
+}
+
+// TestSetProfileAffectsPlan — правка бюджета канала в веб-морде обязана менять
+// решения resolver'а сразу, а не после перезапуска orc.
+func TestSetProfileAffectsPlan(t *testing.T) {
+	cfg := config.Default()
+	prof := config.DefaultTVProfile(cfg)
+	prof.Video.MaxBitrateMbps = 20
+	r := NewResolver(cfg, prof, nil, nil)
+	src := store.MediaSource{ID: "src_bitrate", Container: ".mp4", VCodec: "h264", ACodec: "aac", BitrateKbps: 200000}
+	plan, err := r.PlanFile(context.Background(), src, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile: %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Fatalf("битрейт 200 Мбит при бюджете 20 Мбит: режим %q, ожидался transcode", plan.Mode)
+	}
+	raised := prof
+	raised.Video.MaxBitrateMbps = 500
+	r.SetProfile(raised)
+	plan2, err := r.PlanFile(context.Background(), src, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile после SetProfile: %v", err)
+	}
+	if plan2.Mode != ModeDirect {
+		t.Fatalf("после подъёма бюджета: режим %q, ожидался direct (конфиг применился не сразу)", plan2.Mode)
 	}
 }

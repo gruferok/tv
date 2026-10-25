@@ -38,11 +38,11 @@ type Proxy struct {
 	lg      *log.Logger
 	sup     *execx.Supervisor
 	cacheDir string
-	/* authQuery — «?token=…» (или пусто, если авторизация выключена). AVPlay не
-	   умеет заголовки, поэтому токен приходится нести в самих URL: мастер-плейлист,
-	   варианты и каждый сегмент. Без этого с включённым токеном ТВ получал 401 на
-	   первый же запрос сегмента и показывал чёрный экран (ревью 10 от 25.10.2026). */
-	authQuery string
+	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
+	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
+	   создании прокси, и после смены токена в веб-морде (POST /auth/token/rotate)
+	   ТВ получал 401 на сегменты — то есть чёрный экран — до перезапуска orc
+	   (ревью 25.10.2026, раунд 9). Теперь он вычисляется на каждый запрос. */
 
 	mu    sync.Mutex
 	procs map[string]*execx.Process // session → процесс ffmpeg
@@ -54,7 +54,6 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 	return &Proxy{
 		cfg: cfg, engine: engine, reg: reg, lg: lg, sup: sup,
 		cacheDir: cacheDir, procs: map[string]*execx.Process{}, errs: map[string]error{},
-		authQuery: AuthQuery(cfg),
 	}
 }
 
@@ -68,15 +67,24 @@ func AuthQuery(cfg *config.Config) string {
 	return "?token=" + url.QueryEscape(cfg.Auth.Token)
 }
 
+// tokenQuery — актуальный «?token=…» (пусто, если авторизация выключена).
+func (p *Proxy) tokenQuery() string {
+	if p == nil {
+		return ""
+	}
+	return AuthQuery(p.cfg)
+}
+
 // withAuth дописывает токен к относительной ссылке из плейлиста, сохраняя её query.
 func (p *Proxy) withAuth(uri string) string {
-	if p.authQuery == "" {
+	q := p.tokenQuery()
+	if q == "" {
 		return uri
 	}
 	if strings.Contains(uri, "?") {
-		return uri + "&" + strings.TrimPrefix(p.authQuery, "?")
+		return uri + "&" + strings.TrimPrefix(q, "?")
 	}
-	return uri + p.authQuery
+	return uri + q
 }
 
 // BaseURL собирает базовый адрес HLS для ТВ: http://<IP ПК>:8001/api/v1/hls/<session>/.
@@ -279,7 +287,7 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 // withAuthAttrs дописывает токен в значения URI="…" внутри строки-тега плейлиста
 // (#EXT-X-MAP / #EXT-X-KEY / #EXT-X-MEDIA). Остальной текст строки не меняется.
 func (p *Proxy) withAuthAttrs(line string) string {
-	if p.authQuery == "" {
+	if p.tokenQuery() == "" {
 		return line
 	}
 	const marker = `URI="`

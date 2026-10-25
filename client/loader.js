@@ -73,7 +73,14 @@
         failed.push(src);
         next();
       };
-      document.head.appendChild(script);
+      /* head берём с запасного пути: в старых WebView Tizen document.head бывает
+         не объявлен, и тогда падение выглядело как «загрузчик не стартовал». */
+      var head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+      if (!head) {
+        reportFail('WebView не дал корневой элемент документа — загрузить модули невозможно', 'loader');
+        return;
+      }
+      head.appendChild(script);
     }
     next();
   }
@@ -89,7 +96,8 @@
           /* Без модуля приложение запускать нельзя: оно упадёт позже и молча.
              Лучше остановиться и показать, какого файла нет в пакете. */
           reportFail('не загрузились модули: ' + failed.join(', ') +
-            ' (проверьте состав .wgt: client/js/…)', 'loader');
+            ' — файлов нет в пакете .wgt (проверьте состав пакета: client/js/…) ' +
+            'или WebView не смог их прочитать', 'loader');
           return;
         }
         /* Старт приложения — ровно здесь: все модули и все экраны в памяти. */

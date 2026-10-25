@@ -138,7 +138,8 @@ func (s *Server) handleTorrentsList(w http.ResponseWriter, r *http.Request) {
 	for _, t := range list {
 		out = append(out, TorrentDTO{
 			Hash: t.Hash, Title: t.Title, State: t.State, Progress: t.Progress,
-			DownBPS: t.DownBPS, UpBPS: t.UpBPS, Seeds: t.Seeds, Peers: t.Peers, Files: t.Files,
+			DownBPS: t.DownBPS, UpBPS: t.UpBPS, Seeds: t.Seeds, Peers: t.Peers,
+			Stat: t.Stat, InDB: t.InDB, Files: t.Files,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -453,16 +454,41 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		if req.State != "" {
 			sess.State = req.State
 		}
+		/* Generation — сколько heartbeat ПОДРЯД сообщают о нехватке буфера.
+		   Без сброса счётчик копился за весь просмотр, и достаточно было трёх
+		   случайных «буферизаций» за два часа, чтобы получить транскод 4K-файла
+		   (ревью 25.10.2026, раунд 9). */
+		if playback.StarvingSignal(req.BufferedSec, sess.State) {
+			sess.Generation++
+		} else {
+			sess.Generation = 0
+		}
 	})
 	if !ok {
 		s.writeError(w, r, errNotFound("сессия "+sessionID))
 		return
 	}
 	decision := playback.DecideHeartbeat(session, req.BufferedSec, droppedDelta)
+	if decision.Action == "switch_mode" {
+		/* Запоминаем поднятый режим для источника: иначе следующий POST /play
+		   снова выберет direct по тем же характеристикам файла, и клиент будет
+		   перестраивать поток по кругу. */
+		if s.d.Resolver != nil {
+			s.d.Resolver.Lift(playback.SourceKey(session), decision.Mode)
+		}
+	}
 	if decision.Action == "stop" {
 		// Клиент уже остановился — закрываем сессию и освобождаем ресурсы.
 		if s.d.HLS != nil {
 			s.d.HLS.Stop(sessionID)
+		}
+		/* Сессию закрывает сам сервер, поэтому и запись в БД закрываем здесь:
+		   иначе «История» навсегда показывала её незавершённой, а /stop от
+		   клиента мог уже не прийти (ревью 25.10.2026, раунд 9). */
+		if s.d.Store != nil {
+			if err := s.d.Store.Playback.Finish(r.Context(), sessionID, session.PositionSec, session.Dropped); err != nil && s.d.Log != nil {
+				s.d.Log.Warn("не удалось закрыть сессию в БД (heartbeat stop)", "session", sessionID, "err", err.Error())
+			}
 		}
 		s.d.Registry.Remove(sessionID)
 	}
