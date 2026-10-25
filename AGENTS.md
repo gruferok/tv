@@ -68,7 +68,8 @@ node client/tools/test-web-app.js
 node client/tools/test-view-lifecycle.js
 
 # 7б) старт приложения: порядок модулей из loader.js, регистрация экранов,
-#     непустой слой экрана (чёрный экран = провал), ORC.app.key из панели (25 проверок)
+#     непустой слой экрана (чёрный экран = провал), ORC.app.key из панели,
+#     токен в медиа-URL и поведение api.art() (43 проверки)
 node client/tools/test-boot.js
 
 # 8) все вызовы ORC.<module>.<method>() существуют
