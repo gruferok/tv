@@ -127,6 +127,8 @@ CREATE TABLE IF NOT EXISTS job (
 
 CREATE INDEX IF NOT EXISTS idx_media_item_tmdb        ON media_item(tmdb_id);
 CREATE INDEX IF NOT EXISTS idx_media_source_item      ON media_source(media_item_id);
+-- путь — ключ поиска для SourceByPath (листинг «полки» и повторный скан):
+CREATE INDEX IF NOT EXISTS idx_media_source_path      ON media_source(path);
 CREATE INDEX IF NOT EXISTS idx_media_source_torrent   ON media_source(torrent_hash, file_index);
 CREATE INDEX IF NOT EXISTS idx_playback_item          ON playback(media_item_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_net_rule_log_ts        ON net_rule_log(ts);

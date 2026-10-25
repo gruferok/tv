@@ -97,12 +97,10 @@ FROM media_item`
 	return scanItems(rows)
 }
 
-// AddSource добавляет источник к записи каталога (или обновляет существующий).
-func (r *MediaRepo) AddSource(ctx context.Context, src MediaSource) error {
-	if src.ID == "" {
-		src.ID = NewID("f")
-	}
-	_, err := r.s.DB.ExecContext(ctx, `
+// upsertSourceSQL — один и тот же оператор для одиночной и пакетной записи:
+// источник идентифицируется по id, поэтому повторный скан обновляет строку,
+// а не плодит дубликаты (docs/06 §4).
+const upsertSourceSQL = `
 INSERT INTO media_source(id,media_item_id,type,path,size,mtime,torrent_hash,file_index,container,vcodec,
                          acodec,width,height,bitrate_kbps,audio_tracks_json,sub_tracks_json,hdr,missing)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -111,11 +109,135 @@ ON CONFLICT(id) DO UPDATE SET
   mtime=excluded.mtime, torrent_hash=excluded.torrent_hash, file_index=excluded.file_index,
   container=excluded.container, vcodec=excluded.vcodec, acodec=excluded.acodec, width=excluded.width,
   height=excluded.height, bitrate_kbps=excluded.bitrate_kbps, audio_tracks_json=excluded.audio_tracks_json,
-  sub_tracks_json=excluded.sub_tracks_json, hdr=excluded.hdr, missing=excluded.missing`,
+  sub_tracks_json=excluded.sub_tracks_json, hdr=excluded.hdr, missing=excluded.missing`
+
+const upsertItemSQL = `
+INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,poster_local,backdrop_local,
+                       duration_sec,rating,genres_json,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(id) DO UPDATE SET
+  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
+  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
+  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
+  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  updated_at=excluded.updated_at`
+
+// AddSource добавляет источник к записи каталога (или обновляет существующий).
+func (r *MediaRepo) AddSource(ctx context.Context, src MediaSource) error {
+	if src.ID == "" {
+		src.ID = NewID("f")
+	}
+	_, err := r.s.DB.ExecContext(ctx, upsertSourceSQL,
 		src.ID, src.MediaItemID, src.Type, src.Path, src.Size, iso(src.MTime), src.TorrentHash, src.FileIndex,
 		src.Container, src.VCodec, src.ACodec, src.Width, src.Height, src.BitrateKbps,
 		src.AudioTracksJSON, src.SubTracksJSON, src.HDR, boolInt(src.Missing))
 	return err
+}
+
+// UpsertBatch записывает записи каталога и их источники одной транзакцией.
+//
+// Нужен сканеру: на библиотеке в несколько тысяч файлов отдельные INSERT'ы
+// (каждый со своей синхронизацией WAL) занимают минуты, а обрыв на середине
+// оставляет каталог наполовину заполненным. Транзакция даёт «всё или ничего»
+// и один fsync на пачку.
+func (r *MediaRepo) UpsertBatch(ctx context.Context, items []MediaItem, sources []MediaSource) error {
+	if len(items) == 0 && len(sources) == 0 {
+		return nil
+	}
+	tx, err := r.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(items) > 0 {
+		stmt, err := tx.PrepareContext(ctx, upsertItemSQL)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for _, m := range items {
+			if m.CreatedAt.IsZero() {
+				m.CreatedAt = now
+			}
+			if _, err := stmt.ExecContext(ctx,
+				m.ID, m.Kind, m.Title, m.OrigTitle, m.Year, nullInt(m.TMDBID), m.IMDBID, m.Overview,
+				m.PosterLocal, m.BackdropLocal, m.DurationSec, m.Rating, m.GenresJSON,
+				iso(m.CreatedAt), iso(now)); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return err
+		}
+	}
+	if len(sources) > 0 {
+		stmt, err := tx.PrepareContext(ctx, upsertSourceSQL)
+		if err != nil {
+			return err
+		}
+		for _, src := range sources {
+			if src.ID == "" {
+				src.ID = NewID("f")
+			}
+			if _, err := stmt.ExecContext(ctx,
+				src.ID, src.MediaItemID, src.Type, src.Path, src.Size, iso(src.MTime), src.TorrentHash,
+				src.FileIndex, src.Container, src.VCodec, src.ACodec, src.Width, src.Height,
+				src.BitrateKbps, src.AudioTracksJSON, src.SubTracksJSON, src.HDR,
+				boolInt(src.Missing)); err != nil {
+				_ = stmt.Close()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RecentSources отдаёт последние источники заданного типа (для «Главной»: недавние файлы).
+// Сортировка — по времени изменения файла, а не по времени записи в БД: пользователь ждёт
+// «что я недавно положил на диск», а не «что я недавно просканировал».
+func (r *MediaRepo) RecentSources(ctx context.Context, typ string, limit int) ([]MediaSource, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	rows, err := r.s.DB.QueryContext(ctx, `
+SELECT id,COALESCE(media_item_id,''),type,COALESCE(path,''),COALESCE(size,0),COALESCE(mtime,''),
+       COALESCE(torrent_hash,''),COALESCE(file_index,0),COALESCE(container,''),COALESCE(vcodec,''),
+       COALESCE(acodec,''),COALESCE(width,0),COALESCE(height,0),COALESCE(bitrate_kbps,0),
+       COALESCE(audio_tracks_json,''),COALESCE(sub_tracks_json,''),COALESCE(hdr,''),COALESCE(missing,0)
+FROM media_source WHERE type=? AND missing=0 ORDER BY mtime DESC LIMIT ?`, typ, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MediaSource
+	for rows.Next() {
+		src, err := scanSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	return out, rows.Err()
+}
+
+// CountSources считает источники в каталоге (для честных подсказок «пусто, потому что…»).
+func (r *MediaRepo) CountSources(ctx context.Context, typ string) (int, error) {
+	q := `SELECT COUNT(*) FROM media_source WHERE missing=0`
+	args := []any{}
+	if typ != "" {
+		q += ` AND type=?`
+		args = append(args, typ)
+	}
+	var n int
+	if err := r.s.DB.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // Source возвращает источник по id.
@@ -388,12 +510,15 @@ func (r *PlaybackRepo) Continue(ctx context.Context, limit int) ([]Playback, err
 SELECT id,COALESCE(media_item_id,''),COALESCE(media_source_id,''),COALESCE(session,''),COALESCE(mode,''),
        started_at,COALESCE(ended_at,''),COALESCE(position_sec,0),COALESCE(duration_sec,0),
        COALESCE(dropped_frames,0),COALESCE(errors_json,'')
-FROM playback
-WHERE media_item_id<>'' AND position_sec>30
-  AND (duration_sec=0 OR position_sec < duration_sec*0.95)
-GROUP BY media_item_id
-HAVING MAX(started_at)
-ORDER BY MAX(started_at) DESC LIMIT ?`, limit)
+FROM playback p
+WHERE p.media_item_id<>''
+  AND p.position_sec>30
+  AND (p.duration_sec=0 OR p.position_sec < p.duration_sec*0.95)
+  -- Ровно одна запись на фильм: самая свежая. Через GROUP BY + HAVING MAX()
+  -- SQLite отдавал position_sec из произвольной строки группы, и «Продолжить»
+  -- мог открыть фильм не с того места, где человек остановился.
+  AND p.started_at = (SELECT MAX(q.started_at) FROM playback q WHERE q.media_item_id=p.media_item_id)
+ORDER BY p.started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

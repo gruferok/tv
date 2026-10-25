@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"orc/internal/config"
@@ -39,6 +40,14 @@ var ErrNotFound = errors.New("раздача не найдена")
 
 // ErrNotReady — метаданные ещё не получены (нет пиров) — API отдаёт 424 SOURCE_NOT_READY.
 var ErrNotReady = errors.New("раздача ещё не готова")
+
+// ErrNotRunning — TorrServer не слушает свой порт (запущен ли вообще?).
+//
+// Отдельная ошибка нужна ради человека: раньше API отдавал сырое
+// «dial tcp 127.0.0.1:8090: connectex: No connection could be made…» (код INTERNAL),
+// и на экране ТВ это выглядело как непонятный сбой приложения, а не как
+// «на ПК не запущена служба torrserver».
+var ErrNotRunning = errors.New("TorrServer не запущен на ПК (127.0.0.1:8090 не отвечает)")
 
 // FileInfo — файл внутри раздачи (после сопоставления с метаданными).
 type FileInfo struct {
@@ -505,6 +514,11 @@ func (c *Client) exec(req *http.Request) ([]byte, error) {
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		c.markFail(err)
+		if isConnRefused(err) {
+			// Возвращаем и человеческий текст, и исходную ошибку: первая нужна
+			// пользователю, вторая — логу и диагностике (docs/10 §8).
+			return nil, fmt.Errorf("%w: %v", ErrNotRunning, err)
+		}
 		return nil, fmt.Errorf("torrserver недоступен: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -521,6 +535,21 @@ func (c *Client) exec(req *http.Request) ([]byte, error) {
 	}
 	c.markOK()
 	return body, nil
+}
+
+// isConnRefused — «порт закрыт»: сравниваем и типизированную ошибку, и текст.
+//
+// Типизированная проверка (syscall.ECONNREFUSED) работает и на Windows
+// (WSAECONNREFUSED), но текстовая страховка нужна для сборок, где ошибка пришла
+// обёрнутой не тем типом: молча превратить «TorrServer не запущен» в INTERNAL дороже.
+func isConnRefused(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "actively refused") ||
+		strings.Contains(msg, "no connection could be made")
 }
 
 func (c *Client) markOK() {

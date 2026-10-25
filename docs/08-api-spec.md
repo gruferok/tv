@@ -48,9 +48,9 @@ Authorization: Bearer <token>
 | 409 | `BITRATE_TOO_HIGH` | битрейт выше бюджета канала и транскод недоступен |
 | 424 | `SOURCE_NOT_READY` | нет пиров/первых секунд у торрента (UI: «подготовка…») |
 | 424 | `TORRENT_NO_PIECES` | куски недоступны (нет сидов) |
-| 500 | `INTERNAL` | ошибка сервера (см. логи) |
+| 500 | `INTERNAL` | ошибка сервера (см. логи). `message` — одна понятная фраза, техническая причина — в `details.reason` |
 | 503 | `NET_RULE_BLOCKED` | правило сети заблокировало запрос |
-| 503 | `UPSTREAM_DOWN` | TorrServer/ядро/ffmpeg не запущены |
+| 503 | `UPSTREAM_DOWN` | TorrServer/ядро/ffmpeg не запущены. `message` — «TorrServer не запущен на ПК…», `details.hint` — что нажать |
 
 ### 1.3 Идемпотентность и таймауты
 * `GET`/`DELETE` — идемпотентны; `POST /play` можно вызывать повторно при сбое (orc вернёт ту же/новую сессию по `Retry-After`).
@@ -89,15 +89,27 @@ Authorization: Bearer <token>
 
 ## 3. Каталог и библиотека
 
-### `GET /api/v1/home`
+### `GET /api/v1/home` — «Главная» клиента (реализовано, без каталога TMDB)
 ```json
 { "sections": [
-  { "id":"continue", "title":"Продолжить", "items":[ { "id":"m_101","title":"Дюна","year":2021,"poster":"/api/v1/art/p_101.jpg","progress":0.34 } ] },
-  { "id":"trending",  "title":"Сейчас популярно", "items":[ … ] },
-  { "id":"library_new","title":"Новое в библиотеке", "items":[ … ] },
-  { "id":"torrents_new","title":"Новые раздачи", "items":[ … ] }
-] }
+  { "id":"continue", "title":"Продолжить", "items":[
+      { "id":"m_3f2a1b0c9d8e","mediaItemId":"m_3f2a1b0c9d8e","title":"Дюна","year":2021,"kind":"file",
+        "sourceId":"f_77aa10cc3b21","path":"D:\\Movies\\Дюна.2021.mkv","progress":0.34,
+        "positionSec":3120,"durationSec":9180,"badge":"52:00" } ] },
+  { "id":"torrents", "title":"Раздачи", "items":[
+      { "id":"9f8a…","hash":"9f8a…","kind":"torrent","title":"Dune.2021.2160p","progress":0.12,"badge":"12 %" } ] },
+  { "id":"files",    "title":"Файлы на ПК", "items":[ … ] }
+], "status": {
+  "torrserver":"degraded", "fileRoots":[], "sources":0, "catalog":false,
+  "hints":["TorrServer не запущен на ПК — раздачи недоступны (запустите службу torrserver)",
+           "не заданы папки с фильмами: веб-морда → «Файлы» → папки (files.roots)"]
+} }
 ```
+`kind` говорит клиенту, чем открывать карточку: `file` → `POST /api/v1/play {type:"file", id: sourceId}`;
+`torrent` → `POST /api/v1/play {type:"torrent", hash, fileId}` (если `fileId` известен), иначе экран «Загрузки»;
+`media` — карточка каталога (Sprint 4). `status.hints` — готовые фразы для экрана ТВ: причины пустоты
+считает сервер, чтобы в морде и в приложении не было двух разных списков.
+Каталог TMDB (`catalog`, `search`) пока отдаёт 501 — это Sprint 4.
 
 ### `GET /api/v1/catalog/movie|tv?page=1&genre=…`
 Список карточек (пагинация по 20): `{id,title,year,poster,rating,overviewShort}`.
@@ -127,6 +139,21 @@ Authorization: Bearer <token>
 
 ### `POST /api/v1/library/scan { "roots": ["D:\\Movies","D:\\Series"], "mode":"full|incremental" }`
 → `{ "jobId":"j_12" }`.
+
+Скан рекурсивно обходит корни и **записывает** найденные файлы в каталог (`media_source` + `media_item`):
+без этого у файла нет id, `/play` его не находит, а «Продолжить»/«История» пусты.
+`roots: []` означает «взять сохранённые `config.files.roots`»; если и там пусто, задача
+падает с `BAD_REQUEST` и текстом про `files.roots` (раньше «успешно» находила 0 файлов).
+`mode:"incremental"` (по умолчанию) пропускает файлы, у которых в каталоге уже есть источник
+с теми же `size` и `mtime`; `mode:"full"` перезаписывает всё.
+
+Результат задачи (`GET /api/v1/jobs/{id}` → `result`):
+```json
+{ "files":128,"dirs":41,"skipped":7,"unchanged":120,"items":8,"sources":8,
+  "roots":["D:\\Movies"],"mode":"incremental","warnings":["пропущено: D:\\Movies\\old (нет доступа)"] }
+```
+Идентификаторы источников детерминированы (`f_` + sha256 от пути), поэтому повторный скан
+обновляет те же строки, а не плодит дубликаты.
 
 ---
 
@@ -217,10 +244,23 @@ WebVTT (внешний файл, извлечённые из контейнер�
 
 ## 6. Прогресс, история, избранное
 
+### `GET /api/v1/continue?limit=20` — «Продолжить»
+```json
+{ "items": [ { "mediaItemId":"m_3f2a1b0c9d8e", "mediaSourceId":"f_77aa10cc3b21",
+               "session":"s_9", "mode":"direct", "startedAt":"2026-10-25T18:03:11Z",
+               "positionSec":3120, "durationSec":9180, "title":"Дюна", "progress":0.34 } ] }
+```
+Правила выбора: только записи с заполненным `mediaItemId` (поэтому торрент-сессии тоже заводятся
+в каталоге), позиция > 30 с, и на фильм — **строго последняя** запись (`MAX(started_at)`),
+иначе просмотр продолжался бы не с того места.
+
+### `GET /api/v1/history?limit=50` — история просмотров
+Тот же формат `{ "items": [...] }`, новые записи первыми, без ограничения по позиции.
+Записи без `mediaItemId` в историю не попадают (это сессии, не привязанные к каталогу).
+
+### Избранное
 | Метод | Путь | Тело/Ответ |
 |---|---|---|
-| `GET` | `/api/v1/history?limit=50` | последние просмотры |
-| `GET` | `/api/v1/continue` | «продолжить» (топ-10) |
 | `POST` | `/api/v1/favorites { "mediaId":"m_101", "on":true }` | `204` |
 | `GET` | `/api/v1/favorites` | список |
 

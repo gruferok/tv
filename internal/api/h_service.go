@@ -144,7 +144,18 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	cfg.Begin()
 	defer cfg.End()
 	if req.Files != nil {
-		cfg.Files = *req.Files
+		// Частичное обновление: веб-морда присылает только roots, и раньше это
+		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
+		// означал «после перезапуска полка пустая»). Незаполненные поля
+		// сохраняем прежними — правка папок не должна ломать остальное.
+		merged := *req.Files
+		if len(merged.Extensions) == 0 {
+			merged.Extensions = cfg.Files.Extensions
+		}
+		if merged.ExcludeGlobs == nil {
+			merged.ExcludeGlobs = cfg.Files.ExcludeGlobs
+		}
+		cfg.Files = merged
 		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
 		if s.d.Files != nil {
 			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)

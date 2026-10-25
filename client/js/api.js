@@ -93,8 +93,15 @@
           return;
         }
         var body = parseBody(xhr) || {};
-        var code = body.error || body.code || 'HTTP_' + xhr.status;
-        var msg = body.message || body.error_description || ('Ошибка ' + xhr.status);
+        /* orc отдаёт {error:{code,message,details}} (docs/08 §1.2). Раньше здесь
+           читались body.error как строка и body.message — то есть кодом становился
+           объект, а текстом «Ошибка 503». На ТВ это выглядело как непонятный сбой
+           вместо «TorrServer не запущен на ПК». Понимаем оба формата. */
+        var eb = (body.error && typeof body.error === 'object') ? body.error : null;
+        var code = (eb && eb.code) || body.error || body.code || ('HTTP_' + xhr.status);
+        var msg = (eb && eb.message) || body.message || body.error_description || ('Ошибка ' + xhr.status);
+        var details = (eb && eb.details) || body.details || null;
+        if (details && details.hint) { msg = msg + '. ' + details.hint; }
         if (xhr.status === 401) {
           ORC.api.authFailed = true;
           msg = 'Токен не принят (Проверьте токен в Настройках → Сервер)';

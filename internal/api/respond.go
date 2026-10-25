@@ -50,8 +50,19 @@ func errNotFound(what string) *apiError {
 	return &apiError{Status: http.StatusNotFound, Code: CodeNotFound, Message: what + " не найдено"}
 }
 
+// errInternal — 500 для человека, а не для разработчика.
+//
+// Раньше в Message уходил сырой текст ошибки, и на ТВ появлялось, например,
+// «dial tcp 127.0.0.1:8090: connectex: No connection could be made…» с кодом
+// INTERNAL. Теперь Message — одна понятная фраза, а техническая причина живёт
+// в details.reason и в журнале ПК (docs/08 §1.2: клиент показывает message).
 func errInternal(err error) *apiError {
-	return &apiError{Status: http.StatusInternalServerError, Code: CodeInternal, Message: err.Error()}
+	msg := "внутренняя ошибка orc — подробности в журнале на ПК"
+	ae := &apiError{Status: http.StatusInternalServerError, Code: CodeInternal, Message: msg}
+	if err != nil {
+		ae.Details = map[string]any{"reason": err.Error()}
+	}
+	return ae
 }
 
 func errNotImplemented(what string) *apiError {
@@ -106,6 +117,21 @@ func classify(err error) *apiError {
 	switch {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, torrent.ErrNotFound):
 		return &apiError{Status: http.StatusNotFound, Code: CodeNotFound, Message: err.Error()}
+	case errors.Is(err, torrent.ErrNotRunning):
+		// 503 + UPSTREAM_DOWN: это не ошибка приложения на ТВ, а «на ПК не запущен
+		// TorrServer». Клиент по коду покажет подсказку, а не «INTERNAL» (docs/08 §1.2).
+		return &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "TorrServer не запущен на ПК — раздачи и торрент-потоки недоступны",
+			Details: map[string]any{
+				"hint":   "запустите службу torrserver на ПК: Get-Service torrserver | Start-Service",
+				"reason": err.Error(),
+			}}
+	case errors.Is(err, fsmedia.ErrNoRoots):
+		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest,
+			Message: "не заданы папки с фильмами (files.roots)",
+			Details: map[string]any{
+				"hint": "укажите папки в веб-морде (блок «Файлы») или в config\\orc.config.json → files.roots",
+			}}
 	case errors.Is(err, torrent.ErrNotReady), errors.Is(err, hls.ErrSegmentNotReady):
 		return &apiError{Status: http.StatusFailedDependency, Code: CodeSourceNotReady, Message: err.Error()}
 	case errors.Is(err, playback.ErrUnsupported):

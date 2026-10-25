@@ -494,6 +494,31 @@ input[type="text"], input[type="password"], select {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 input::placeholder { color: var(--gray); }
+
+/* Список папок (files.roots): многострочное поле в том же стиле, что и input.
+   Раньше корни правились только руками в JSON — это и был главный барьер. */
+textarea {
+  width: 100%;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--white);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  resize: vertical;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+textarea::placeholder { color: var(--gray); }
+textarea:hover { border-color: var(--gray2); }
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--pink);
+  box-shadow: 0 0 0 3px var(--pink-dim), 0 0 18px var(--pink-glow);
+}
 input[type="text"]:hover, input[type="password"]:hover, select:hover { border-color: var(--gray2); }
 input[type="text"]:focus-visible, input[type="password"]:focus-visible, select:focus-visible {
   outline: none;
