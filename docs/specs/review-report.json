@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-25 05:02:13",
+ "started_at": "2026-10-25 23:53:09",
  "repo": "/home/user/tv",
  "agents": [
   "A01-structure",
@@ -12,8 +12,7 @@
   "A08-security",
   "A09-ops",
   "A10-requirements",
-  "A11-ux-remote",
-  "A12-web-verify"
+  "A11-ux-remote"
  ],
  "counts": {
   "blocker": 0,
