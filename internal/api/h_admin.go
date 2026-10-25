@@ -96,6 +96,8 @@ func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
+	// Как и для magnet: добавленная раздача сразу начинает качаться (preload).
+	s.startPreloadFor(r.Context(), info)
 	status := http.StatusCreated
 	if len(info.Files) == 0 {
 		status = http.StatusAccepted

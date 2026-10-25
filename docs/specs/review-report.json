@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-25 03:41:24",
+ "started_at": "2026-10-25 05:02:13",
  "repo": "/home/user/tv",
  "agents": [
   "A01-structure",
@@ -12,13 +12,14 @@
   "A08-security",
   "A09-ops",
   "A10-requirements",
-  "A11-ux-remote"
+  "A11-ux-remote",
+  "A12-web-verify"
  ],
  "counts": {
   "blocker": 0,
   "major": 0,
   "minor": 0,
-  "info": 1
+  "info": 2
  },
  "findings": [
   {
@@ -30,6 +31,16 @@
    "recommendation": "Зафиксировать корень установки (C:\\tv) и папки данных отдельно.",
    "confidence": "high",
    "agent": "A09-ops"
+  },
+  {
+   "severity": "info",
+   "doc": "docs/specs/review-2026-10-25-live-downloads.md",
+   "line": 0,
+   "title": "Не указан статус документа",
+   "detail": "В первых строках нет пометки о состоянии документа (готов/черновик/план).",
+   "recommendation": "Указать статус в шапке для однозначности.",
+   "confidence": "high",
+   "agent": "A01-structure"
   }
  ],
  "errors": []

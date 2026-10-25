@@ -283,6 +283,29 @@ Promise.resolve()
     });
   })
 
+  /* --- живые цифры раздач: панель обязана ПЕРЕЗАПРАШИВАТЬ список --- */
+  .then(function () {
+    var env = makeEnv();
+    return tick().then(function () {
+      var listCalls = function () {
+        return env.calls.filter(function (c) {
+          return c.path.indexOf('/api/v1/torrents') === 0 && !c.method;
+        }).length;
+      };
+      var before = listCalls();
+      /* «Прошло время»: запускаем все интервальные таймеры морды. Среди них
+         обязан быть перезапрос раздач — без него панель навсегда показывала
+         первый снимок с нулями (полевой разбор 25.10.2026). */
+      env.timers.filter(function (x) { return typeof x === 'function'; })
+        .forEach(function (fn) { fn(); });
+      return tick().then(function () {
+        check('раздачи перезапрашиваются по таймеру, а не один раз при старте',
+              listCalls() > before,
+              'запросов списка до/после тика: ' + before + '/' + listCalls());
+      });
+    });
+  })
+
   /* --- лента данных: дублирование, экранирование, пустое состояние --- */
   .then(function () {
     var env = makeEnv();

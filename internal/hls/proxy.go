@@ -100,7 +100,11 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		return err
 	}
 	if s.SourceType == "torrent" && p.engine != nil {
-		// Проверяем, что TorrServer отдаёт плейлист; если ещё нет — клиент получит 424.
+		// Торкаем раздачу в моторе (Get внутри Heartbeat): поднимает из БД и
+		// продлевает жизнь. Доступность самого /gst плейлиста здесь НЕ
+		// проверяем: раньше гейтом был /gst heartbeat, и на штатном моторе
+		// без GST-сессии старт падал ещё до плейлиста. Ошибку GST честно
+		// покажет запрос master.m3u8; direct-торренты сюда не попадают.
 		if err := p.engine.Heartbeat(ctx, s.Hash); err != nil {
 			return torrent.ErrNotReady
 		}
