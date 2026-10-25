@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-25 02:02:42",
+ "started_at": "2026-10-25 02:58:57",
  "repo": "/home/user/tv",
  "counts": {
   "blocker": 0,
@@ -31,7 +31,7 @@
   {
    "severity": "info",
    "path": "internal/api/server.go",
-   "line": 103,
+   "line": 106,
    "title": "Часть эндпоинтов — заглушки 501",
    "detail": "Заглушки: GET /api/v1/catalog/{kind}, GET /api/v1/search, GET /api/v1/net/status, GET /api/v1/net/rules, PUT /api/v1/net/rules, GET /api/v1/net/rules/presets, POST /api/v1/net/check, GET /api/v1/net/whoami, GET /api/v1/net/connections, POST /api/v1/net/forwarding, POST /api/v1/browser/open, GET /api/v1/browser/{id}, DELETE /api/v1/browser/{id}, POST /api/v1/browser/{id}/input, POST /api/v1/browser/{id}/wind",
    "recommendation": "Хранить список в docs/08 (раздел «статус реализации»), чтобы клиент знал, чего ждать.",
