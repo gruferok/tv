@@ -138,7 +138,8 @@ func (s *Server) handleTorrentsList(w http.ResponseWriter, r *http.Request) {
 	for _, t := range list {
 		out = append(out, TorrentDTO{
 			Hash: t.Hash, Title: t.Title, State: t.State, Progress: t.Progress,
-			DownBPS: t.DownBPS, UpBPS: t.UpBPS, Seeds: t.Seeds, Peers: t.Peers, Files: t.Files,
+			DownBPS: t.DownBPS, UpBPS: t.UpBPS, Seeds: t.Seeds, Peers: t.Peers,
+			Stat: t.Stat, InDB: t.InDB, Files: t.Files,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

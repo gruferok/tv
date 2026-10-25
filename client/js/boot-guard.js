@@ -11,8 +11,12 @@
  *   3. любая ошибка (window.onerror, ошибка загрузки <script>, таймаут старта)
  *      печатается на экран вместе с окружением: версия, userAgent, наличие
  *      tizen/avplay, доступность localStorage и список уже загруженных модулей;
- *   4. app.js после успешного первого экрана зовёт ORC.boot.done() — тогда
- *      экран запуска убирается и сторож замолкает.
+ *   4. app.js после первого экрана зовёт ORC.boot.done() — но заглушка снимается
+ *      только если в слое экрана (#layer-view) есть что читать. Иначе остаётся
+ *      текст «экран пуст»: именно так «приложение стартовало, а на экране пусто»
+ *      и выглядело со стороны пользователя (жалоба «только точка в углу»);
+ *   5. стадия запуска и причина падения уходят на ПК (POST /api/v1/client-log,
+ *      docs/08 §8.2): у ТВ нет консоли, и читать причину должен ПК.
  *
  * Ничего не грузит и не зависит от других модулей: работает, даже если все
  * остальные файлы пакета побиты.
@@ -22,6 +26,14 @@
 
   var LOG_LIMIT = 40;   /* модулей 20 + служебные строки: журнал нужен целиком */
   var WATCHDOG_MS = 15000;
+  /* Сколько ждём ответа сервера на отчёт. Отчёт — best effort: он не имеет права
+     задерживать показ экрана или висеть в очереди WebView. */
+  var REPORT_MS = 5000;
+  var REPORT_LIMIT = 40;         /* всего отчётов за запуск */
+  var REPORT_STAGE_LIMIT = 5;    /* и не больше пяти на одну стадию */
+  var reported = 0;
+  var stageCounts = {};
+  var SERVER_KEY = 'orc.server';   /* тот же ключ, что в js/store.js */
   var log = [];
   var state = 'loading';      /* loading | ready | failed */
   var watchdog = null;
@@ -41,6 +53,84 @@
     var screen = node('boot-screen');
     if (!screen || !screen.style) { return; }
     screen.style.display = visible ? 'block' : 'none';
+  }
+
+  /* serverInfo() — адрес и токен orc из localStorage.
+     boot-guard.js грузится РАНЬШЕ store.js и не может пользоваться ORC.store,
+     поэтому читает ключ сам. Нет адреса — нет отчёта: молча выходим. */
+  function serverInfo() {
+    var raw;
+    var cfg;
+    try {
+      raw = window.localStorage.getItem(SERVER_KEY);
+    } catch (e) {
+      return null;
+    }
+    if (!raw) { return null; }
+    try {
+      cfg = JSON.parse(raw);
+    } catch (e2) {
+      return null;
+    }
+    if (!cfg || !cfg.url) { return null; }
+    var url = String(cfg.url);
+    while (url.length > 1 && url.charAt(url.length - 1) === '/') {
+      url = url.substring(0, url.length - 1);
+    }
+    return { url: url, token: cfg.token ? String(cfg.token) : '' };
+  }
+
+  /* report() — отправить состояние клиента на ПК (POST /api/v1/client-log).
+     Зачем: у телевизора нет консоли, и любая ошибка старта умирала на ТВ. Теперь
+     причина приезжает в журнал orc и в панель, и её видно с ПК (docs/08 §8.2).
+     Отчёт одноразовый на стадию и никогда не бросает исключений. */
+  function report(stage, message, detail) {
+    if (reported >= REPORT_LIMIT) { return; }
+    var key = String(stage || 'boot');
+    stageCounts[key] = (stageCounts[key] || 0) + 1;
+    if (stageCounts[key] > REPORT_STAGE_LIMIT) { return; }
+    var srv = serverInfo();
+    if (!srv || !window.XMLHttpRequest) { return; }
+    var text = String(detail === undefined || detail === null ? '' : detail);
+    var payload = {
+      stage: String(stage || ''),
+      message: String(message || '').substring(0, 500),
+      detail: text.substring(0, 4000),
+      version: String((window.ORC && window.ORC.clientVersion) || ''),
+      state: state,
+      env: env().substring(0, 600)
+    };
+    try {
+      var xhr = new window.XMLHttpRequest();
+      xhr.open('POST', srv.url + '/api/v1/client-log', true);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      if (srv.token) { xhr.setRequestHeader('Authorization', 'Bearer ' + srv.token); }
+      xhr.timeout = REPORT_MS;
+      xhr.send(JSON.stringify(payload));
+      reported += 1;
+    } catch (e3) {
+      /* Журнал не должен мешать показу причины на экране. */
+    }
+  }
+
+  /* corner(text) — строка в левом верхнем углу экрана запуска.
+     Она нужна ровно для одного: отличить «страница не отрисовалась вообще»
+     (тогда на ТВ видна только точка заставки самого телевизора) от «наши слои
+     нарисованы, но пустые». Это первый вопрос при разборе «пустого экрана». */
+  function corner(text) {
+    setText('boot-corner', text);
+  }
+
+  /* screenRendered() — нарисован ли хоть один экран.
+     ORC.boot.done() вызывается из app.js; раньше он убирал заглушку безусловно,
+     и если первый экран не смонтировался (пустой реестр views, упавший mount),
+     человек оставался с чёрным полем и без единой строки текста. */
+  function screenRendered(layer) {
+    layer = layer || node('layer-view');
+    if (!layer) { return false; }
+    if (layer.children && layer.children.length) { return true; }
+    if (layer.childNodes && layer.childNodes.length) { return true; }
+    return layer.textContent ? String(layer.textContent).length > 0 : false;
   }
 
   /* env() — окружение одной строкой: именно это нужно приложить к отчёту об ошибке. */
@@ -74,6 +164,7 @@
     if (log.length > LOG_LIMIT) { log.shift(); }
     if (state === 'ready') { return; }
     setText('boot-status', text);
+    corner('orc TV · ' + String(text).substring(0, 90));
   }
 
   /* fail(err, where) — показать причину. Экран запуска остаётся на экране,
@@ -95,6 +186,11 @@
     var tail = log.length ? ('\n\nшаги: ' + log.slice(-8).join(' → ')) : '';
     setText('boot-detail', body + tail + '\n\n' + env() +
       '\n\nНажмите RETURN — приложение перезапустится.');
+    corner('orc TV · ОШИБКА · ' + message.substring(0, 80));
+    /* Та же причина — на ПК: на ТВ её прочитает не каждый, а панель и журнал
+       orc покажут её оператору (docs/08 §8.2). */
+    report('fail', message + (where ? ' [' + where + ']' : ''),
+      body + tail + '\n' + env());
     if (window.console && window.console.error) {
       window.console.error('orc boot-guard: ' + message + ' [' + where + ']');
     }
@@ -116,10 +212,20 @@
 
   function done() {
     if (state === 'failed') { return; }   /* ошибку не затираем успехом */
+    if (state === 'ready') { return; }    /* повторный вызов ничего не меняет */
+    /* Успех — это не «app.js дошёл до этой строки», а «на экране есть что читать».
+       Пустой слой экрана при снятой заглушке и был тем самым «пустым экраном с
+       точкой в углу»: приложение считало себя запущенным, а рисовать было нечего. */
+    if (!screenRendered()) {
+      fail('старт прошёл, но экран пуст: ни один экран не отрисовался ' +
+        '(проверьте регистрацию экранов и первый ORC.app.go)', 'done');
+      return;
+    }
     state = 'ready';
     if (watchdog) { window.clearTimeout(watchdog); watchdog = null; }
     layout(false);
     log.push('старт завершён');
+    report('ready', 'старт завершён', log.join(' → '));
   }
 
   /* Ранние перехватчики: до загрузки любых модулей, включая app.js. */
@@ -157,11 +263,21 @@
     fail: fail,
     done: done,
     log: function () { return log.slice(); },
+    /* screenRendered(layer) — «на экране есть что читать». Открыт наружу, чтобы
+       харнесс проверял предикат без подмены DOM. */
+    screenRendered: screenRendered,
+    /* report(stage, message, detail) — отправить состояние на ПК. Им пользуется
+       и app.js: ошибка экрана обязана дойти до журнала, а не исчезнуть в тосте. */
+    report: report,
     env: env,
     WATCHDOG_MS: WATCHDOG_MS
   };
 
   layout(true);
+  corner('orc TV · клиент запускается');
   setText('boot-status', 'запуск…');
   setText('boot-detail', env());
+  /* Первый отчёт: если он не доехал до ПК (нет адреса сервера/нет сети), в панели
+     будет видно, что клиент молчит, — это тоже диагноз (пункт «ТВ не стартует»). */
+  report('boot', 'клиент запускается', env());
 }());

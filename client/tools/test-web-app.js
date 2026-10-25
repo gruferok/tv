@@ -45,7 +45,8 @@ var IDS = ['token', 'save-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime'
   'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
   'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
   'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',
-  'browse', 'scan', 'files-list', 'net-status', 'net-out', 'toast', 'auth-panel'];
+  'browse', 'scan', 'files-list', 'net-status', 'net-out', 'toast', 'auth-panel',
+  'clientlog-table', 'clientlog-age', 'clientlog-hint', 'clientlog-refresh'];
 
 var FILES = {
   entries: [
@@ -59,6 +60,26 @@ var TORRENTS = [
     downBps: 1000000, upBps: 200000, seeds: 4 },
   { hash: 'bbb222', title: 'Лунный рыцарь', state: 'seeding', progress: 1,
     downBps: 0, upBps: 3000000, seeds: 9 }
+];
+
+/* Журнал клиента ТВ: так его отдаёт GET /api/v1/client-log (internal/api/h_clientlog.go).
+   Проверяем, что панель показывает причину с телевизора — это единственное место,
+   где её вообще видно (у ТВ нет консоли). */
+var CLIENT_LOG = {
+  lastAt: '2026-10-25T05:10:00Z',
+  entries: [
+    { time: '2026-10-25T05:09:58Z', stage: 'fail', message: 'пустой экран: экран не отрисован',
+      detail: 'шаги: модуль 1/20 → boot', client: '192.168.1.60', state: 'failed' },
+    { time: '2026-10-25T05:09:55Z', stage: 'boot', message: 'клиент запускается',
+      client: '192.168.1.60', state: 'loading' }
+  ]
+};
+
+/* Раздача «только в базе»: stat 5, нули по скоростям. Панель обязана написать
+   «в базе», а не показывать 0 сидов как приговор раздаче. */
+var INDB_TORRENTS = [
+  { hash: 'ccc333', title: 'Сериал', state: 'Torrent in db', progress: 0,
+    downBps: 0, upBps: 0, seeds: 0, peers: 0, stat: 5, inDb: true }
 ];
 
 /* Раздача с HTML в названии: лента и таблица собираются через innerHTML,
@@ -94,6 +115,8 @@ function makeEnv(handlers) {
   byId['health-tbody'] = new El('health-tbody');
   byId['torrents-tbody'] = new El('torrents-tbody');
   byId['torrents-table'].querySelectorAll = function () { return []; };
+  byId['clientlog-table'].querySelector = function () { return byId['clientlog-tbody']; };
+  byId['clientlog-tbody'] = new El('clientlog-tbody');
 
   var calls = [];
   var fetchMock = function (p, opts) {
@@ -124,7 +147,13 @@ function makeEnv(handlers) {
     if (p.indexOf('/api/v1/torrents') === 0) {
       if (handlers.evil) { return jsonOk(EVIL_TORRENTS); }
       if (handlers.noTorrents) { return jsonOk([]); }
+      if (handlers.inDb) { return jsonOk(INDB_TORRENTS); }
       return jsonOk(TORRENTS);
+    }
+    if (p.indexOf('/api/v1/client-log') === 0) {
+      if (handlers.clientLogError) { return Promise.reject(new Error('журнал недоступен')); }
+      if (handlers.clientLogEmpty) { return jsonOk({ entries: [] }); }
+      return jsonOk(CLIENT_LOG);
     }
     if (p.indexOf('/api/v1/files') === 0) { return jsonOk(FILES); }
     return jsonOk({});
@@ -353,6 +382,52 @@ Promise.resolve()
             env.byId['torrents-total'].textContent);
       check('у раздачи есть кнопка «на ТВ»',
             env.byId['torrents-tbody'].innerHTML.indexOf('tv-send') >= 0);
+    });
+  })
+
+  /* --- журнал клиента ТВ (POST/GET /api/v1/client-log) --- */
+  .then(function () {
+    var env = makeEnv();
+    return tick().then(function () {
+      var html = env.byId['clientlog-tbody'].innerHTML;
+      check('журнал ТВ-клиента отрисован в панели',
+            html.indexOf('пустой экран') >= 0,
+            html.slice(0, 160));
+      check('в журнале видна стадия запуска',
+            html.indexOf('boot') >= 0, html.slice(0, 160));
+      check('в журнале виден адрес клиента (ТВ)',
+            html.indexOf('192.168.1.60') >= 0, html.slice(0, 160));
+      check('время последнего сообщения показано',
+            env.byId['clientlog-age'].textContent.indexOf('последнее') === 0,
+            env.byId['clientlog-age'].textContent);
+    });
+  })
+  .then(function () {
+    var env = makeEnv({ clientLogEmpty: true });
+    return tick().then(function () {
+      check('пустой журнал объясняет, что клиент молчит',
+            env.byId['clientlog-tbody'].innerHTML.indexOf('ещё не отправлял') >= 0,
+            env.byId['clientlog-tbody'].innerHTML.slice(0, 120));
+    });
+  })
+  .then(function () {
+    var env = makeEnv({ clientLogError: true });
+    return tick().then(function () {
+      check('недоступный журнал — строка с причиной, а не пустая таблица',
+            env.byId['clientlog-tbody'].innerHTML.indexOf('журнал недоступен') >= 0,
+            env.byId['clientlog-tbody'].innerHTML.slice(0, 120));
+    });
+  })
+
+  /* --- раздача «только в базе» TorrServer (stat 5) --- */
+  .then(function () {
+    var env = makeEnv({ inDb: true });
+    return tick().then(function () {
+      var html = env.byId['torrents-tbody'].innerHTML;
+      check('раздача только в БД помечена «в базе», а не нулями',
+            html.indexOf('в базе') >= 0, html.slice(0, 200));
+      check('и объяснение в подсказке, что мотор её не поднял',
+            html.indexOf('не в памяти') >= 0, html.slice(0, 240));
     });
   })
 

@@ -87,9 +87,16 @@ Test-Path '.\bin\torrserver.exe', '.\bin\ffmpeg.exe', '.\bin\ffprobe.exe' |
 if (Get-Service orc -ErrorAction SilentlyContinue) { Stop-Service orc }
 Start-Sleep -Seconds 2
 
-go build -o bin\orc.exe .\cmd\orc 2>&1 | Tee-Object "$run\03-build.txt"
+go build -ldflags "-X orc/internal/version.Version=1.0.2 `
+  -X orc/internal/version.Commit=$(git rev-parse --short HEAD) `
+  -X orc/internal/version.Date=$(Get-Date -Format o)" `
+  -o bin\orc.exe .\cmd\orc 2>&1 | Tee-Object "$run\03-build.txt"
 $LASTEXITCODE
 ```
+
+`-ldflags` обязателен: без него в `GET /api/v1/health` и в журнале остаётся
+`0.1.0-dev (unknown, unknown)`, и по отчёту нельзя понять, какая сборка работает
+(именно это случилось в прогоне 2026-10-25).
 
 `0` — собралось. Если вывод содержит ошибки компиляции — **стоп**, приложить `03-build.txt`
 и написать разработчику. Ничего в коде не править.

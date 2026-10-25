@@ -127,7 +127,16 @@ function makeApp(options) {
     return layers[id];
   }
 
+  /* options.failMount — экран падает при монтировании: ровно так «пустой экран»
+     и появлялся (экраны есть, а нарисовать нечего). */
+  if (options.failMount) {
+    layer('layer-view').appendChild = function () {
+      throw new Error('слой экрана недоступен');
+    };
+  }
+
   var pending = [];      /* отложенные ответы «сервера» */
+  var sent = [];         /* что клиент отправил на сервер: метод, путь, тело */
   var loadErrors = [];   /* ошибки загрузки модулей */
   var failedSrc = [];    /* модули, которые не прочитались с диска */
 
@@ -203,11 +212,12 @@ function makeApp(options) {
 
   /* «Сервер»: без options.server отвечаем 501/сетевой ошибкой, с ним — заглушки. */
   function Xhr() {}
-  Xhr.prototype.open = function (method, url) { this._url = String(url); };
+  Xhr.prototype.open = function (method, url) { this._method = String(method); this._url = String(url); };
   Xhr.prototype.setRequestHeader = function () {};
   Xhr.prototype.abort = function () {};
-  Xhr.prototype.send = function () {
+  Xhr.prototype.send = function (body) {
     var xhr = this;
+    sent.push({ method: xhr._method || 'GET', url: String(xhr._url || ''), body: body });
     pending.push(function () {
       /* options.offline — сервер настроен, но недоступен (брандмауэр Windows,
          ТВ не в той подсети). Приложение обязано нарисовать экран, а не черный кадр. */
@@ -323,6 +333,7 @@ function makeApp(options) {
     document: documentStub,
     layer: layer,
     pending: pending,
+    sent: sent,
     loadErrors: loadErrors,
     failedSrc: failedSrc,
     fire: function (name) {
@@ -643,6 +654,75 @@ check('битый пакет: на экране имя незагрузивше�
   'текст: ' + broken.layer('boot-detail').textContent.substring(0, 160));
 check('битый пакет: приложение не пытается стартовать вслепую',
   (B.app ? B.app.currentView() : '') === '', 'экран: ' + (B.app ? B.app.currentView() : 'нет'));
+
+/* ---- 7. «пустой экран» (точка в углу) и журнал на ПК -------------------------
+   Заказчик сообщил: на ТВ видна только точка в левом верхнем углу, интерфейс не
+   рендерится. Проверяем две вещи, из которых состоит ответ:
+     а) экран запуска нельзя снять, если рисовать нечего (иначе — пустое поле);
+     б) причина уезжает на ПК (POST /api/v1/client-log), потому что консоли на ТВ нет.
+*/
+
+console.log('== пустой экран: заглушка не снимается, причина едет на ПК ==');
+
+check('в index.html есть строка-маркер в левом верхнем углу (#boot-corner)',
+  htmlSrc.indexOf('id="boot-corner"') >= 0,
+  'по ней отличают «страница не отрисовалась» от «наши слои пустые»');
+check('строка-маркер рисуется инлайновыми стилями',
+  /id="boot-corner"[^>]*style="/.test(htmlSrc),
+  'без CSS она должна быть видна всё равно');
+check('строка-маркер обновляется ходом загрузки',
+  W.boot && W.boot.state() === 'ready' &&
+    warm.layer('boot-corner').textContent.indexOf('orc TV') >= 0,
+  'содержимое: «' + (warm.layer('boot-corner').textContent || '') + '»');
+
+var emptyPredicateOk = W.boot && W.boot.screenRendered &&
+  W.boot.screenRendered() === true &&
+  W.boot.screenRendered({ children: [], textContent: '' }) === false;
+check('screenRendered() отличает нарисованный экран от пустого', emptyPredicateOk,
+  'предикат: ' + (W.boot ? String(W.boot.screenRendered) : 'нет'));
+
+/* Экран падает при монтировании: слой экрана остаётся пустым. Раньше app.js
+   снимал заглушку и человек видел пустое поле без единой строки текста. */
+var emptyApp = makeApp({ server: 'http://127.0.0.1:8000', failMount: true });
+emptyApp.flush();
+emptyApp.fire('DOMContentLoaded');
+emptyApp.flush();
+var E = emptyApp.window.ORC || {};
+check('экран не отрисовался: сторож фиксирует ошибку',
+  E.boot && E.boot.state() === 'failed',
+  'состояние: ' + (E.boot ? E.boot.state() : 'нет ORC.boot'));
+check('экран не отрисовался: заглушка осталась на экране',
+  emptyApp.layer('boot-screen').style.display === 'block',
+  'display=' + emptyApp.layer('boot-screen').style.display + ' — иначе пустое поле');
+check('экран не отрисовался: на экране написано, что именно пусто',
+  E.boot && emptyApp.layer('boot-detail').textContent.indexOf('экран пуст') >= 0,
+  'текст: ' + emptyApp.layer('boot-detail').textContent.substring(0, 140));
+
+/* Отчёт на сервер: TV без консоли. Проверяем реальный URL и тело. */
+function clientLogCalls(env) {
+  return (env.sent || []).filter(function (r) {
+    return r.method === 'POST' && r.url.indexOf('/api/v1/client-log') >= 0;
+  });
+}
+
+var failedReports = clientLogCalls(emptyApp);
+check('падение экрана отправлено на ПК (POST /api/v1/client-log)',
+  failedReports.length > 0,
+  'отправлено всего: ' + (emptyApp.sent || []).length);
+var failBody = failedReports.length ? String(failedReports[0].body || '') : '';
+check('в отчёте есть стадия и состояние',
+  failBody.indexOf('"stage"') >= 0 && failBody.indexOf('"state"') >= 0,
+  failBody.substring(0, 160));
+check('в отчёте есть окружение (версия/tizen/avplay)',
+  failBody.indexOf('avplay') >= 0, failBody.substring(0, 200));
+
+var readyReports = clientLogCalls(warm);
+check('успешный старт тоже отмечен на ПК (стадия ready)',
+  readyReports.length > 0 &&
+    String(readyReports[readyReports.length - 1].body).indexOf('"ready"') >= 0,
+  'отчётов: ' + readyReports.length);
+check('отчётов немного (не заливаем журнал на каждый кадр)',
+  readyReports.length <= 6, 'отчётов: ' + readyReports.length);
 
 /* Слой видео не перекрывает интерфейс: он включается только перед avplay.open(). */
 var cssSrc = fs.readFileSync(path.join(CLIENT, 'css', 'base.css'), 'utf8');

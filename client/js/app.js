@@ -105,7 +105,20 @@
       /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
       ORC.tvlink.start();
       /* Первый экран нарисован — экран запуска убираем (если он есть). */
-      if (ORC.boot && ORC.boot.done) { ORC.boot.done(); }
+      if (ORC.boot && ORC.boot.done) {
+        ORC.boot.done();
+      } else {
+        /* Сторож не загрузился (битый пакет): статическая заглушка осталась бы
+           поверх работающего приложения навсегда. Прячем её сами — но только
+           когда в слое экрана действительно есть что читать. */
+        var layer = viewLayer();
+        if (layer && ((layer.children && layer.children.length) ||
+            (layer.childNodes && layer.childNodes.length) ||
+            (layer.textContent && String(layer.textContent).length > 0))) {
+          var bootScreen = document.getElementById('boot-screen');
+          if (bootScreen && bootScreen.style) { bootScreen.style.display = 'none'; }
+        }
+      }
     } catch (e) {
       fatal(e);
     }
@@ -257,6 +270,13 @@
       var line = err && err.line ? (' строка ' + err.line) : '';
       if (window.console && console.warn) { console.warn('UI error [' + where + ']: ' + message + line); }
       ORC.ui.toast('Ошибка интерфейса (' + where + '): ' + message, 'error');
+      /* Ошибка экрана уходит и в журнал orc (POST /api/v1/client-log): тост
+         исчезает через несколько секунд, а разбираться с «пустым экраном» надо
+         с ПК, где нет ни консоли ТВ, ни самого ТВ (docs/08 §8.2). */
+      if (ORC.boot && ORC.boot.report) {
+        ORC.boot.report('view', message, (where || '') + line +
+          (err && err.source ? ' ' + err.source : ''));
+      }
       var session = ORC.player.session();
       if (session) {
         ORC.api.playError(session, {

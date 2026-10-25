@@ -41,6 +41,17 @@ var ErrNotFound = errors.New("раздача не найдена")
 // ErrNotReady — метаданные ещё не получены (нет пиров) — API отдаёт 424 SOURCE_NOT_READY.
 var ErrNotReady = errors.New("раздача ещё не готова")
 
+// statInDB — статус TorrServer «Torrent in db»: раздача есть в БД, но мотор её
+// не загрузил (list отдаёт нули по скоростям/сидам). См. activate.
+const statInDB = 5
+
+const (
+	// listActivateWorkers — сколько раздач поднимаем из БД одновременно.
+	listActivateWorkers = 4
+	// listActivateTimeout — общий бюджет на добор статусов в одном List.
+	listActivateTimeout = 3 * time.Second
+)
+
 // ErrNotRunning — TorrServer не слушает свой порт (запущен ли вообще?).
 //
 // Отдельная ошибка нужна ради человека: раньше API отдавал сырое
@@ -73,6 +84,15 @@ type Info struct {
 	Seeds    int        `json:"seeds"`
 	Peers    int        `json:"peers"`
 	Bytes    int64      `json:"bytes"`
+	// Stat — числовой статус TorrServer (stat), InDB — раздача лежит только в БД
+	// и не загружена в мотор (stat 5, «Torrent in db»).
+	//
+	// Зачем это в контракте: у такой раздачи list отдаёт downBps=0, seeds=0, peers=0,
+	// и в панели она выглядит «мёртвой», хотя дело не в раздаче, а в том, что мотор
+	// её ещё не поднял (issue 1 прогона 2026-10-25). Клиенту нужно уметь показать
+	// «в базе, не запущена» вместо нулей.
+	Stat     int        `json:"stat"`
+	InDB     bool       `json:"inDb"`
 	Files    []FileInfo `json:"files,omitempty"`
 }
 
@@ -303,16 +323,85 @@ func (c *Client) waitMeta(ctx context.Context, hash string) (Info, error) {
 }
 
 // List возвращает все раздачи с состоянием.
+//
+// Особенность TorrServer (проверено на стенде, issue 1 прогона 2026-10-25): раздача,
+// добавленная с save_to_db=true, но не поднятая в памяти мотора, приходит с
+// stat=5 («Torrent in db») и нулями по скоростям/сидам/пирам. Нули врут: это не
+// «раздача мертва», а «мотор её не загрузил». Поэтому такие элементы добираем
+// запросом action=get — он поднимает раздачу в памяти, и list отдаёт настоящие
+// скорости, сиды и пиры. Ошибка добора не портит список: элемент остаётся с
+// InDB=true, и интерфейс честно пишет «в базе, не запущена».
 func (c *Client) List(ctx context.Context) ([]Info, error) {
+	return c.list(ctx, true)
+}
+
+// list — общая часть List/Stats. activate=false нужен там, где важна скорость,
+// а не полнота: /health и агрегаты не должны ждать добора статусов из БД.
+func (c *Client) list(ctx context.Context, activate bool) ([]Info, error) {
 	var resp torrentsResponse
 	if _, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "list"}, &resp); err != nil {
 		return nil, err
 	}
 	out := make([]Info, 0, len(resp.Torrents))
+	var pending []int
 	for _, t := range resp.Torrents {
 		out = append(out, convertInfo(t))
+		if t.Stat == statInDB {
+			pending = append(pending, len(out)-1)
+		}
+	}
+	if activate && len(pending) > 0 {
+		c.activate(ctx, out, pending)
 	}
 	return out, nil
+}
+
+// activate поднимает в моторе раздачи, лежащие только в БД (stat=5), и подменяет
+// их нулевые состояния настоящими.
+//
+// Ограничения выбраны так, чтобы «Загрузки» не ждали мотор:
+//   - не больше listActivateWorkers запросов одновременно;
+//   - общий бюджет listActivateTimeout на весь добор (панель опрашивает список
+//     раз в несколько секунд, зависать на нём нельзя);
+//   - ошибка отдельной раздачи не влияет на остальные.
+func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
+	actCtx, cancel := context.WithTimeout(ctx, listActivateTimeout)
+	defer cancel()
+
+	sem := make(chan struct{}, listActivateWorkers)
+	var wg sync.WaitGroup
+	for _, i := range idx {
+		if list[i].Hash == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-actCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			info, err := c.Get(actCtx, list[i].Hash)
+			if err != nil {
+				// Оставляем как есть: InDB=true уже проставлен, интерфейс объяснит.
+				if c.lg != nil && !errors.Is(err, ErrNotFound) {
+					c.lg.Debug("не удалось поднять раздачу из БД TorrServer",
+						"hash", list[i].Hash, "err", err.Error())
+				}
+				return
+			}
+			if info.Hash == "" {
+				info.Hash = list[i].Hash
+			}
+			if info.Title == "" {
+				info.Title = list[i].Title
+			}
+			list[i] = info
+		}(i)
+	}
+	wg.Wait()
 }
 
 // Get возвращает раздачу по хэшу.
@@ -447,7 +536,7 @@ func (c *Client) Health(ctx context.Context) error {
 
 // Stats агрегирует статистику для /health и экрана «Загрузки».
 func (c *Client) Stats(ctx context.Context) (Stats, error) {
-	list, err := c.List(ctx)
+	list, err := c.list(ctx, false)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -589,6 +678,7 @@ func convertInfo(t tsTorrent) Info {
 		DownBPS: t.Speed.Down, UpBPS: max64(t.Speed.Up, t.UploadSpeed),
 		Seeds: t.Seeders, Peers: max64Int(t.TotalPeers, t.Leechers),
 		Bytes: t.LoadedSize,
+		Stat:  t.Stat, InDB: t.Stat == statInDB,
 	}
 	for _, f := range t.FileStats {
 		info.Files = append(info.Files, FileInfo{ID: f.ID, Path: f.Path, Size: f.Size})

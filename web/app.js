@@ -100,6 +100,16 @@
     txt('sys-clock', p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()));
   }
 
+  /* clockText(iso) — время записи журнала клиента: только время суток,
+     нечитаемый ISO показываем как есть (обрезанным), а не «Invalid Date». */
+  function clockText(iso) {
+    if (!iso) { return '—'; }
+    var d = new Date(iso);
+    if (d.getTime() !== d.getTime()) { return String(iso).slice(0, 19); }
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
   function fmtUptime(sec) {
     var m = Math.round((sec || 0) / 60);
     if (m < 60) { return m + ' min'; }
@@ -290,7 +300,9 @@
       var sendPayload = escapeHtml(JSON.stringify({ type: 'torrent', hash: hashRaw, fileId: 0 }));
       return '<tr>' +
         '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hash.slice(0, 16)) + '…</span></td>' +
-        '<td>' + escapeHtml(t.state || '') + '</td>' +
+        '<td>' + (t.inDb
+          ? '<span class="pill warn" title="TorrServer держит раздачу в базе, но не в памяти: скорости и сиды у неё нулевые, пока мотор её не поднимет">в базе</span>'
+          : escapeHtml(t.state || '')) + '</td>' +
         '<td class="num">' + Math.round((t.progress || 0) * 100) + '%</td>' +
         '<td class="num">' + mbps(t.downBps || 0) + '</td>' +
         '<td class="num">' + mbps(t.upBps || 0) + '</td>' +
@@ -325,6 +337,49 @@
           .then(loadTorrents, function (e) { fail('не удалось удалить', e); });
       };
     }
+  }
+
+  /* ---- журнал клиента ТВ (GET /api/v1/client-log) ----
+     Панель — единственное место, где видно, что происходит на телевизоре: у ТВ
+     нет консоли, а клиент присылает стадию запуска и причину падения. Если
+     список пуст, значит клиент не смог даже отправить сообщение (нет адреса
+     сервера или сети) — это тоже диагноз, поэтому пишем это словами. */
+  function renderClientLog(res) {
+    var tbody = $('clientlog-table') && $('clientlog-table').querySelector('tbody');
+    if (!tbody) { return; }
+    var entries = (res && res.entries) || [];
+    if (!entries.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">сообщений нет: клиент ТВ ' +
+        'ещё не отправлял журнал (не запускался, не настроен адрес orc или нет сети)</td></tr>';
+      txt('clientlog-age', 'пусто');
+      return;
+    }
+    var rows = [];
+    var i;
+    for (i = entries.length - 1; i >= 0 && rows.length < 20; i -= 1) {
+      var e = entries[i] || {};
+      rows.push('<tr>' +
+        '<td class="mono">' + escapeHtml(clockText(e.time)) + '</td>' +
+        '<td>' + escapeHtml(e.stage || '') + '</td>' +
+        '<td>' + escapeHtml(e.message || '') +
+        (e.detail ? '<span class="cell-sub mono">' + escapeHtml(String(e.detail).slice(0, 300)) + '</span>' : '') +
+        '</td>' +
+        '<td class="mono">' + escapeHtml(e.client || '') + '</td>' +
+        '</tr>');
+    }
+    tbody.innerHTML = rows.join('');
+    txt('clientlog-age', res && res.lastAt ? ('последнее: ' + clockText(res.lastAt)) : 'обновлено');
+  }
+
+  function loadClientLog() {
+    return api('/api/v1/client-log').then(renderClientLog).catch(function (e) {
+      var tbody = $('clientlog-table') && $('clientlog-table').querySelector('tbody');
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">журнал недоступен: ' +
+          escapeHtml(e && e.message ? e.message : String(e)) + '</td></tr>';
+      }
+      txt('clientlog-age', 'нет связи');
+    });
   }
 
   function loadTorrents() {
@@ -377,6 +432,8 @@
   }
 
   // --- обработчики ---
+
+  on('clientlog-refresh', 'click', function () { loadClientLog(); });
 
   on('save-token', 'click', function () {
     window.localStorage.setItem('orc.token', $('token').value.trim());
@@ -564,6 +621,8 @@
     loadSchema().then(function () { return loadTorrents(); });
     loadRoots();
     loadFiles('');
+    loadClientLog();
+    setInterval(loadClientLog, 15000);
   } catch (e) {
     if (window.console && console.error) {
       console.error('[морда] не запустилась: ' + (e && e.message ? e.message : e));
