@@ -198,7 +198,8 @@ func (s *Server) handleTorrentGet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, TorrentDTO{
 		Hash: info.Hash, Title: info.Title, State: info.State, Progress: info.Progress,
-		DownBPS: info.DownBPS, UpBPS: info.UpBPS, Seeds: info.Seeds, Peers: info.Peers, Files: info.Files,
+		DownBPS: info.DownBPS, UpBPS: info.UpBPS, Seeds: info.Seeds, Peers: info.Peers,
+		Stat: info.Stat, InDB: info.InDB, Files: info.Files,
 	})
 }
 

@@ -123,6 +123,14 @@
     var active = 0;
     var carousels = [];
     var loading = false;
+    /* loadError — причина, по которой «Главная» не загрузилась. Раньше ошибка
+       глоталась (.catch без аргумента) и человек оставался со спиннером/пустым
+       экраном без единой строки: именно так выглядело «orc на ПК недоступен»
+       (жалоба заказчика: точка и пустой экран, 25.10.2026). Теперь причина
+       печатается в пустом состоянии вместе с адресом сервера и уезжает на ПК. */
+    var loadError = null;
+    var viewLayerRef = null;
+    var errorReported = false;
     /* alive: экран на вершине стека. Отложенный ответ API, пришедший после
        ухода с экрана, не имеет права перерисовать слой — иначе поверх нового
        экрана возникает старый (ревью: гонка монтирования, харнесс
@@ -199,7 +207,21 @@
         carousels.push(car);
       }
 
-      if (!sections.length) {
+      if (!sections.length && loadError) {
+        /* Сервер не ответил — это не «пусто», а «нет связи»: пишем причину и
+           адрес, по которому стучались, иначе с дивана не отличить выключенный
+           ПК от неверного IP в сборке (жалоба «только точка без текста»). */
+        var serverUrl = ORC.store && ORC.store.server ? ORC.store.server().url : '';
+        var title = loadError.status === 401
+          ? 'Сервер orc отвечает, но токен не принят'
+          : 'Нет связи с сервером orc на ПК';
+        screen.appendChild(ORC.ui.el('div', 'screen-subtitle', title));
+        screen.appendChild(ORC.ui.el('div', 'screen-hint',
+          'Адрес: ' + (serverUrl || 'не задан') + ' · ' + ORC.err(loadError)));
+        screen.appendChild(ORC.ui.el('div', 'screen-hint',
+          'Проверьте на ПК: служба orc запущена, брандмауэр пропускает порты 8000–8002 ' +
+          'из локальной сети, а адрес ПК совпадает с Настройки → Сервер. OK или INFO — повторить.'));
+      } else if (!sections.length) {
         /* Пустой экран без причины — это и был баг: человек видел «Главная» и
            ничего больше. Теперь пишем, что именно не настроено (status.hints). */
         var why = hintsText(status);
@@ -214,19 +236,37 @@
     }
 
     function load(layer) {
+      viewLayerRef = layer || viewLayerRef;
       loading = true;
       ORC.ui.spinner(true);
       return ORC.api.home().then(function (res) {
         if (!alive) { return []; }
+        loadError = null;
+        errorReported = false;
         status = (res && res.status) || null;
         sections = buildSectionsFromHome(res);
         /* Пустые секции при живом сервере — не повод идти в резервный путь:
            причины уже описаны в status.hints и они точнее клиентских догадок. */
         return sections;
-      }).catch(function () {
-        /* Каталог (Sprint 4) ещё не готов — собираем главную из доступных ручек. */
+      }).catch(function (err) {
         if (!alive) { return []; }
-        return loadFallback();
+        /* Резервный путь нужен ровно для старой сборки orc без /home
+           (404/501). При сетевой ошибке, таймауте или 401 он даст ту же
+           ошибку тремя запросами позже (+20 с спиннера) и спрячет причину —
+           поэтому в этих случаях сразу показываем, что случилось. */
+        if (err && (err.status === 404 || err.status === 501)) {
+          loadError = null;
+          return loadFallback();
+        }
+        loadError = err || new Error('сервер не ответил');
+        if (!errorReported && ORC.boot && ORC.boot.report) {
+          errorReported = true;
+          var serverUrl = ORC.store && ORC.store.server ? ORC.store.server().url : '';
+          ORC.boot.report('home', 'Главная не загрузилась: ' + ORC.err(loadError),
+            'GET /api/v1/home @ ' + serverUrl);
+        }
+        sections = [];
+        return [];
       }).then(function (list) {
         loading = false;
         ORC.ui.spinner(false);
@@ -272,6 +312,12 @@
         if (code === C.UP) { pushSection(active - 1); return true; }
         if (code === C.DOWN) { pushSection(active + 1); return true; }
         if (code === C.INFO || code === C.TOOLS) { this.refresh(); return true; }
+        /* На экране ошибки связи фокусироваться не на чем: OK = повторить
+           (это и обещает текст ошибки, иначе обещание — ложь). */
+        if (code === C.ENTER && loadError && !sections.length && !loading) {
+          if (viewLayerRef) { load(viewLayerRef); } else { this.refresh(); }
+          return true;
+        }
         return false;
       }
     };

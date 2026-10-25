@@ -210,14 +210,32 @@ function makeApp(options) {
     }
   };
 
-  /* «Сервер»: без options.server отвечаем 501/сетевой ошибкой, с ним — заглушки. */
+  /* «Сервер»: без options.server отвечаем 501/сетевой ошибкой, с ним — заглушки.
+     options.version — содержимое version.json сборки: синхронные XHR за ним
+     (store.js/boot-guard.js читают его ДО старта) отвечаем сразу, как WebView
+     читает локальный файл пакета. */
   function Xhr() {}
-  Xhr.prototype.open = function (method, url) { this._method = String(method); this._url = String(url); };
+  Xhr.prototype.open = function (method, url, async) {
+    this._method = String(method);
+    this._url = String(url);
+    this._sync = async === false;
+  };
   Xhr.prototype.setRequestHeader = function () {};
   Xhr.prototype.abort = function () {};
   Xhr.prototype.send = function (body) {
     var xhr = this;
     sent.push({ method: xhr._method || 'GET', url: String(xhr._url || ''), body: body });
+    if (xhr._sync) {
+      xhr.readyState = 4;
+      if (String(xhr._url).indexOf('version.json') >= 0 && options.version) {
+        xhr.status = 200;
+        xhr.responseText = JSON.stringify(options.version);
+      } else {
+        xhr.status = 0;
+        xhr.responseText = '';
+      }
+      return;
+    }
     pending.push(function () {
       /* options.offline — сервер настроен, но недоступен (брандмауэр Windows,
          ТВ не в той подсети). Приложение обязано нарисовать экран, а не черный кадр. */
@@ -750,12 +768,95 @@ check('перестроение потока сохраняет дорожку �
   playerSrc.indexOf('playOpts') >= 0 && playerSrc.indexOf('requestPlay(src, at, playOpts') >= 0,
   'иначе после switch_mode сбрасывается выбранная звуковая дорожка');
 
-/* ---- итог ---- */
+/* ---- 8. адрес сервера: сборка (version.json) vs localStorage ---------------
+   Жалоба заказчика: «на ТВ только точка» после смены IP ПК и пересборки .wgt.
+   Один из механизмов: localStorage (сохраняется при обновлении пакета)
+   держал старый адрес и побеждал новый ORC_HOST сборки навсегда. Плюс
+   сторож на свежей установке не мог отправить ни одного отчёта: адреса у
+   него просто не было (localStorage пуст, version.json он не читал). */
 
-console.log('');
-if (failed.length) {
-  console.log('Провалено проверок: ' + failed.length + ' из ' + (passed + failed.length));
-  failed.forEach(function (f) { console.log('  - ' + f); });
-  process.exit(1);
+console.log('== адрес сервера: сборка не проигрывает протухшему localStorage ==');
+
+var freshInstall = makeApp({
+  version: { version: '9.9.9', host: '192.168.1.10', apiPort: 8000 }
+});
+var FR = freshInstall.window.ORC || {};
+check('свежая установка: адрес orc взят из сборки (version.json)',
+  FR.store && FR.store.server().url === 'http://192.168.1.10:8000',
+  'url: ' + (FR.store ? FR.store.server().url : 'нет store'));
+check('свежая установка: отчёт сторожа о старте адресован сборке',
+  clientLogCalls(freshInstall).filter(function (r) {
+    return r.url.indexOf('http://192.168.1.10:8000/api/v1/client-log') === 0;
+  }).length > 0,
+  'отправлено: ' + (freshInstall.sent || []).map(function (r) { return r.url; }).join(' | '));
+check('версия сборки опубликована для сторожа и панели (ORC.clientVersion)',
+  FR.clientVersion === '9.9.9', 'clientVersion: ' + FR.clientVersion);
+
+var staleStore = makeApp({
+  server: 'http://192.168.1.60:8000',
+  version: { version: '9.9.9', host: '192.168.1.10', apiPort: 8000 }
+});
+var ST = staleStore.window.ORC || {};
+check('протухший IP из localStorage НЕ побеждает новую сборку (токен сохранён)',
+  ST.store && ST.store.server().url === 'http://192.168.1.10:8000' &&
+    ST.store.server().token === 'token-1',
+  'server: ' + JSON.stringify(ST.store ? ST.store.server() : null));
+check('адрес, введённый вручную под текущей сборкой, уважается',
+  (function () {
+    ST.store.setServer('http://192.168.1.1:8000', 'token-1');
+    return ST.store.server().url === 'http://192.168.1.1:8000';
+  })(),
+  'после setServer: ' + (ST.store ? ST.store.server().url : 'нет store'));
+
+/* Спиннер и тосты живут в #layer-overlay: если он под непрозрачным слоем
+   экрана, загрузка выглядит как зависший пустой экран. */
+var overlayZ = /#layer-overlay\s*\{[^}]*z-index:\s*(\d+)/.exec(cssSrc);
+var viewZ = /#layer-view\s*\{[^}]*z-index:\s*(\d+)/.exec(cssSrc);
+check('слой оверлея (спиннер/тосты) выше слоя экрана',
+  overlayZ && viewZ && parseInt(overlayZ[1], 10) > parseInt(viewZ[1], 10),
+  'z-index overlay=' + (overlayZ && overlayZ[1]) + ' view=' + (viewZ && viewZ[1]));
+check('критичные правила (.hidden, спиннер) продублированы инлайном в index.html',
+  htmlSrc.indexOf('.hidden { display: none; }') >= 0 &&
+    htmlSrc.indexOf('.spinner-dot') >= 0,
+  'без base.css скрытые слои торчат, а спиннер невидим');
+
+/* ---- итог (после дренирования промисов) ------------------------------------
+   Часть состояний клиент рисует асинхронно (ответ/ошибка /home приходит в
+   .then/.catch): синхронно проверить их нельзя, микрозадачи vm-контекста
+   дотекают между макротасками. Поэтому итог подводим после нескольких
+   кругов setImmediate, на каждом подталкивая отложенные ответы «сервера». */
+
+function asyncChecks() {
+  console.log('== главная при недоступном orc: причина видна текстом ==');
+  var offlineText = offline.layer('layer-view').textContent;
+  check('сервер не отвечает: на «Главной» написана причина',
+    offlineText.indexOf('Нет связи с сервером orc') >= 0,
+    'текст: ' + offlineText.slice(0, 180));
+  check('сервер не отвечает: на экране адрес, по которому стучались',
+    offlineText.indexOf('127.0.0.1:8000') >= 0,
+    'текст: ' + offlineText.slice(0, 180));
+  check('сервер не отвечает: спиннер после ошибки выключен',
+    offline.layer('spinner').className === 'hidden',
+    'класс спиннера: ' + offline.layer('spinner').className);
+  check('сервер не отвечает: ошибка «Главной» отправлена на ПК (стадия home)',
+    clientLogCalls(offline).filter(function (r) {
+      return String(r.body || '').indexOf('"home"') >= 0;
+    }).length > 0,
+    'отчётов client-log: ' + clientLogCalls(offline).length);
 }
-console.log('Старт приложения: все проверки пройдены (' + passed + ')');
+
+var drainRounds = 0;
+(function drain() {
+  drainRounds += 1;
+  offline.flush();
+  freshInstall.flush();
+  if (drainRounds < 8) { setImmediate(drain); return; }
+  asyncChecks();
+  console.log('');
+  if (failed.length) {
+    console.log('Провалено проверок: ' + failed.length + ' из ' + (passed + failed.length));
+    failed.forEach(function (f) { console.log('  - ' + f); });
+    process.exit(1);
+  }
+  console.log('Старт приложения: все проверки пройдены (' + passed + ')');
+})();

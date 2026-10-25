@@ -185,13 +185,16 @@
     function hotkeys(code, t) {
       var C = ORC.keys.CODES;
       if (code === C.TOOLS && t) {
+        /* Одного «удалить из списка» у TorrServer нет: action=drop только
+           выгружает раздачу из памяти, и сохранённая в базе тут же возвращается
+           в список. Сервер удаляет честно (action=rem: мотор + база + кэш),
+           поэтому и кнопок две, а не три с ложным выбором. */
         ORC.ui.modal({
           title: t.title || t.hash,
-          text: 'Удалить раздачу вместе с кэшем файлов?',
+          text: 'Удалить раздачу из TorrServer? Она пропадёт из списка и из базы мотора, кэш файлов на ПК будет очищен.',
           actions: [
-            { label: 'Только из списка', onSelect: function () { remove(t, false); } },
-            { label: 'Удалить с кэшем', primary: true, onSelect: function () { remove(t, true); } },
-            { label: 'Отмена' }
+            { label: 'Отмена' },
+            { label: 'Удалить', primary: true, onSelect: function () { remove(t, true); } }
           ]
         });
         return true;

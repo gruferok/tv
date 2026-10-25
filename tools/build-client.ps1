@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   build-client.ps1 — сборка клиента ТВ в .wgt (docs/07 §3, Sprint 1).
 
@@ -70,6 +70,22 @@ function Require-Command {
     return $cmd
 }
 
+# Пишем UTF-8 БЕЗ BOM: в PowerShell 5.1 «-Encoding UTF8» добавляет BOM, а JSON.parse
+# на BOM падает — клиент не видел ни версию, ни адрес сервера из сборки.
+# Функция объявлена ЗДЕСЬ, до первого вызова: раньше она жила ниже по файлу,
+# и сборки с -NoAvObject/-LegacyVideoVisibility падали на «Write-Utf8NoBom
+# не распознана» (ревью 25.10.2026).
+function Write-Utf8NoBom([string]$Path, [string]$Text, [switch]$NoNewline) {
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    if (-not $NoNewline) { $Text = $Text + "`r`n" }
+    [System.IO.File]::WriteAllText($Path, $Text, $enc)
+    # Проверяем фактические байты файла: ReadAllText вернул бы строку, а не первый символ.
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        throw "BOM попал в $Path — клиент не сможет прочитать файл (JSON.parse и version.json)."
+    }
+}
+
 Write-Output "== сборка клиента orc TV, версия $Version =="
 
 if (-not (Test-Path -LiteralPath $clientDir)) {
@@ -84,7 +100,22 @@ $orcHost = $tvEnv['ORC_HOST']
 if (-not $orcHost) {
     throw "В tools\tv.env не задан ORC_HOST (адрес ПК с orc из tv.env.example) — без него нельзя заполнить allow-navigation."
 }
+if ($orcHost -eq '127.0.0.1' -or $orcHost -eq 'localhost' -or $orcHost -eq '::1') {
+    # Этот адрес зашивается в приложение НА ТЕЛЕВИЗОРЕ: loopback там означает сам ТВ,
+    # и клиент будет вечно стучаться в пустоту (экран со спиннером без текста).
+    throw "ORC_HOST=$orcHost — loopback. Для телевизора нужен LAN-адрес этого ПК (например 192.168.1.10): поправьте tools\tv.env."
+}
+$apiPort = 8000
+if ($tvEnv['ORC_API_PORT']) {
+    $parsedPort = 0
+    if ([int]::TryParse($tvEnv['ORC_API_PORT'], [ref]$parsedPort) -and $parsedPort -gt 0 -and $parsedPort -lt 65536) {
+        $apiPort = $parsedPort
+    } else {
+        throw "ORC_API_PORT в tools\tv.env не похож на порт: $($tvEnv['ORC_API_PORT'])"
+    }
+}
 $allowNavigation = 'http://' + $orcHost
+Write-Output ("Адрес orc для телевизора: http://" + $orcHost + ':' + $apiPort + ' (зашивается в config.xml и version.json)')
 
 # --- шаг 2: линт-гейт ES5 (обязателен всегда) ---
 Require-Command -Name 'node' -Hint 'Установите Node.js 18+ для сборки клиента.' | Out-Null
@@ -194,24 +225,15 @@ if (Test-Path -LiteralPath $bundleFile) {
 $configPath = Join-Path $pkgDir 'config.xml'
 $configText = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8
 $configText = $configText.Replace('__VERSION__', $Version).Replace('__ORC_HOST__', $allowNavigation)
-# Пишем UTF-8 БЕЗ BOM: в PowerShell 5.1 «-Encoding UTF8» добавляет BOM, а JSON.parse
-# на BOM падает — клиент не видел ни версию, ни адрес сервера из сборки.
-function Write-Utf8NoBom([string]$Path, [string]$Text, [switch]$NoNewline) {
-    $enc = New-Object System.Text.UTF8Encoding($false)
-    if (-not $NoNewline) { $Text = $Text + "`r`n" }
-    [System.IO.File]::WriteAllText($Path, $Text, $enc)
-    # Проверяем фактические байты файла: ReadAllText вернул бы строку, а не первый символ.
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-        throw "BOM попал в $Path — клиент не сможет прочитать файл (JSON.parse и version.json)."
-    }
-}
 Write-Utf8NoBom -Path $configPath -Text $configText -NoNewline
 if ($configText.Contains('__VERSION__') -or $configText.Contains('__ORC_HOST__')) {
     throw 'В config.xml остались неподставленные заглушки — проверьте шаблон.'
 }
 $versionJson = Join-Path $pkgDir 'version.json'
-Write-Utf8NoBom -Path $versionJson -Text ('{"version":"' + $Version + '","host":"' + $orcHost + '","variant":"' + $variant + '"}')
+# apiPort и built: клиент больше не угадывает порт (:8000 был зашит в store.js),
+# а diagnose.ps1 по built/host внутри .wgt отличает свежий пакет от протухшего.
+$builtStamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+Write-Utf8NoBom -Path $versionJson -Text ('{"version":"' + $Version + '","host":"' + $orcHost + '","apiPort":' + $apiPort + ',"variant":"' + $variant + '","built":"' + $builtStamp + '"}')
 Write-Output "Пакет подготовлен: $pkgDir (allow-navigation $allowNavigation, вариант: $variant)"
 
 # --- шаг 5: упаковка .wgt ---

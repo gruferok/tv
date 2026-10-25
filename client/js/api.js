@@ -47,9 +47,15 @@
 
   function doRequest(opts, attempt) {
     return new Promise(function (resolve, reject) {
+      /* settled: onreadystatechange(4, status 0) и onerror у одного сбоя сети
+         срабатывают ОБА — без стража повторный запрос запускался дважды и две
+         цепочки гонялись за одним промисом (лишние запросы + утечка inflight). */
+      var settled = false;
+      function ok(value) { if (!settled) { settled = true; resolve(value); } }
+      function bad(err) { if (!settled) { settled = true; reject(err); } }
       var url = baseUrl() + opts.path;
       if (!baseUrl()) {
-        reject(new ApiError(0, 'NOT_CONFIGURED', 'Адрес сервера не задан (Настройки → Сервер)'));
+        bad(new ApiError(0, 'NOT_CONFIGURED', 'Адрес сервера не задан (Настройки → Сервер)'));
         return;
       }
 
@@ -58,7 +64,7 @@
       try {
         xhr.open(opts.method, url, true);
       } catch (e) {
-        reject(new ApiError(0, 'BAD_URL', 'Неверный адрес сервера: ' + baseUrl()));
+        bad(new ApiError(0, 'BAD_URL', 'Неверный адрес сервера: ' + baseUrl()));
         return;
       }
       xhr.timeout = opts.timeout || TIMEOUTS.json;
@@ -77,19 +83,20 @@
       }
 
       xhr.onreadystatechange = function () {
-        if (xhr.readyState !== 4) { return; }
+        if (xhr.readyState !== 4 || settled) { return; }
         finish();
         if (xhr.status === 0) {
           if (attempt < (opts.retries || 0) && opts.method === 'GET') {
+            settled = true; /* повтор запускаем один раз, результат — сюда же */
             doRequest(opts, attempt + 1).then(resolve, reject);
             return;
           }
-          reject(new ApiError(0, 'NETWORK', 'Нет связи с orc (' + baseUrl() + ')'));
+          bad(new ApiError(0, 'NETWORK', 'Нет связи с orc (' + baseUrl() + ')'));
           return;
         }
         if (xhr.status >= 200 && xhr.status < 300) {
-          if (xhr.status === 204) { resolve(null); return; }
-          resolve(parseBody(xhr));
+          if (xhr.status === 204) { ok(null); return; }
+          ok(parseBody(xhr));
           return;
         }
         var body = parseBody(xhr) || {};
@@ -106,20 +113,23 @@
           ORC.api.authFailed = true;
           msg = 'Токен не принят (Проверьте токен в Настройках → Сервер)';
         }
-        reject(new ApiError(xhr.status, code, msg + ' [' + reqId + ']'));
+        bad(new ApiError(xhr.status, code, msg + ' [' + reqId + ']'));
       };
 
       xhr.ontimeout = function () {
+        if (settled) { return; }
         finish();
-        reject(new ApiError(0, 'TIMEOUT', 'Превышен таймаут ' + xhr.timeout + ' мс [' + reqId + ']'));
+        bad(new ApiError(0, 'TIMEOUT', 'Превышен таймаут ' + xhr.timeout + ' мс [' + reqId + ']'));
       };
       xhr.onerror = function () {
+        if (settled) { return; }
         finish();
         if (attempt < (opts.retries || 0) && opts.method === 'GET') {
+          settled = true; /* повтор запускаем один раз, результат — сюда же */
           doRequest(opts, attempt + 1).then(resolve, reject);
           return;
         }
-        reject(new ApiError(0, 'NETWORK', 'Сетевая ошибка при обращении к orc [' + reqId + ']'));
+        bad(new ApiError(0, 'NETWORK', 'Сетевая ошибка при обращении к orc [' + reqId + ']'));
       };
 
       inflight.push(xhr);

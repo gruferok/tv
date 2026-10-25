@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   deploy.ps1 — установка клиента на телевизор (docs/07 §3, docs/10 §1, Sprint 1).
 
@@ -6,13 +6,18 @@
     1. читает TV_IP, SDB_PORT, TV_APP_ID и TV_PACKAGE из tools/tv.env;
     2. при необходимости собирает .wgt (ключ -Build или отсутствующий файл);
     3. подключается к ТВ через sdb, показывает список устройств;
-    4. ставит .wgt через tizen install;
+    4. ОБНОВЛЯЕТ .wgt через tizen install поверх установленного: данные
+       приложения (localStorage: токен, адрес сервера, настройки, позиции
+       просмотра) сохраняются. Ключ -Clean сначала удаляет приложение целиком
+       (tizen uninstall) — ВНИМАНИЕ: вместе с ним сносятся токен и настройки,
+       и приложение после установки упрётся в 401, пока токен не введут заново;
     5. запускает приложение на ТВ и сообщает, как смотреть логи.
 
   Примеры:
     .\tools\deploy.ps1                # поставить уже собранный .wgt
     .\tools\deploy.ps1 -Build         # собрать и поставить
     .\tools\deploy.ps1 -Build -Version 0.5.0
+    .\tools\deploy.ps1 -Build -Clean  # с нуля, со сносом данных приложения на ТВ
 #>
 [CmdletBinding()]
 param(
@@ -21,6 +26,7 @@ param(
     [string]$WgtPath,
     [switch]$NoRun,
     [switch]$AllowStale,
+    [switch]$Clean,
     # Пробрасываются в build-client.ps1 (варианты для подбора на ТВ, docs/07 §2.1):
     [switch]$NoAvObject,
     [switch]$LegacyVideoVisibility
@@ -132,11 +138,21 @@ Write-Output "Цель sdb: $target, цель tizen: $devTarget"
 
 $tizen = Get-Command tizen -ErrorAction SilentlyContinue
 if ($tizen) {
-    Write-Output "Удаляю старую версию $package (если есть)..."
-    & tizen uninstall -p $package -t $devTarget *>&1 | Out-Null
+    if ($Clean) {
+        Write-Warning ("Ключ -Clean: удаляю приложение $package ЦЕЛИКОМ вместе с данными (токен, настройки, " +
+            "позиции просмотра на ТВ пропадут — токен придётся ввести заново в Настройки → Сервер).")
+        & tizen uninstall -p $package -t $devTarget *>&1 | Out-Null
+    } else {
+        # Раньше здесь стоял безусловный tizen uninstall: каждое обновление
+        # сносило localStorage, и после деплоя приложение оставалось без токена
+        # (401 на все запросы, пустая «Главная») — выглядело как «обновление
+        # не помогло/сломало всё» (ревью 25.10.2026). tizen install обновляет
+        # пакет поверх установленного и данные не трогает.
+        Write-Output "Обновляю пакет поверх установленного (данные приложения сохраняются; -Clean — установка с нуля)"
+    }
     & tizen install -n $WgtPath -t $devTarget
     if ($LASTEXITCODE -ne 0) {
-        throw 'tizen install завершился с ошибкой — смотрите вывод выше (подпись, версия, Dev Mode).'
+        throw 'tizen install завершился с ошибкой — смотрите вывод выше (подпись, версия, Dev Mode). Если ТВ ругается на версию/подпись уже установленного пакета — повторите с -Clean.'
     }
 } else {
     Write-Warning 'tizen CLI не найден — ставлю через sdb install.'
@@ -172,3 +188,5 @@ Write-Output 'Готово. Полезное:'
 Write-Output ("  логи приложения: sdb -s " + $target + " dlog -a " + $appId)
 Write-Output ("  список приложений: sdb -s " + $target + " shell 0 vd_applist")
 Write-Output '  диагностика сети: .\tools\net-check.ps1'
+Write-Output '  что клиент сам о себе сообщил на ПК: .\tools\diagnose.ps1 (раздел 5) или панель orc → «Клиент ТВ»'
+Write-Output '  если на ТВ только экран запуска/спиннер: там же, в разделе 5, будет причина с телевизора (GET /api/v1/client-log)'

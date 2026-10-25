@@ -55,29 +55,76 @@
     screen.style.display = visible ? 'block' : 'none';
   }
 
-  /* serverInfo() — адрес и токен orc из localStorage.
-     boot-guard.js грузится РАНЬШЕ store.js и не может пользоваться ORC.store,
-     поэтому читает ключ сам. Нет адреса — нет отчёта: молча выходим. */
+  /* serverInfo() — адрес и токен orc для отчётов.
+     Порядок источников:
+       1. ORC.store.server(), если store.js уже загрузился — там живёт вся
+          логика приоритета (сборка vs localStorage, см. js/store.js);
+       2. localStorage напрямую (сторожа грузят РАНЬШЕ store.js);
+       3. version.json сборки (хост/порт из tools/tv.env) — иначе на свежей
+          установке, где localStorage ещё пуст, отчёты о самом первом (и
+          самом интересном) падении не доезжали до ПК вообще: сервер молчал,
+          и по панели было не отличить «приложение не запустилось» от
+          «приложение не может постучаться» (ревью 25.10.2026).
+     Нет адреса нигде — нет отчёта: молча выходим. */
+  var buildServerCache = null;
+  var buildServerTried = false;
+
+  function buildServerInfo() {
+    if (buildServerTried) { return buildServerCache; }
+    buildServerTried = true;
+    if (!window.XMLHttpRequest) { return null; }
+    try {
+      var xhr = new window.XMLHttpRequest();
+      xhr.open('GET', 'version.json', false);
+      xhr.send(null);
+      if (xhr.status === 200 || xhr.status === 0) {
+        var v = JSON.parse(String(xhr.responseText).replace(/^\uFEFF/, ''));
+        if (v && v.host) {
+          var port = parseInt(v.apiPort, 10);
+          if (!(port > 0 && port < 65536)) { port = 8000; }
+          buildServerCache = { url: 'http://' + String(v.host) + ':' + port, token: '' };
+        }
+      }
+    } catch (e) { /* нет version.json — отчётов до загрузки store.js не будет */ }
+    return buildServerCache;
+  }
+
+  function trimSlash(url) {
+    var out = String(url || '');
+    while (out.length > 1 && out.charAt(out.length - 1) === '/') {
+      out = out.substring(0, out.length - 1);
+    }
+    return out;
+  }
+
   function serverInfo() {
+    try {
+      if (window.ORC && window.ORC.store && window.ORC.store.server) {
+        var fromStore = window.ORC.store.server();
+        if (fromStore && fromStore.url) {
+          return { url: trimSlash(fromStore.url), token: fromStore.token ? String(fromStore.token) : '' };
+        }
+        return null;
+      }
+    } catch (e0) { /* store ещё не готов — читаем сами */ }
     var raw;
     var cfg;
     try {
       raw = window.localStorage.getItem(SERVER_KEY);
     } catch (e) {
-      return null;
+      return buildServerInfo();
     }
-    if (!raw) { return null; }
-    try {
-      cfg = JSON.parse(raw);
-    } catch (e2) {
-      return null;
+    if (raw) {
+      try {
+        cfg = JSON.parse(raw);
+      } catch (e2) {
+        cfg = null;
+      }
+      if (cfg && cfg.url) {
+        return { url: trimSlash(cfg.url), token: cfg.token ? String(cfg.token) : '' };
+      }
     }
-    if (!cfg || !cfg.url) { return null; }
-    var url = String(cfg.url);
-    while (url.length > 1 && url.charAt(url.length - 1) === '/') {
-      url = url.substring(0, url.length - 1);
-    }
-    return { url: url, token: cfg.token ? String(cfg.token) : '' };
+    return buildServerInfo();
   }
 
   /* report() — отправить состояние клиента на ПК (POST /api/v1/client-log).

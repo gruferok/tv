@@ -12,6 +12,25 @@
 //	POST /viewed              — отметка «просмотрено»
 //	GET  /echo                — health
 //
+// ФОРМЫ ОТВЕТОВ сверены с исходниками YouROK/TorrServer (master, ревью
+// 25.10.2026 — docs/specs/review-2026-10-25-full.md):
+//   - action=list отвечает ГОЛЫМ МАССИВОМ статусов `[...]`
+//     (server/web/api/torrents.go: listTorrents → c.JSON(200, stats));
+//   - action=get и action=add отвечают ОДНИМ ОБЪЕКТОМ статуса `{...}`,
+//     а НЕ обёрткой {"torrents":[...]} (getTorrent/addTorrent → c.JSON(200, st));
+//     отсутствующая раздача в get — HTTP 404 без тела;
+//   - POST /torrent/upload отвечает одним объектом статуса (нескольким файлам —
+//     массивом); поля "err" в ответе нет, ошибки — HTTP-статусом;
+//   - статус (server/torr/state/state.go, TorrentStatus): скорости —
+//     download_speed/upload_speed ЧИСЛА с плавающей точкой (байт/с), сиды —
+//     connected_seeders, пиры — total_peers/active_peers, поля progress НЕТ
+//     (прогресс считается как loaded_size/torrent_size). Нулевые поля
+//     опускаются (omitempty), поэтому у неактивной раздачи ключей скоростей в
+//     JSON просто нет.
+//   - поднятие раздачи из БД асинхронно: GetTorrent для stat=5 СРАЗУ отдаёт
+//     статус из БД (нули) и только в фоне создаёт раздачу в моторе
+//     (server/torr/apihelper.go) — настоящие скорости видны со следующего опроса.
+//
 // Контракт завернут в интерфейс Engine: при смене торрент-мотора меняется только этот пакет.
 package torrent
 
@@ -50,6 +69,12 @@ const (
 	listActivateWorkers = 4
 	// listActivateTimeout — общий бюджет на добор статусов в одном List.
 	listActivateTimeout = 3 * time.Second
+	// listActivateMinInterval — минимальный интервал между попытками поднять
+	// одну и ту же раздачу из БД. Панель и ТВ опрашивают список раз в 3 с;
+	// без дросселя каждый опрос дёргал бы мотор по всем раздачкам из БД и
+	// бесконечно продлевал им жизнь в памяти (GetTorrent сдвигает срок
+	// отключения), хотя поднятие асинхронно и результат виден не сразу.
+	listActivateMinInterval = 30 * time.Second
 )
 
 // ErrNotRunning — TorrServer не слушает свой порт (запущен ли вообще?).
@@ -135,6 +160,11 @@ type Client struct {
 	mu    sync.RWMutex
 	lastOK time.Time
 	fails int
+
+	// actLast — когда последний раз просили мотор поднять раздачу из БД
+	// (дроссель listActivateMinInterval, см. activate).
+	actMu   sync.Mutex
+	actLast map[string]time.Time
 }
 
 // New создаёт клиент. Адрес обязан быть loopback (проверяем — это часть контура безопасности).
@@ -162,7 +192,8 @@ func New(cfg config.TorrServer, lg *log.Logger) (*Client, error) {
 				IdleConnTimeout:     90 * time.Second,
 			},
 		},
-		lg: lg,
+		lg:      lg,
+		actLast: make(map[string]time.Time),
 	}, nil
 }
 
@@ -178,96 +209,116 @@ type torrentsRequest struct {
 	FileID   int    `json:"file_id,omitempty"`
 }
 
-// tsTorrent — элемент ответа TorrServer (только нужные поля).
+// tsTorrent — статус раздачи в ответе TorrServer (state.TorrentStatus, только
+// нужные поля). Теги и типы сверены с исходниками (см. шапку пакета): скорости —
+// float64 байт/с, сиды — connected_seeders, поля progress у TorrServer нет.
+//
+// Прошлая версия структуры ждала `download_speed` объектом {down,up}, `seeders`
+// и `progress`: против настоящего TorrServer разбор падал на типе числа
+// (UnmarshalTypeError — весь список превращался в ошибку API), а сиды и
+// прогресс навсегда оставались нулями. Мок в тестах повторял ошибочную форму,
+// поэтому дефект не ловился (ревью 25.10.2026).
 type tsTorrent struct {
-	Hash        string  `json:"hash"`
-	Title       string  `json:"title"`
-	State       string  `json:"stat_string"`
-	Stat        int     `json:"stat"`
-	Progress    float64 `json:"progress"`
-	Speed       struct {
-		Down int64 `json:"down"`
-		Up   int64 `json:"up"`
-	} `json:"download_speed"`
-	UploadSpeed int64 `json:"upload_speed"`
-	Seeders     int   `json:"seeders"`
-	Leechers    int   `json:"leechers"`
-	TotalPeers  int   `json:"total_peers"`
-	LoadedSize  int64 `json:"loaded_size"`
-	TorrentSize int64 `json:"torrent_size"`
-	FileStats   []struct {
+	Hash             string  `json:"hash"`
+	Title            string  `json:"title"`
+	Name             string  `json:"name"`
+	State            string  `json:"stat_string"`
+	Stat             int     `json:"stat"`
+	DownloadSpeed    float64 `json:"download_speed"`
+	UploadSpeed      float64 `json:"upload_speed"`
+	ConnectedSeeders int     `json:"connected_seeders"`
+	ActivePeers      int     `json:"active_peers"`
+	TotalPeers       int     `json:"total_peers"`
+	LoadedSize       int64   `json:"loaded_size"`
+	TorrentSize      int64   `json:"torrent_size"`
+	FileStats        []struct {
 		ID   int    `json:"id"`
 		Path string `json:"path"`
 		Size int64  `json:"length"`
 	} `json:"file_stats"`
-	Files []struct {
-		ID   int    `json:"id"`
-		Path string `json:"path"`
-		Size int64  `json:"length"`
-	} `json:"files"`
 }
 
-type torrentsResponse struct {
+// tsEnvelope — обёртка {"torrents":[...]} старых/форкнутых сборок. Настоящий
+// TorrServer так не отвечает, но форма поддерживается как запасная.
+type tsEnvelope struct {
 	Torrents []tsTorrent `json:"torrents"`
-	Err      string      `json:"err"`
 }
 
-func (r *torrentsResponse) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) > 0 && trimmed[0] == '[' {
-		return json.Unmarshal(trimmed, &r.Torrents)
+// parseTorrentList разбирает ответ со списком раздач во всех встречавшихся
+// формах: голый массив (настоящий TorrServer, action=list), обёртка
+// {"torrents":[...]} и одиночный объект (upload одного файла).
+func parseTorrentList(raw []byte) ([]tsTorrent, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, nil
 	}
-	type alias torrentsResponse
-	var a alias
-	if err := json.Unmarshal(trimmed, &a); err != nil {
-		return err
+	switch trimmed[0] {
+	case '[':
+		var list []tsTorrent
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, fmt.Errorf("torrserver: не удалось разобрать список раздач: %w", err)
+		}
+		return list, nil
+	case '{':
+		var env tsEnvelope
+		if err := json.Unmarshal(trimmed, &env); err == nil && env.Torrents != nil {
+			return env.Torrents, nil
+		}
+		var one tsTorrent
+		if err := json.Unmarshal(trimmed, &one); err != nil {
+			return nil, fmt.Errorf("torrserver: не удалось разобрать список раздач: %w", err)
+		}
+		if one.Hash == "" && one.Title == "" && one.Name == "" {
+			return nil, nil
+		}
+		return []tsTorrent{one}, nil
 	}
-	*r = torrentsResponse(a)
-	return nil
+	return nil, fmt.Errorf("torrserver: неожиданная форма ответа со списком раздач")
+}
+
+// parseTorrentSingle разбирает ответ с одной раздачей (action=get/add, upload):
+// настоящий TorrServer отдаёт голый объект статуса. ok=false — раздачи в
+// ответе нет (пустое тело/пустой объект).
+func parseTorrentSingle(raw []byte) (tsTorrent, bool, error) {
+	list, err := parseTorrentList(raw)
+	if err != nil {
+		return tsTorrent{}, false, err
+	}
+	if len(list) == 0 {
+		return tsTorrent{}, false, nil
+	}
+	return list[0], true, nil
 }
 
 // Add добавляет magnet-ссылку и ждёт метаданные (поллинг с backoff до 30 с, docs/06 §7).
+//
+// Ответ action=add — один объект статуса (метаданных в нём может ещё не быть:
+// TorrServer получает их асинхронно), поэтому хэш берём из magnet или из
+// ответа, а файлы дожидаемся поллингом Get. Раньше ответ add выбрасывался, а
+// при пустом хэше возвращалась ПЕРВАЯ ПОПАВШАЯСЯ раздача из списка — чужая.
 func (c *Client) Add(ctx context.Context, magnet, title string, saveToDB bool) (Info, error) {
 	if !strings.HasPrefix(magnet, "magnet:") {
 		return Info{}, fmt.Errorf("ожидается magnet-ссылка")
 	}
 	req := torrentsRequest{Action: "add", Link: magnet, Title: title, SaveToDB: saveToDB}
-	if _, err := c.do(ctx, http.MethodPost, "/torrents", req, nil); err != nil {
+	raw, err := c.do(ctx, http.MethodPost, "/torrents", req, nil)
+	if err != nil {
 		return Info{}, err
 	}
 	hash := hashFromMagnet(magnet)
-	if hash == "" {
-		// Некоторые сборки TorrServer отвечают только списком — ищем новую раздачу по заголовку.
-		list, err := c.List(ctx)
-		if err != nil {
-			return Info{}, err
+	if added, ok, perr := parseTorrentSingle(raw); perr == nil && ok {
+		info := convertInfo(added)
+		if hash == "" {
+			hash = strings.ToLower(info.Hash)
 		}
-		for _, t := range list {
-			if t.State != "" {
-				return t, nil
-			}
-		}
-		return Info{}, ErrNotReady
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	backoff := 500 * time.Millisecond
-	for {
-		info, err := c.Get(ctx, hash)
-		if err == nil && len(info.Files) > 0 {
+		if len(info.Files) > 0 {
 			return info, nil
 		}
-		if time.Now().After(deadline) {
-			return Info{Hash: hash}, ErrNotReady
-		}
-		select {
-		case <-ctx.Done():
-			return Info{}, ctx.Err()
-		case <-time.After(backoff):
-		}
-		if backoff < 4*time.Second {
-			backoff *= 2
-		}
 	}
+	if hash == "" {
+		return Info{}, ErrNotReady
+	}
+	return c.waitMeta(ctx, hash)
 }
 
 // AddFile загружает .torrent-файл (POST /torrent/upload, multipart).
@@ -289,24 +340,26 @@ func (c *Client) AddFile(ctx context.Context, name string, data []byte) (Info, e
 	if err != nil {
 		return Info{}, err
 	}
-	var out struct {
-		Hash string `json:"hash"`
-		Err  string `json:"err"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	// Ответ upload — объект статуса раздачи (поля "err" у TorrServer нет,
+	// ошибки приходят HTTP-статусом и уже превращены exec в error выше).
+	uploaded, ok, err := parseTorrentSingle(raw)
+	if err != nil {
 		return Info{}, fmt.Errorf("torrserver: не удалось разобрать ответ загрузки .torrent: %w", err)
 	}
-	if out.Err != "" {
-		return Info{}, errors.New(out.Err)
-	}
-	if out.Hash == "" {
+	if !ok || uploaded.Hash == "" {
 		return Info{}, ErrNotReady
 	}
-	return c.waitMeta(ctx, out.Hash)
+	if info := convertInfo(uploaded); len(info.Files) > 0 {
+		return info, nil
+	}
+	return c.waitMeta(ctx, strings.ToLower(uploaded.Hash))
 }
 
+// waitMeta ждёт, пока у раздачи появятся файлы (метаданные получены мотором):
+// поллинг Get с backoff до 30 с, дальше — ErrNotReady (клиент опросит позже).
 func (c *Client) waitMeta(ctx context.Context, hash string) (Info, error) {
 	deadline := time.Now().Add(30 * time.Second)
+	backoff := 500 * time.Millisecond
 	for {
 		if info, err := c.Get(ctx, hash); err == nil && len(info.Files) > 0 {
 			return info, nil
@@ -317,20 +370,24 @@ func (c *Client) waitMeta(ctx context.Context, hash string) (Info, error) {
 		select {
 		case <-ctx.Done():
 			return Info{}, ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(backoff):
+		}
+		if backoff < 4*time.Second {
+			backoff *= 2
 		}
 	}
 }
 
 // List возвращает все раздачи с состоянием.
 //
-// Особенность TorrServer (проверено на стенде, issue 1 прогона 2026-10-25): раздача,
-// добавленная с save_to_db=true, но не поднятая в памяти мотора, приходит с
-// stat=5 («Torrent in db») и нулями по скоростям/сидам/пирам. Нули врут: это не
-// «раздача мертва», а «мотор её не загрузил». Поэтому такие элементы добираем
-// запросом action=get — он поднимает раздачу в памяти, и list отдаёт настоящие
-// скорости, сиды и пиры. Ошибка добора не портит список: элемент остаётся с
-// InDB=true, и интерфейс честно пишет «в базе, не запущена».
+// Особенность TorrServer (issue 1 прогона 2026-10-25, сверено с исходниками):
+// раздача, сохранённая с save_to_db=true, но не поднятая в памяти мотора,
+// приходит с stat=5 («Torrent in db») и нулями по скоростям/сидам/пирам. Нули
+// врут: это не «раздача мертва», а «мотор её не загрузил». Такой элемент
+// просим поднять запросом action=get: GetTorrent в фоне создаёт раздачу в
+// моторе, и СО СЛЕДУЮЩЕГО опроса list отдаёт настоящие скорости, сиды и пиры
+// (первый get асинхронен и сам ещё отвечает статусом из БД — поэтому в этом
+// ответе честно оставляем InDB=true). Ошибка добора не портит список.
 func (c *Client) List(ctx context.Context) ([]Info, error) {
 	return c.list(ctx, true)
 }
@@ -338,13 +395,17 @@ func (c *Client) List(ctx context.Context) ([]Info, error) {
 // list — общая часть List/Stats. activate=false нужен там, где важна скорость,
 // а не полнота: /health и агрегаты не должны ждать добора статусов из БД.
 func (c *Client) list(ctx context.Context, activate bool) ([]Info, error) {
-	var resp torrentsResponse
-	if _, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "list"}, &resp); err != nil {
+	raw, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "list"}, nil)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]Info, 0, len(resp.Torrents))
+	torrents, err := parseTorrentList(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Info, 0, len(torrents))
 	var pending []int
-	for _, t := range resp.Torrents {
+	for _, t := range torrents {
 		out = append(out, convertInfo(t))
 		if t.Stat == statInDB {
 			pending = append(pending, len(out)-1)
@@ -363,7 +424,15 @@ func (c *Client) list(ctx context.Context, activate bool) ([]Info, error) {
 //   - не больше listActivateWorkers запросов одновременно;
 //   - общий бюджет listActivateTimeout на весь добор (панель опрашивает список
 //     раз в несколько секунд, зависать на нём нельзя);
+//   - одну раздачу просим поднять не чаще listActivateMinInterval: поднятие в
+//     TorrServer асинхронно, а каждый Get заодно продлевает раздаче жизнь в
+//     памяти — дёргать мотор на каждый опрос незачем и вредно;
 //   - ошибка отдельной раздачи не влияет на остальные.
+//
+// Если get уже вернул раздачу в работе (stat != 5) — подменяем элемент
+// настоящими числами; если мотор только начал подъём и статус по-прежнему
+// «в базе» — оставляем InDB=true: интерфейс пишет «в базе», а не нули, и
+// следующий опрос (панель/ТВ — раз в 3 с) покажет поднятую раздачу.
 func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
 	actCtx, cancel := context.WithTimeout(ctx, listActivateTimeout)
 	defer cancel()
@@ -371,7 +440,7 @@ func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
 	sem := make(chan struct{}, listActivateWorkers)
 	var wg sync.WaitGroup
 	for _, i := range idx {
-		if list[i].Hash == "" {
+		if list[i].Hash == "" || !c.shouldActivate(list[i].Hash) {
 			continue
 		}
 		wg.Add(1)
@@ -392,6 +461,11 @@ func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
 				}
 				return
 			}
+			if info.InDB {
+				// Мотор принял запрос, но раздача ещё поднимается: честный
+				// статус «в базе» важнее нулей из ответа get.
+				return
+			}
 			if info.Hash == "" {
 				info.Hash = list[i].Hash
 			}
@@ -404,21 +478,63 @@ func (c *Client) activate(ctx context.Context, list []Info, idx []int) {
 	wg.Wait()
 }
 
-// Get возвращает раздачу по хэшу.
-func (c *Client) Get(ctx context.Context, hash string) (Info, error) {
-	var resp torrentsResponse
-	if _, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "get", Hash: hash}, &resp); err != nil {
-		return Info{}, err
+// shouldActivate — дроссель поднятия из БД: не чаще одного раза в
+// listActivateMinInterval на хэш. Старые записи вычищаются, чтобы карта не
+// росла вместе с историей раздач.
+func (c *Client) shouldActivate(hash string) bool {
+	key := strings.ToLower(hash)
+	now := time.Now()
+	c.actMu.Lock()
+	defer c.actMu.Unlock()
+	if c.actLast == nil {
+		c.actLast = make(map[string]time.Time)
 	}
-	for _, t := range resp.Torrents {
-		if strings.EqualFold(t.Hash, hash) {
-			return convertInfo(t), nil
+	for h, at := range c.actLast {
+		if now.Sub(at) > 10*listActivateMinInterval {
+			delete(c.actLast, h)
 		}
 	}
-	if len(resp.Torrents) == 1 {
-		return convertInfo(resp.Torrents[0]), nil
+	if last, seen := c.actLast[key]; seen && now.Sub(last) < listActivateMinInterval {
+		return false
 	}
-	return Info{}, ErrNotFound
+	c.actLast[key] = now
+	return true
+}
+
+// Get возвращает раздачу по хэшу. Настоящий TorrServer отвечает одним
+// объектом статуса, а для неизвестного хэша — HTTP 404 (exec превращает его
+// в ErrNotFound). Побочный эффект у мотора: раздача «только в БД» этим
+// запросом начинает подниматься в память (асинхронно).
+func (c *Client) Get(ctx context.Context, hash string) (Info, error) {
+	raw, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "get", Hash: hash}, nil)
+	if err != nil {
+		return Info{}, err
+	}
+	t, ok, err := parseTorrentSingle(raw)
+	if err != nil {
+		return Info{}, err
+	}
+	if !ok {
+		return Info{}, ErrNotFound
+	}
+	if t.Hash != "" && !strings.EqualFold(t.Hash, hash) {
+		// Форкнутая сборка вернула список вместо одной раздачи — ищем свою.
+		list, lerr := parseTorrentList(raw)
+		if lerr != nil {
+			return Info{}, lerr
+		}
+		for _, cand := range list {
+			if strings.EqualFold(cand.Hash, hash) {
+				return convertInfo(cand), nil
+			}
+		}
+		return Info{}, ErrNotFound
+	}
+	info := convertInfo(t)
+	if info.Hash == "" {
+		info.Hash = strings.ToLower(hash)
+	}
+	return info, nil
 }
 
 // Files возвращает список файлов раздачи (без ffprobe: только имена и размеры).
@@ -477,25 +593,46 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 	return out, nil
 }
 
-// Remove удаляет раздачу (action=drop; dropCache — с очисткой файлов кэша).
+// Remove удаляет раздачу из TorrServer (action=rem).
+//
+// ВАЖНО (сверено с исходниками, ревью 25.10.2026): action=drop только
+// ВЫГРУЖАЕТ раздачу из памяти мотора (torr.DropTorrent) — сохранённая в БД
+// раздача тут же возвращается в list со stat=5, и «удаление» в панели
+// выглядело как «нажал — ничего не произошло». Настоящее удаление —
+// action=rem (torr.RemTorrent): убирает раздачу из мотора, из БД и удаляет
+// файлы кэша на диске, если TorrServer работает с UseDisk. Поэтому rem
+// используется всегда; dropCache оставлен в сигнатуре интерфейса и влияет
+// только на предварительное закрытие GStreamer-сессий.
 func (c *Client) Remove(ctx context.Context, hash string, dropCache bool) error {
 	if dropCache {
 		// /gst/remove закрывает активные GStreamer-сессии, иначе файлы кэша могут быть заняты.
 		_, _ = c.do(ctx, http.MethodGet, "/gst/remove", nil, nil)
 	}
-	_, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "drop", Hash: hash}, nil)
+	_, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "rem", Hash: hash}, nil)
 	return err
 }
 
-// Preload просит мотор «подкачать» первые секунды файла.
-// TorrServer не имеет отдельного эндпоинта preload — используем probe/ffp: он заставляет
-// мотор читать начало файла (что и даёт прогрев первых секунд) — docs/06 §7.
+// Preload поднимает раздачу в моторе и «подкачивает» начало файла.
+//
+// Порядок важен: сначала action=get — для раздачи «только в БД» именно он
+// запускает подъём в память (см. Get), ради этого экран «Загрузки» и зовёт
+// preload по OK. Дальше — probe/ffp как «лучшее усилие»: он заставляет мотор
+// читать начало файла, но эндпоинт есть не во всех сборках TorrServer,
+// поэтому его ошибка прогрев не отменяет. Раньше здесь был только /ffp —
+// на штатном TorrServer без /ffp кнопка «поднять раздачу» падала с ошибкой,
+// а раздача так и оставалась в базе.
 func (c *Client) Preload(ctx context.Context, hash string, fileID, seconds int) error {
 	if seconds <= 0 {
 		seconds = 60
 	}
-	if _, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/ffp/%s/%d", hash, fileID), nil, nil); err != nil {
+	if _, err := c.Get(ctx, hash); err != nil {
 		return err
+	}
+	if fileID > 0 {
+		if _, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/ffp/%s/%d", hash, fileID), nil, nil); err != nil && c.lg != nil {
+			c.lg.Debug("preload: ffprobe-прогрев недоступен (раздача уже поднимается по get)",
+				"hash", hash, "fileId", fileID, "err", err.Error())
+		}
 	}
 	return nil
 }
@@ -673,36 +810,51 @@ func (c *Client) LastOK() time.Time {
 }
 
 func convertInfo(t tsTorrent) Info {
+	title := t.Title
+	if title == "" {
+		title = t.Name
+	}
 	info := Info{
-		Hash: t.Hash, Title: t.Title, State: t.State, Progress: t.Progress,
-		DownBPS: t.Speed.Down, UpBPS: max64(t.Speed.Up, t.UploadSpeed),
-		Seeds: t.Seeders, Peers: max64Int(t.TotalPeers, t.Leechers),
+		Hash: t.Hash, Title: title, State: t.State,
+		DownBPS: int64(t.DownloadSpeed), UpBPS: int64(t.UploadSpeed),
+		Seeds: t.ConnectedSeeders, Peers: max64Int(t.TotalPeers, t.ActivePeers),
 		Bytes: t.LoadedSize,
 		Stat:  t.Stat, InDB: t.Stat == statInDB,
 	}
+	// Поля progress у TorrServer нет: прогресс — доля загруженного размера.
+	if t.TorrentSize > 0 && t.LoadedSize > 0 {
+		info.Progress = float64(t.LoadedSize) / float64(t.TorrentSize)
+		if info.Progress > 1 {
+			info.Progress = 1
+		}
+	}
+	if info.DownBPS < 0 {
+		info.DownBPS = 0
+	}
+	if info.UpBPS < 0 {
+		info.UpBPS = 0
+	}
 	for _, f := range t.FileStats {
 		info.Files = append(info.Files, FileInfo{ID: f.ID, Path: f.Path, Size: f.Size})
-	}
-	if len(info.Files) == 0 {
-		for _, f := range t.Files {
-			info.Files = append(info.Files, FileInfo{ID: f.ID, Path: f.Path, Size: f.Size})
-		}
 	}
 	return info
 }
 
 // hashFromMagnet достаёт btih из magnet-ссылки (hex или base32 → приводим к hex-виду как есть).
+// xt может быть несколько (гибридные v1+v2 magnet: btih и btmh) — нужен именно btih,
+// а не первый попавшийся.
 func hashFromMagnet(magnet string) string {
 	u, err := url.Parse(magnet)
 	if err != nil {
 		return ""
 	}
-	xt := u.Query().Get("xt")
 	const prefix = "urn:btih:"
-	if !strings.HasPrefix(strings.ToLower(xt), prefix) {
-		return ""
+	for _, xt := range u.Query()["xt"] {
+		if strings.HasPrefix(strings.ToLower(xt), prefix) {
+			return strings.ToLower(xt[len(prefix):])
+		}
 	}
-	return strings.ToLower(xt[len(prefix):])
+	return ""
 }
 
 func max64(a, b int64) int64 {
