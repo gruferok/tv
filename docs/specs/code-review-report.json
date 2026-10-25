@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-25 01:03:25",
+ "started_at": "2026-10-25 01:13:13",
  "repo": "/home/user/tv",
  "counts": {
   "blocker": 0,
@@ -23,7 +23,7 @@
    "path": "client/js/",
    "line": 0,
    "title": "Много неиспользуемых методов ORC.player",
-   "detail": "Не вызываются: AVPLAY_ERRORS, HEARTBEAT_MS, close, humanError, setBuffered, setDroppedFrames",
+   "detail": "Не вызываются: AVPLAY_ERRORS, HEARTBEAT_MS, close, ensureOutputElement, humanError, setBuffered, setDroppedFrames",
    "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
    "confidence": "high",
    "agent": "C15-client-api"

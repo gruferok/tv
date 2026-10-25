@@ -19,7 +19,16 @@ param(
     [string]$Profile = 'orc',
     [switch]$Bundle,
     [switch]$Minify,
-    [switch]$KeepPackage
+    [switch]$KeepPackage,
+    # Варианты для подбора на живом ТВ (ничего в коде править не нужно):
+    #   -NoAvObject              — убрать <object type="application/avplayer"> из разметки;
+    #                              плеер создаст его лениво перед avplay.open();
+    #   -LegacyVideoVisibility   — вернуть старый способ скрытия слоя видео
+    #                              (visibility вместо display): проверка, не мешает ли
+    #                              отсутствие бокса самому плагину AVPlay.
+    # Выбранный вариант пишется в version.json и печатается в конце сборки.
+    [switch]$NoAvObject,
+    [switch]$LegacyVideoVisibility
 )
 
 $ErrorActionPreference = 'Stop'
@@ -151,6 +160,30 @@ foreach ($item in $copyMap) {
     Copy-Item -LiteralPath $src -Destination (Join-Path $pkgDir $item.To) -Recurse -Force
 }
 
+# --- варианты сборки для подбора на ТВ (docs/07 §2.1) ---
+$variant = 'default'
+if ($NoAvObject) {
+    $indexPath = Join-Path $pkgDir 'index.html'
+    $indexText = [System.IO.File]::ReadAllText($indexPath)
+    # Убираем только сам элемент плагина; комментарий и слой #video остаются.
+    $withoutObject = [regex]::Replace($indexText, '\s*<object\s+id="av-player"[^>]*>\s*</object>', '')
+    if ($withoutObject -eq $indexText) {
+        throw 'Ключ -NoAvObject задан, но в client\index.html не найден <object id="av-player"> — проверьте разметку.'
+    }
+    Write-Utf8NoBom -Path $indexPath -Text $withoutObject -NoNewline
+    $variant = 'no-av-object'
+    Write-Output 'Вариант сборки: без <object id="av-player"> (плеер создаст элемент сам)'
+}
+if ($LegacyVideoVisibility) {
+    $cssPath = Join-Path $pkgDir 'css\base.css'
+    $cssText = [System.IO.File]::ReadAllText($cssPath)
+    # Правила добавляются в конец — они перекрывают display:none из base.css.
+    $override = "`r`n/* вариант сборки: -LegacyVideoVisibility */`r`n#video { display: block !important; visibility: hidden; }`r`n#video.on { visibility: visible; }`r`n"
+    Write-Utf8NoBom -Path $cssPath -Text ($cssText + $override) -NoNewline
+    if ($variant -eq 'default') { $variant = 'legacy-visibility' } else { $variant = 'no-av-object+legacy-visibility' }
+    Write-Output 'Вариант сборки: скрытие слоя видео через visibility (бокс сохраняется)'
+}
+
 # Если бандл собран — кладём его рядом, загрузчик подхватит в Sprint 5 (ADR-9).
 $bundleFile = Join-Path $distDir 'bundle.es5.js'
 if (Test-Path -LiteralPath $bundleFile) {
@@ -178,8 +211,8 @@ if ($configText.Contains('__VERSION__') -or $configText.Contains('__ORC_HOST__')
     throw 'В config.xml остались неподставленные заглушки — проверьте шаблон.'
 }
 $versionJson = Join-Path $pkgDir 'version.json'
-Write-Utf8NoBom -Path $versionJson -Text ('{"version":"' + $Version + '","host":"' + $orcHost + '"}')
-Write-Output "Пакет подготовлен: $pkgDir (allow-navigation $allowNavigation)"
+Write-Utf8NoBom -Path $versionJson -Text ('{"version":"' + $Version + '","host":"' + $orcHost + '","variant":"' + $variant + '"}')
+Write-Output "Пакет подготовлен: $pkgDir (allow-navigation $allowNavigation, вариант: $variant)"
 
 # --- шаг 5: упаковка .wgt ---
 Require-Command -Name 'tizen' -Hint 'Установите Tizen Studio CLI и создайте профиль подписи (см. docs\10 §1).' | Out-Null
@@ -201,5 +234,5 @@ Move-Item -LiteralPath $produced.FullName -Destination $wgtPath -Force
 if (-not $KeepPackage) {
     Remove-Item -LiteralPath $pkgDir -Recurse -Force
 }
-Write-Output ("Готово: " + $wgtPath + " (" + [Math]::Round((Get-Item -LiteralPath $wgtPath).Length / 1KB, 1) + " КБ)")
+Write-Output ("Готово: " + $wgtPath + " (" + [Math]::Round((Get-Item -LiteralPath $wgtPath).Length / 1KB, 1) + " КБ, вариант: " + $variant + ")")
 Write-Output 'Установка на ТВ: .\tools\deploy.ps1'

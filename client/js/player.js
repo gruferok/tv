@@ -45,6 +45,24 @@
   var avplayAvailable = null;
   var currentSource = null;
 
+  /* ensurePlayerObject() — плагин AVPlay живёт в <object type="application/avplayer">.
+     В обычной сборке он уже есть в index.html. Вариант сборки без этого элемента
+     (build-client.ps1 -NoAvObject) нужен для проверки на прошивках, где плагин
+     создаёт нативную поверхность поверх HTML: тогда элемент создаём лениво —
+     ровно перед avplay.open(), чтобы поверхности не было до первого кадра. */
+  function ensurePlayerObject() {
+    if (!document.getElementById) { return null; }
+    var existing = document.getElementById('av-player');
+    if (existing) { return existing; }
+    var layer = document.getElementById('video');
+    if (!layer || !document.createElement) { return null; }
+    var obj = document.createElement('object');
+    obj.id = 'av-player';
+    obj.setAttribute('type', 'application/avplayer');
+    layer.appendChild(obj);
+    return obj;
+  }
+
   /* videoLayer(on) — показывать слой #video только когда есть поток.
      На старте он скрыт (base.css), иначе поверхность плагина AVPlay на части
      прошивок Tizen 3.0 перекрывает HTML и приложение выглядит чёрным. */
@@ -281,7 +299,10 @@
       }, PREPARE_TIMEOUT_MS);
 
       try {
-        /* Слой показываем ДО open(): к моменту onprepared разметка уже в layout. */
+        /* Слой показываем ДО open(): к моменту onprepared разметка уже в layout.
+           Если элемент плагина не попал в разметку (вариант -NoAvObject) —
+           создаём его здесь, чтобы AVPlay нашёл область вывода. */
+        ensurePlayerObject();
         videoLayer(true);
         webapis.avplay.open(streamUrl);
         if (webapis.avplay.setDisplayRect) { webapis.avplay.setDisplayRect(0, 0, 1920, 1080); }
@@ -454,6 +475,11 @@
   ORC.player = {
     HEARTBEAT_MS: HEARTBEAT_MS,
     AVPLAY_ERRORS: AVPLAY_ERRORS,
+
+    /* ensureOutputElement() — создать элемент плагина AVPlay, если его нет в
+       разметке (вариант сборки -NoAvObject). Возвращает true, если элемент есть.
+       Вызывается и перед avplay.open(); наружу — для диагностики и харнесса. */
+    ensureOutputElement: function () { return !!ensurePlayerObject(); },
 
     /* start(source, opts) — основной вход: {type:'file'|'torrent', id|hash+fileId}. */
     start: function (source, opts) {
