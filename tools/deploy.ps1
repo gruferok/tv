@@ -19,7 +19,8 @@ param(
     [switch]$Build,
     [string]$Version = '0.4.2',
     [string]$WgtPath,
-    [switch]$NoRun
+    [switch]$NoRun,
+    [switch]$AllowStale
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,6 +92,19 @@ if ($Build -or -not (Test-Path -LiteralPath $WgtPath)) {
 }
 if (-not (Test-Path -LiteralPath $WgtPath)) {
     throw "Нет файла $WgtPath — сначала соберите клиент: .\tools\build-client.ps1"
+}
+
+# Защита от «поставил, а ничего не изменилось»: если .wgt старше исходников клиента,
+# на ТВ уедет старый код, и правки выглядят как «не помогло» (docs/10 §13).
+if (-not $AllowStale) {
+    $wgtTime = (Get-Item -LiteralPath $WgtPath).LastWriteTime
+    $newest = Get-ChildItem -LiteralPath (Join-Path $repoRoot 'client') -Recurse -File -Include *.js, *.css, *.html, *.xml -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '[\\/]dist[\\/]' -and $_.FullName -notmatch '[\\/]node_modules[\\/]' } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($newest -and $newest.LastWriteTime -gt $wgtTime) {
+        throw ("Пакет $WgtPath старше исходников (самый свежий: " + $newest.Name + ", " + $newest.LastWriteTime +
+               "). На ТВ уедет старый код. Соберите заново: .\tools\deploy.ps1 -Build  (или -AllowStale, если так и надо).")
+    }
 }
 
 $target = $tvIp + ':' + $sdbPort

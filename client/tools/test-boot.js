@@ -196,7 +196,9 @@ function makeApp(options) {
   Xhr.prototype.send = function () {
     var xhr = this;
     pending.push(function () {
-      if (!options.server) {
+      /* options.offline — сервер настроен, но недоступен (брандмауэр Windows,
+         ТВ не в той подсети). Приложение обязано нарисовать экран, а не черный кадр. */
+      if (!options.server || options.offline) {
         xhr.readyState = 4;
         xhr.status = 0;
         xhr.responseText = '';
@@ -261,6 +263,13 @@ function makeApp(options) {
      ровно как WebView грузит локальный .wgt. */
   documentStub.head.appendChild = function (script) {
     if (!script || !script.src) { return script; }
+    /* options.breakModule имитирует побитый/недоложенный файл в .wgt: именно так
+       возникает чёрный экран, если в пакет не попал один модуль. */
+    if (options.breakModule === script.src) {
+      failedSrc.push(script.src);
+      if (script.onerror) { script.onerror(new Error('нет файла в пакете')); }
+      return script;
+    }
     var file = path.join(CLIENT, script.src);
     var code;
     try {
@@ -279,6 +288,16 @@ function makeApp(options) {
     return script;
   };
 
+  /* Порядок как в index.html: сначала сторож запуска, потом загрузчик. */
+  var guardFile = path.join(CLIENT, 'js', 'boot-guard.js');
+  if (options.noGuard !== true && fs.existsSync(guardFile)) {
+    try {
+      vm.runInContext(fs.readFileSync(guardFile, 'utf8'), ctx, { filename: 'js/boot-guard.js' });
+    } catch (e) {
+      loadErrors.push('boot-guard.js: ' + e.message);
+    }
+  }
+
   var loaderCode = fs.readFileSync(path.join(CLIENT, 'loader.js'), 'utf8');
   try {
     vm.runInContext(loaderCode, ctx, { filename: 'loader.js' });
@@ -295,6 +314,12 @@ function makeApp(options) {
     failedSrc: failedSrc,
     fire: function (name) {
       if (listeners[name]) { listeners[name]({}); }
+    },
+    runTimers: function () {
+      var batch = timers.splice(0, timers.length);
+      for (var i = 0; i < batch.length; i += 1) {
+        try { batch[i](); } catch (e) { loadErrors.push('таймер: ' + e.message); }
+      }
     },
     flush: function () {
       var rounds = 0;
@@ -509,6 +534,94 @@ try {
 }
 check('боковое меню открывается по MENU', spawnErr === null && W.app.menuOpen() === true, spawnErr);
 check('в меню есть пункты', warm.layer('layer-menu').textContent.indexOf('Настройки') >= 0);
+
+/* ---- 5б. сервер настроен, но недоступен (брандмауэр/сеть) ---- */
+
+console.log('== сервер недоступен: экран всё равно есть ==');
+
+var offline = makeApp({ server: 'http://127.0.0.1:8000', offline: true });
+offline.flush();
+offline.fire('DOMContentLoaded');
+offline.flush();
+var F = offline.window.ORC || {};
+check('сервер не отвечает: приложение открыло экран',
+  F.app && F.app.currentView() !== '', 'текущий экран: ' + (F.app ? F.app.currentView() : 'нет'));
+check('сервер не отвечает: экран не пустой (нет чёрного кадра)',
+  offline.layer('layer-view').textContent.length > 0,
+  'слой экрана пуст');
+check('сервер не отвечает: старт считается успешным, ошибка — в тосте',
+  F.boot && F.boot.state() === 'ready' && offline.layer('boot-screen').style.display === 'none',
+  'состояние: ' + (F.boot ? F.boot.state() : 'нет'));
+check('сервер не отвечает: пульт работает (меню открывается)',
+  (function () {
+    try { F.app.key(18, {}); return F.app.menuOpen() === true; } catch (e) { return false; }
+  })(), 'меню не открылось');
+
+/* ---- 6. экран запуска и сторож: чёрного экрана быть не может ---- */
+
+console.log('== экран запуска (boot-guard) ==');
+
+var htmlSrc = fs.readFileSync(path.join(CLIENT, 'index.html'), 'utf8');
+check('в index.html есть статический экран запуска (#boot-screen)',
+  htmlSrc.indexOf('id="boot-screen"') >= 0,
+  'без него любая ошибка до первого кадра = чёрный экран без объяснения');
+check('#boot-screen объявлен до загрузчиков (виден без JS)',
+  htmlSrc.indexOf('id="boot-screen"') < htmlSrc.indexOf('src="loader.js"'),
+  'если заглушка ниже скриптов, браузер успевает показать пустой экран');
+check('сторож js/boot-guard.js подключён раньше loader.js',
+  htmlSrc.indexOf('src="js/boot-guard.js"') >= 0 &&
+  htmlSrc.indexOf('src="js/boot-guard.js"') < htmlSrc.indexOf('src="loader.js"'),
+  'иначе ошибки загрузки модулей останутся незамеченными');
+check('экран запуска рисуется инлайновыми стилями (не зависит от base.css)',
+  /id="boot-screen"[^>]*style="/.test(htmlSrc),
+  'при отсутствии/битом CSS заглушка была бы невидимой');
+
+check('после старта экран запуска скрыт', warm.layer('boot-screen').style.display === 'none',
+  'экран запуска остался на экране: ' + warm.layer('boot-screen').style.display);
+check('сторож считает старт успешным (ORC.boot.state = ready)',
+  W.boot && W.boot.state() === 'ready', 'состояние: ' + (W.boot ? W.boot.state() : 'нет ORC.boot'));
+check('сторож записал шаги загрузки (диагностика для ТВ)',
+  W.boot && W.boot.log().length > 0 && W.boot.log().join(' ').indexOf('модуль 1/') >= 0,
+  'в логе: ' + (W.boot ? W.boot.log().join(' | ') : 'нет ORC.boot'));
+check('сторож знает окружение (версия, tizen, avplay, localStorage)',
+  W.boot && /версия/.test(W.boot.env()) && /avplay/.test(W.boot.env()) && /localStorage/.test(W.boot.env()),
+  'env(): ' + (W.boot ? W.boot.env() : 'нет'));
+
+/* Сторож не должен «хоронить» успешный старт: таймер-сторож срабатывает
+   позже, но состояние ready уже выставлено. */
+if (warm.runTimers) {
+  warm.runTimers();
+  check('сторож по таймауту не трогает успешный старт',
+    W.boot && W.boot.state() === 'ready' && warm.layer('boot-screen').style.display === 'none',
+    'состояние: ' + (W.boot ? W.boot.state() : 'нет'));
+}
+
+/* Побитый пакет: одного модуля нет в .wgt — раньше это давало чёрный экран. */
+var broken = makeApp({ server: 'http://127.0.0.1:8000', breakModule: 'js/views/home.js' });
+broken.flush();
+broken.fire('DOMContentLoaded');
+broken.flush();
+var B = broken.window.ORC || {};
+check('битый пакет: сторож фиксирует ошибку', B.boot && B.boot.state() === 'failed',
+  'состояние: ' + (B.boot ? B.boot.state() : 'нет'));
+check('битый пакет: экран запуска показан', broken.layer('boot-screen').style.display === 'block',
+  'экран запуска скрыт — пользователь увидит чёрный кадр');
+check('битый пакет: на экране имя незагрузившегося модуля',
+  broken.layer('boot-detail').textContent.indexOf('js/views/home.js') >= 0,
+  'текст: ' + broken.layer('boot-detail').textContent.substring(0, 160));
+check('битый пакет: приложение не пытается стартовать вслепую',
+  (B.app ? B.app.currentView() : '') === '', 'экран: ' + (B.app ? B.app.currentView() : 'нет'));
+
+/* Слой видео не перекрывает интерфейс: он включается только перед avplay.open(). */
+var cssSrc = fs.readFileSync(path.join(CLIENT, 'css', 'base.css'), 'utf8');
+check('#video скрыт до начала воспроизведения (visibility: hidden)',
+  /#video\s*\{[^}]*visibility:\s*hidden/.test(cssSrc) && cssSrc.indexOf('#video.on') >= 0,
+  'иначе поверхность AVPlay перекрывает HTML на Tizen 3.0');
+var playerSrc = fs.readFileSync(path.join(CLIENT, 'js', 'player.js'), 'utf8');
+check('плеер показывает слой видео перед avplay.open()',
+  playerSrc.indexOf('videoLayer(true)') >= 0 &&
+  playerSrc.indexOf('videoLayer(true)') < playerSrc.indexOf('webapis.avplay.open('),
+  'слой включается после open — кадр может не появиться');
 
 /* ---- итог ---- */
 

@@ -8,7 +8,8 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
 from lib import finding, main, read, walk_files  # noqa: E402
 
-CANON = {"build-client.ps1", "deploy.ps1", "install-services.ps1", "net-check.ps1", "backup.ps1"}
+CANON = {"build-client.ps1", "deploy.ps1", "diagnose.ps1", "install-services.ps1",
+         "net-check.ps1", "backup.ps1"}
 
 
 def balance(text, open_ch, close_ch):

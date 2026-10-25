@@ -15,6 +15,9 @@ import re
 import sys
 
 CLIENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'js')
+# loader.js экспортирует ORC.loader и лежит вне client/js — его тоже надо знать,
+# иначе вызов ORC.loader.failed() из boot-guard.js выглядит как опечатка.
+EXTRA_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'loader.js')]
 
 # keys.CODES — данные, а не методы; api — транспортный слой, его проверяет C15.
 IGNORE = {'keys', 'api'}
@@ -52,10 +55,11 @@ def module_api(src, name):
 def main():
     modules = {}
     calls = {}
-    for fn in sorted(os.listdir(CLIENT)):
-        if not fn.endswith('.js'):
-            continue
-        src = io.open(os.path.join(CLIENT, fn), encoding='utf-8').read()
+    files = [os.path.join(CLIENT, fn) for fn in sorted(os.listdir(CLIENT)) if fn.endswith('.js')]
+    files += [p for p in EXTRA_FILES if os.path.exists(p)]
+    for path in files:
+        fn = os.path.basename(path)
+        src = io.open(path, encoding='utf-8').read()
         for name in sorted(set(re.findall(r'ORC\.([a-z]\w*) = ', src))):
             api = module_api(src, name)
             if api:

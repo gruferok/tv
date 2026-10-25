@@ -20,6 +20,12 @@
   function fatal(err) {
     var message = err && err.message ? err.message : String(err);
     if (window.console && console.error) { console.error('orc boot: ' + message); }
+    /* Сторож запуска покажет причину на экране запуска: у ТВ нет консоли,
+       а чёрный кадр — это всегда «непонятно, что случилось» (docs/07 §2.1). */
+    if (ORC.boot && ORC.boot.fail) {
+      ORC.boot.fail(err, 'boot');
+      return;
+    }
     var layer = viewLayer();
     if (layer) {
       ORC.ui.clear(layer);
@@ -69,7 +75,13 @@
 
     /* Глобальные ошибки — до любого кода интерфейса, иначе падение на старте
        остаётся без сообщения (чёрный экран вместо объяснения). */
+    /* Ранний перехватчик уже поставил js/boot-guard.js и до первого экрана
+       показывает ошибку на экране запуска. После старта ошибки идут в UI-тост. */
     window.onerror = function (message, source, line) {
+      if (ORC.boot && !ORC.boot.ready()) {
+        ORC.boot.fail({ message: message, source: source, line: line }, 'window');
+        return false;
+      }
       if (ORC.app && ORC.app.onUiError) {
         ORC.app.onUiError({ message: message, source: source, line: line }, 'window');
       }
@@ -84,6 +96,7 @@
       if (!ORC.store.isConfigured()) {
         ORC.ui.toast('Укажите адрес сервера orc (Настройки → Сервер)', 'warn', 8000);
         ORC.app.go('settings');
+        if (ORC.boot && ORC.boot.done) { ORC.boot.done(); }
         return;
       }
       ORC.store.loadClientVersion();
@@ -91,6 +104,8 @@
       ORC.app.go(views[last] && last !== 'player' ? last : 'home');
       /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
       ORC.tvlink.start();
+      /* Первый экран нарисован — экран запуска убираем (если он есть). */
+      if (ORC.boot && ORC.boot.done) { ORC.boot.done(); }
     } catch (e) {
       fatal(e);
     }

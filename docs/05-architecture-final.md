@@ -104,7 +104,7 @@ C:\tv\
   data\           library.db, posters\, subtitles\, cache\
   client\         app.js, app.css, index.html (то, что подтягивает ТВ)
   logs\           orc-*.log, core.log, connections.jsonl, ffmpeg-*.log, torrserver.log
-  tools\          build-client.ps1, deploy.ps1, install-services.ps1, net-check.ps1,
+  tools\          build-client.ps1, deploy.ps1, diagnose.ps1, install-services.ps1, net-check.ps1,
                   backup.ps1, loadtest.go (нагрузочные прогоны)
 ```
 
