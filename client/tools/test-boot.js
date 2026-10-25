@@ -614,9 +614,12 @@ check('битый пакет: приложение не пытается ста�
 
 /* Слой видео не перекрывает интерфейс: он включается только перед avplay.open(). */
 var cssSrc = fs.readFileSync(path.join(CLIENT, 'css', 'base.css'), 'utf8');
-check('#video скрыт до начала воспроизведения (visibility: hidden)',
-  /#video\s*\{[^}]*visibility:\s*hidden/.test(cssSrc) && cssSrc.indexOf('#video.on') >= 0,
-  'иначе поверхность AVPlay перекрывает HTML на Tizen 3.0');
+check('#video без бокса до воспроизведения (display: none)',
+  /#video\s*\{[^}]*display:\s*none/.test(cssSrc) && /#video\.on\s*\{[^}]*display:\s*block/.test(cssSrc),
+  'visibility недостаточно: плагин avplayer создаёт нативную поверхность по факту бокса и рисует её поверх HTML');
+check('элемент плагина AVPlay остаётся в разметке (#av-player)',
+  htmlSrc.indexOf('id="av-player"') >= 0 && htmlSrc.indexOf('application/avplayer') >= 0,
+  'если убрать <object>, AVPlay может не найти область вывода');
 var playerSrc = fs.readFileSync(path.join(CLIENT, 'js', 'player.js'), 'utf8');
 check('плеер показывает слой видео перед avplay.open()',
   playerSrc.indexOf('videoLayer(true)') >= 0 &&
