@@ -20,7 +20,10 @@ param(
     [string]$Version = '0.4.2',
     [string]$WgtPath,
     [switch]$NoRun,
-    [switch]$AllowStale
+    [switch]$AllowStale,
+    # Пробрасываются в build-client.ps1 (варианты для подбора на ТВ, docs/07 §2.1):
+    [switch]$NoAvObject,
+    [switch]$LegacyVideoVisibility
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,7 +90,10 @@ if (-not (Get-Command sdb -ErrorAction SilentlyContinue)) {
 if ($Build -or -not (Test-Path -LiteralPath $WgtPath)) {
     $buildScript = Join-Path $PSScriptRoot 'build-client.ps1'
     Write-Output 'Собираю клиент...'
-    & $buildScript -Version $Version
+    $buildArgs = @{ Version = $Version }
+    if ($NoAvObject) { $buildArgs['NoAvObject'] = $true }
+    if ($LegacyVideoVisibility) { $buildArgs['LegacyVideoVisibility'] = $true }
+    & $buildScript @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Сборка клиента не удалась.' }
 }
 if (-not (Test-Path -LiteralPath $WgtPath)) {

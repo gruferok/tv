@@ -148,7 +148,20 @@ function makeApp(options) {
 
   var documentStub = {
     readyState: 'loading',
-    getElementById: function (id) { return layer(id); },
+    getElementById: function (id) {
+      /* options.noAvObject — вариант сборки -NoAvObject: элемента плагина нет
+         в разметке, и он не должен «появляться» сам (иначе проверка ленивого
+         создания ничего не докажет). */
+      if (id === 'av-player' && options.noAvObject) {
+        var video = layers['video'];
+        if (!video) { return null; }
+        for (var i = 0; i < video.children.length; i += 1) {
+          if (video.children[i].id === 'av-player') { return video.children[i]; }
+        }
+        return null;
+      }
+      return layer(id);
+    },
     createElement: function (tag) { return new El(tag); },
     createTextNode: function (text) {
       var node = new El('#text');
@@ -595,6 +608,25 @@ if (warm.runTimers) {
     W.boot && W.boot.state() === 'ready' && warm.layer('boot-screen').style.display === 'none',
     'состояние: ' + (W.boot ? W.boot.state() : 'нет'));
 }
+
+/* Вариант сборки -NoAvObject: элемента плагина нет в разметке, плеер обязан
+   создать его сам, иначе AVPlay не найдёт область вывода и кадр не появится. */
+var noObj = makeApp({ server: 'http://127.0.0.1:8000', noAvObject: true });
+noObj.flush();
+noObj.fire('DOMContentLoaded');
+noObj.flush();
+var N = noObj.window.ORC || {};
+var ensured = false;
+try { ensured = !!(N.player && N.player.ensureOutputElement()); } catch (e) { ensured = false; }
+var created = noObj.layer('video').children.filter(function (c) {
+  return c.id === 'av-player';
+});
+check('плеер создаёт элемент <object av-player>, если его нет в разметке',
+  ensured && created.length === 1 && created[0].getAttribute('type') === 'application/avplayer',
+  'элементов: ' + created.length + ', ensureOutputElement=' + ensured);
+check('слой видео показывается только при воспроизведении (#video без класса on)',
+  noObj.layer('video').className === '',
+  'класс: ' + noObj.layer('video').className);
 
 /* Побитый пакет: одного модуля нет в .wgt — раньше это давало чёрный экран. */
 var broken = makeApp({ server: 'http://127.0.0.1:8000', breakModule: 'js/views/home.js' });
