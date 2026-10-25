@@ -220,9 +220,8 @@
         if (!alive) { return []; }
         status = (res && res.status) || null;
         sections = buildSectionsFromHome(res);
-        /* Пустые секции при живом сервере — это не повод идти в резервный путь:
-           причины уже описаны в status.hints, и они точнее клиентских догадок. */
-        if (!sections.length) { return sections; }
+        /* Пустые секции при живом сервере — не повод идти в резервный путь:
+           причины уже описаны в status.hints и они точнее клиентских догадок. */
         return sections;
       }).catch(function () {
         /* Каталог (Sprint 4) ещё не готов — собираем главную из доступных ручек. */
