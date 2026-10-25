@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -75,6 +76,12 @@ func (s *Server) SetRoots(roots []string, excludeGlobs, extensions []string) {
 func (s *Server) Roots() []string { return append([]string(nil), s.cfg.Roots...) }
 
 // Allowed проверяет, что путь находится внутри разрешённого корня.
+//
+// Проверка двухступенчатая: сначала лексическая (Clean + префикс с разделителем —
+// защита от «D:\MoviesOther» при корне «D:\Movies»), затем физическая: симлинки и
+// junction'ы раскрываются. Без второй ступени ссылка внутри разрешённой папки
+// уводила бы за её пределы (junction в Windows умеет создать любой пользователь,
+// и при обычном чтении он неотличим от каталога) — пакет обещает эту защиту.
 func (s *Server) Allowed(path string) bool {
 	if path == "" {
 		return false
@@ -84,14 +91,68 @@ func (s *Server) Allowed(path string) bool {
 		return false
 	}
 	clean := filepath.Clean(abs)
-	// Разрешаем сам корень и всё внутри него. Проверка по префиксу с разделителем
-	// защищает от «D:\MoviesOther» при корне «D:\Movies».
+	if !s.withinRoots(clean) {
+		return false
+	}
+	real := resolvePath(clean)
+	if real == clean {
+		return true
+	}
+	return s.withinRoots(real)
+}
+
+// withinRoots — лексическая проверка «путь внутри одного из корней».
+// Корень тоже проверяется в раскрытом виде: разрешённая папка сама может быть
+// junction'ом (D:\Movies → E:\Films), и путь из листинга придёт уже физическим.
+func (s *Server) withinRoots(clean string) bool {
 	for _, root := range s.cfg.Roots {
-		if clean == root || strings.HasPrefix(clean, root+string(os.PathSeparator)) {
+		if sameOrInside(clean, root) {
+			return true
+		}
+		if real := resolvePath(root); real != root && sameOrInside(clean, real) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameOrInside — путь равен корню или лежит внутри него. На Windows сравнение
+// регистронезависимое: файловая система там не различает «D:\Movies» и «d:\movies».
+func sameOrInside(clean, root string) bool {
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(clean)
+		root = strings.ToLower(root)
+	}
+	return clean == root || strings.HasPrefix(clean, root+string(os.PathSeparator))
+}
+
+// resolvePath раскрывает симлинки и junction'ы. Если путь (или его хвост) ещё не
+// существует, раскрывается ближайший существующий предок, а остаток приклеивается
+// обратно — так проверка работает и для путей, которые только предстоит создать.
+func resolvePath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		if abs, absErr := filepath.Abs(real); absErr == nil {
+			return filepath.Clean(abs)
+		}
+	}
+	dir := path
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return path
+		}
+		if real, err := filepath.EvalSymlinks(parent); err == nil {
+			rel, relErr := filepath.Rel(parent, path)
+			if relErr != nil {
+				return path
+			}
+			if abs, absErr := filepath.Abs(filepath.Join(real, rel)); absErr == nil {
+				return filepath.Clean(abs)
+			}
+			return path
+		}
+		dir = parent
+	}
 }
 
 // IsMediaFile сообщает, относится ли расширение к поддерживаемым.

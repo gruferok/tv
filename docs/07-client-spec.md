@@ -24,7 +24,7 @@
 
 | Ограничение Tizen 3.0 / Chromium M47 | Правило в нашем коде |
 |---|---|
-| Нет `class`, `let/const` в части случаев, стрелок, `async/await`, `?.`, `??`, spread | **пишем ES5-совместимый код**; сборка через Babel (`@babel/preset-env`, targets: `chrome 47`) + esbuild для бандла |
+| Нет `class`, `let/const` в части случаев, стрелок, `async/await`, `?.`, `??`, spread | **пишем ES5-совместимый код**; сборка через Babel (`@babel/preset-env`, targets: `chrome 47`) + esbuild для бандла; гейт `client/tools/lint-es5.js` проверяет **в том числе `client/loader.js`** (первый исполняемый файл) — 34 правила из `es5-banned.json` |
 | Нет CSS-переменных | «тема» — JS подставляет значения в CSS-текст при старте (`theme.js`), один раз |
 | Нет CSS Grid, частично flexbox | layout — `position:absolute` + flexbox с `-webkit-` префиксами; все размеры — в px (ТВ 1080p-tile UI; при 4K-панели интерфейс масштабируется через `@media` или JS-scale) |
 | Нет `<video>`+HLS/4K/HDR (в браузере ТВ) | **всё видео — только AVPlay** (`webapis.avplay`), см. §7 |
@@ -63,6 +63,8 @@ client/
 tools/build-client.ps1    # esbuild (bundle, es5) → babel (chrome 47) → линт-гейт → .wgt
 tools/deploy.ps1          # sdb connect → tizen package/install/run
 tools/test-tvlink.js      # headless-проверка канала «панель ↔ приложение» (node, STUB-модули ORC)
+tools/test-boot.js        # старт приложения: порядок из loader.js, регистрация экранов,
+                         # непустой слой экрана (чёрный экран = провал), ORC.app.key
 tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<метод> с реальными публичными API
                          # (моки test-tvlink такой проверки не делают — см. §9)
 ```
@@ -74,11 +76,14 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 # установка на ТВ (IP в переменной окружения TV_IP либо в tools/tv.env)
 .\tools\deploy.ps1
 ```
-`config.xml` ключевое:
+`config.xml` ключевое (источник правды — `client/config.xml`; `tools/deploy.ps1`
+читает `package`/`id` именно оттуда, чтобы запускать установленное приложение):
 ```xml
 <widget xmlns="http://www.w3.org/ns/widgets" version="0.4.2">
-  <tizen:application id="OrcTv00.App" package="OrcTv00" required_version="3.0"/>
+  <tizen:application id="Jellyfin01.App" package="Jellyfin01" required_version="3.0"/>
   <tizen:privilege name="http://developer.samsung.com/privilege/tv.inputdevice"/>
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>   <!-- XHR к orc -->
+  <tizen:profile name="tv-samsung"/>                              <!-- обязателен: иначе ТВ не запускает .wgt -->
   <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable"/>
   <content src="index.html"/>
   <access origin="*" subdomains="true"/>
@@ -86,6 +91,7 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 </widget>
 ```
 > `allow-navigation` — только адрес orc (адрес задаётся при сборке из `tools/tv.env`), чтобы клиент не «уезжал» на другие домены.
+> Без `<tizen:profile name="tv-samsung"/>` пакет ставится как обычное Tizen-приложение, и Samsung TV его не открывает — снаружи это «чёрный экран после установки».
 
 ---
 
@@ -96,6 +102,10 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 * **Роутер:** `app.go(viewName, params)` — замена содержимого `#layer-view`, сохранение стека (Back возвращает на один экран назад, из корня — выход из приложения с подтверждением).
 * **Фокус-менеджер:** одна активная «фокус-группа»; стрелки двигают фокус по геометрии элементов (не по DOM-порядку); визуальный стиль «фокус» — яркая рамка + увеличение (scale 1.03), анимация 120 мс.
 * **Экраны** регистрируются как фабрики: `{ mount(ctx), unmount(), onKey(code, ev), refresh() }`.
+  Порядок загрузки задаёт `loader.js`: `js/app.js` (роутер и `ORC.app.register`) обязан идти
+  **раньше** экранов, а `boot()` вызывает только загрузчик, после последнего модуля. Нарушение
+  порядка = «Cannot read properties of undefined (reading 'register')» на каждом экране, пустой
+  реестр и чёрный экран на ТВ; стережёт `tools/test-boot.js`.
 * **Глобальные ошибки:** `window.onerror` + обёртка над `webapis.avplay` → сообщение на сервер (`POST /play/{session}/error`, `X-Req-Id`) и тост пользователю.
 * **Выход:** кнопка `Exit`/удержание `Back` → `tizen.application.getCurrentApplication().exit()` (с проверкой, что нет активной сессии, иначе — пауза).
 

@@ -49,12 +49,25 @@ func bearer(r *http.Request) string {
 	if len(h) > len(prefix) && strings.EqualFold(h[:len(prefix)], prefix) {
 		return strings.TrimSpace(h[len(prefix):])
 	}
-	// Веб-морда и AVPlay не всегда умеют заголовки: разрешаем ?token= только для GET,
-	// иначе ссылка на поток/постер не открылась бы на ТВ.
-	if r.Method == http.MethodGet {
+	// AVPlay, <img> и background-image не умеют заголовки: для медиа-путей (поток,
+	// постер, субтитры, Range-файл) разрешаем токен в query. Для остального API —
+	// только заголовок, иначе токен утекает в историю браузера и в Referer
+	// (ревью 10, п.8.2).
+	if r.Method == http.MethodGet && isMediaPath(r.URL.Path) {
 		return strings.TrimSpace(r.URL.Query().Get("token"))
 	}
 	return ""
+}
+
+// isMediaPath — пути, которые открывает сам плеер/WebView, без возможности задать
+// заголовок Authorization.
+func isMediaPath(p string) bool {
+	for _, prefix := range []string{"/api/v1/hls/", "/api/v1/subs/", "/api/v1/art/", "/api/v1/file/"} {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // clientAllowed проверяет, что клиент — из локальной сети (когда включён allowLanOnly).

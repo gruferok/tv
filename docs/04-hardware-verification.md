@@ -109,6 +109,18 @@ ffmpeg -i t_4k_hevc_mp4.mp4 -c copy -f hls -hls_time 4 -hls_segment_type fmp4 \
 
 *Факт:* …  *Вердикт:* …
 
+**Обязательная проверка авторизации (добавлено 25.10.2026 после ревью):** при включённом
+`auth.token` (он включён по умолчанию) открыть фильм и убедиться, что первый же запрос
+сегмента отвечает `200`, а не `401`. Ответ `/play` обязан нести `stream` с `?token=…`.
+Быстрая проверка с ПК:
+
+```powershell
+$s = (Invoke-RestMethod -Uri 'http://192.168.1.10:8000/api/v1/play' -Method Post -Headers @{Authorization='Bearer <токен>'} -ContentType 'application/json' -Body '{"source":{"type":"file","id":"f_1"}}').stream
+(Invoke-WebRequest -Uri $s -Method Head).StatusCode   # ожидается 200, 401 = чёрный экран на ТВ
+```
+
+*Факт:* …  *Вердикт:* …
+
 ---
 
 ## T-5. AVPlay: HLS — TS-сегменты vs fMP4 (+ перемотка)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,7 +35,14 @@ func (s *Server) handleArt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	w.Header().Set("Content-Type", "image/jpeg")
+	// Content-Type по расширению: постеры бывают png/webp, а не только jpeg
+	// (ревью 10, п.3.2). mime.TypeByExtension для webp в старых Go может быть
+	// пустым — тогда честный фолбэк на jpeg.
+	ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	if ct == "" {
+		ct = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", ct)
 	// Постеры неизменяемы: имя содержит идентификатор, содержимое меняется только с новой записью каталога.
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	http.ServeContent(w, r, name, st.ModTime(), f)

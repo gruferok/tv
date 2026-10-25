@@ -1,9 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Манифест приложения или ТВ-клиента orc (docs/07 §3, Sprint 1).
-  Версию и адрес сервера подставляет сборка: tools/build-client.ps1 заменяет
-  __VERSION__ и __ORC_HOST__ (из tools/tv.env). Проверить после сборки:
-  client/dist/package/config.xml.
+  Манифест приложения ТВ-клиента orc (docs/07 §3, Sprint 1).
+
+  Версию и адрес orc подставляет сборка (tools/build-client.ps1): заглушки
+  версии и адреса в манифесте заменяются значениями из -Version и tools/tv.env.
+  ВАЖНО:
+    * <tizen:profile name="tv-samsung"/> обязателен для приложения Samsung TV.
+      Без него .wgt ставится как обычное Tizen-приложение и телевизор его не
+      запускает — снаружи это выглядит как чёрный экран после установки;
+    * id пакета (package) и приложения (tizen:application id) должны совпадать
+      с тем, что запускает tools/deploy.ps1: скрипт читает их именно отсюда,
+      а не из своих значений по умолчанию;
+    * привилегия http://tizen.org/privilege/internet нужна для XHR к orc:
+      без неё WebView блокирует сетевые запросы приложения;
+    * allow-navigation — только адрес orc (задаётся сборкой из tools/tv.env).
+
+  Проверить после сборки: client/dist/package/config.xml — в нём не должно
+  остаться заглушек вместо версии и адреса сервера.
 -->
 <widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
         id="http://orc.local/tv" version="__VERSION__" viewmodes="maximized">
@@ -15,9 +28,12 @@
   <description>Тонкий клиент orc: торренты, файлы, 4K через AVPlay</description>
 
   <tizen:privilege name="http://developer.samsung.com/privilege/tv.inputdevice"/>
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
   <tizen:privilege name="http://tizen.org/privilege/network.get"/>
   <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
   <tizen:privilege name="http://tizen.org/privilege/application.exit"/>
+
+  <tizen:profile name="tv-samsung"/>
 
   <tizen:setting screen-orientation="landscape" context-menu="disable"
                  background-support="disable" encryption="disable" install-location="auto"

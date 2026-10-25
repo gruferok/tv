@@ -250,8 +250,8 @@
           },
           onEnter: function (f) { playTorrentFile(hash, f, f.path || f.name); }
         });
-        list.setItems(files);
         ORC.focus.push(list.group);
+        list.setItems(files);
         ORC.focus.focusFirst();
       },
       unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : 'list-torrent-files'); },

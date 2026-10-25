@@ -282,7 +282,12 @@
     });
     var rows = list.map(function (t) {
       var title = escapeHtml(t.title || t.hash);
-      var hash = String(t.hash || '');
+      /* hash приходит из ответа TorrServer: в атрибут подставляем только
+         экранированным — иначе кавычка в значении закрывает атрибут и даёт
+         произвольный HTML в админ-панели (ревью 10, п.6.1). */
+      var hashRaw = String(t.hash || '');
+      var hash = escapeHtml(hashRaw);
+      var sendPayload = escapeHtml(JSON.stringify({ type: 'torrent', hash: hashRaw, fileId: 0 }));
       return '<tr>' +
         '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hash.slice(0, 16)) + '…</span></td>' +
         '<td>' + escapeHtml(t.state || '') + '</td>' +
@@ -291,8 +296,7 @@
         '<td class="num">' + mbps(t.upBps || 0) + '</td>' +
         '<td class="num">' + (t.seeds || 0) + '</td>' +
         '<td><button data-hash="' + hash + '" class="btn btn-sm btn-danger">удалить</button></td>' +
-        '<td><button class="btn btn-sm tv-send" data-send=\'' +
-          JSON.stringify({ type: 'torrent', hash: hash, fileId: 0 }) + '\'>на ТВ</button></td>' +
+        '<td><button class="btn btn-sm tv-send" data-send=\'' + sendPayload + '\'>на ТВ</button></td>' +
         '</tr>';
     });
     var tbody = $('torrents-table').querySelector('tbody');

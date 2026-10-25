@@ -72,8 +72,8 @@
         onEnter: function (s) { play(s); },
         onKey: function (code, s) { return hotkeys(code, s); }
       });
-      list.setItems(sources);
       ORC.focus.push(list.group);
+      list.setItems(sources);
       ORC.focus.focusFirst();
     }
 

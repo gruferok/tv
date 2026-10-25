@@ -1,5 +1,5 @@
-/* Линт-гейт сборки клиента (docs/07 §2): падает, если в client/js или client/css
- * встретилась конструкция из client/es5-banned.json. Тот же список читает агент C07
+/* Линт-гейт сборки клиента (docs/07 §2): падает, если в client/js, client/css
+ * или client/loader.js встретилась конструкция из client/es5-banned.json. Тот же список читает агент C07
  * харнесса tools/code-review — источник истины один.
  * Запуск: node client/tools/lint-es5.js [каталог]  (по умолчанию — client/) */
 'use strict';
@@ -41,6 +41,10 @@ function walk(dir, exts, acc) {
 function main() {
   var rules = readBanned();
   var files = walk(path.join(ROOT, 'js'), ['.js'], []).concat(walk(path.join(ROOT, 'css'), ['.css'], []));
+  /* loader.js — первый исполняемый файл клиента и раньше был вне гейта: ES6 в нём
+     проходил все проверки и убивал старт на ТВ (ревью 10 от 25.10.2026, п.10.1). */
+  var loader = path.join(ROOT, 'loader.js');
+  if (fs.existsSync(loader)) { files.push(loader); }
   var problems = [];
 
   files.forEach(function (file) {

@@ -264,7 +264,13 @@
         container.appendChild(box);
         list.nodes = [];
         list.nodeByIndex = {};
-        if (list.group) { ORC.focus.setNodes('list-' + opts.id, []); }
+        if (list.group) {
+          /* группа хранит узлы у себя: экран может вызвать setItems() до push()
+             (порядок вызовов в экранах бывает разный), и фокус всё равно найдёт
+             первый элемент. */
+          list.group.nodes = [];
+          ORC.focus.setNodes('list-' + opts.id, []);
+        }
         emptyNode = box;
       }
 
@@ -284,7 +290,10 @@
           list.nodes.push(node);
           list.nodeByIndex[i] = node;
         }
-        if (list.group) { ORC.focus.setNodes('list-' + opts.id, list.nodes); }
+        if (list.group) {
+          list.group.nodes = list.nodes;
+          ORC.focus.setNodes('list-' + opts.id, list.nodes);
+        }
         if (keepFocusIndex !== undefined && list.nodeByIndex[keepFocusIndex]) {
           ORC.focus.focusNode(list.nodeByIndex[keepFocusIndex]);
         }
@@ -320,11 +329,33 @@
         }
       };
 
-      list.setItems = function (items) {
+      /* setItems(items) — заменить данные, сохранив позицию выбора.
+         Раньше здесь стоял list.top = 0 и перерисовка без индекса: автообновление
+         («Загрузки» раз в 3 с, «Сеть») каждый раз возвращало фокус на первую
+         строку, и листать список было невозможно (ревью 10, п.4.1).
+         opts.keepFocus === false — осознанный сброс (смена набора, фильтр). */
+      list.setItems = function (items, opts) {
+        var keepFocus = !(opts && opts.keepFocus === false);
+        /* Позицию сохраняем только если фокус действительно в этом списке:
+           иначе setItems() в фоне перетянул бы фокус из бокового меню. */
+        if (keepFocus && list.group && ORC.focus.currentGroup() !== list.group) { keepFocus = false; }
+        var prev = keepFocus ? list.index() : -1;
         list.items = items || [];
-        list.top = 0;
-        if (!list.items.length) { renderEmpty(); return; }
-        renderWindow();
+        if (!list.items.length) {
+          list.top = 0;
+          renderEmpty();
+          return;
+        }
+        if (prev >= list.items.length) { prev = list.items.length - 1; }
+        if (prev < 0) {
+          list.top = 0;
+          renderWindow();
+          return;
+        }
+        if (prev < list.top || prev >= list.top + windowSize) {
+          list.top = Math.max(0, Math.min(prev, list.items.length - windowSize));
+        }
+        renderWindow(prev);
       };
 
       list.setEmpty = function (message) {

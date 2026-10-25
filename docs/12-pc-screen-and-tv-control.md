@@ -291,7 +291,7 @@ XHR с таймаутами, `docs/07` §9). Панель опрашивает �
 `internal/tvctl`: `ws://<ТВ>:8001` либо `wss://<ТВ>:8002` с токеном (2016+ — 8001, 2018+ — 8002;
 для 2017 M-серии пробуем оба, T-25) [12],
 [13], [14].
-Ключи, курсор, запуск приложений по id (`OrcTv00.App` — точный id сверяем на ТВ, T-25; `org.tizen.browser`), `ms.browser` (URL в
+Ключи, курсор, запуск приложений по id (`Jellyfin01.App` — точный id сверяем на ТВ, T-25; `org.tizen.browser`), `ms.browser` (URL в
 ТВ-браузере), device-info, Wake-on-LAN. Токен — в конфиге, паринг одноразовый («Разрешить» на ТВ).
 CEC-адаптер не покупаем: сначала проверяем WS-remote на железе.
 
@@ -343,7 +343,7 @@ CEC-адаптер не покупаем: сначала проверяем WS-r
   },
   "tv": {
     "ip": "192.168.1.60", "port": 8001, "token": "",
-    "mac": "", "appId": "OrcTv00.App", "browserAppId": "org.tizen.browser",
+    "mac": "", "appId": "Jellyfin01.App", "browserAppId": "org.tizen.browser",
     "keyDelayMs": 120
   },
   "tvlink": { "longPollSec": 30, "stateHz": 1, "commandTtlSec": 300 }

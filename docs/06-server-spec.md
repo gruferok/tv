@@ -87,8 +87,10 @@ web/                       # веб-морда (статика, вшита че�
   // ТВ как управляемое устройство (docs/12 §5.6): WS-remote 8001 (ws) / 8002 (wss+token),
   // MAC — для Wake-on-LAN, appId — наше приложение (client/config.xml).
   "tv": { "ip": "192.168.1.60", "port": 8001, "token": "", "mac": "",
-          "appId": "OrcTv00.App", "browserAppId": "org.tizen.browser", "keyDelayMs": 120 },
+          "appId": "Jellyfin01.App", "browserAppId": "org.tizen.browser", "keyDelayMs": 120 },
   // канал «панель ↔ приложение» (docs/12 §5.4, ADR-14): long-poll команд и частота состояния
+  // stateHz пока не читается кодом (клиент публикует 1 Гц, панель опрашивает 1 Гц) —
+  // поле оставлено как зарезервированное, см. ревью 10 от 25.10.2026, п.9.2
   "tvlink": { "longPollSec": 30, "stateHz": 1, "commandTtlSec": 300 }
 }
 ```

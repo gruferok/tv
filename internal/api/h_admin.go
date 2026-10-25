@@ -79,9 +79,16 @@ func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("ожидается файл с расширением .torrent"))
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(file, 8<<20))
+	// Читаем с запасом +1 байт: так видно, что файл больше лимита, и вместо
+	// молчаливого обрезания (битый .torrent) отдаём 413 (ревью 10, п.3.5).
+	data, err := io.ReadAll(io.LimitReader(file, (8<<20)+1))
 	if err != nil {
 		s.writeError(w, r, errInternal(err))
+		return
+	}
+	if len(data) > 8<<20 {
+		s.writeError(w, r, &apiError{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest,
+			Message: "файл .torrent больше 8 МБ — такой торрент не поддерживается"})
 		return
 	}
 	info, err := s.d.Torrent.AddFile(r.Context(), header.Filename, data)
@@ -109,9 +116,17 @@ func (s *Server) handleFavoritesGet(w http.ResponseWriter, r *http.Request) {
 	if !ok || raw == "" {
 		raw = "[]"
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"items":` + raw + `}`))
+	// Не склеиваем JSON строками: битое значение в setting дало бы клиенту
+	// синтаксически невалидный ответ, а writeJSON ещё и ставит Cache-Control
+	// no-store (docs/08 §1.3). Ревью 10, п.3.3.
+	items := []string{}
+	if err := jsonUnmarshal(raw, &items); err != nil {
+		if s.d.Log != nil {
+			s.d.Log.Warn("избранное в setting не разобралось как JSON-массив", "err", err.Error())
+		}
+		items = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // handleFavoritesSet — POST /api/v1/favorites {mediaId, on}: добавить/убрать из избранного.

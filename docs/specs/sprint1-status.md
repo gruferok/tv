@@ -44,7 +44,7 @@
   `player` (AVPlay-цикл), `subs` (свой оверлей WebVTT), `vkbd` (виртуальная клавиатура), `net` (диагностика);
 * `client/js/views/` — `home`, `files`, `downloads` (+ экран файлов раздачи), `catalog`,
   `search`, `card`, `settings`, `player`;
-* `client/config.xml` (id `OrcTv00.App`, `required_version 3.0`, privilege `tv.inputdevice`,
+* `client/config.xml` (id `Jellyfin01.App`, `required_version 3.0`, privilege `tv.inputdevice`,
   `allow-navigation` подставляет сборка), `client/es5-banned.json` — единственный источник
   запретов, `client/tools/lint-es5.js` — линт-гейт сборки, `client/assets/icon.png` (заглушка-иконка),
   `client/version.json`, `client/package.json`.

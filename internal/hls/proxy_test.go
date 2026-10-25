@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"orc/internal/config"
 )
 
 // contentTypeFor решает, с каким типом отдаём сегмент ТВ. Не тот тип — и плеер
@@ -50,5 +52,75 @@ func TestCountSegmentsMissingDir(t *testing.T) {
 	// пока ffmpeg не создал первый сегмент.
 	if got := countSegments(filepath.Join(t.TempDir(), "no-such-dir")); got != 0 {
 		t.Fatalf("countSegments(несуществующий) = %d, ожидалось 0", got)
+	}
+}
+
+// TestAuthQuery — токен для AVPlay: пусто при выключенной авторизации, ?token=…
+// при включённой, с экранированием (ревью 10 от 25.10.2026: без токена в URL
+// плеер получал 401 и показывал чёрный экран).
+func TestAuthQuery(t *testing.T) {
+	if got := AuthQuery(nil); got != "" {
+		t.Fatalf("AuthQuery(nil) = %q, ожидалось пусто", got)
+	}
+	cfg := &config.Config{}
+	cfg.Auth.Disabled = true
+	if got := AuthQuery(cfg); got != "" {
+		t.Fatalf("при auth.disabled токен не нужен, получено %q", got)
+	}
+	cfg.Auth.Disabled = false
+	cfg.Auth.Token = "abc123"
+	if got := AuthQuery(cfg); got != "?token=abc123" {
+		t.Fatalf("AuthQuery = %q, ожидалось ?token=abc123", got)
+	}
+}
+
+// TestWithAuthKeepsQuery — ссылка из плейлиста может уже иметь query (TorrServer
+// отдаёт ?id=123): токен обязан дописываться через &, а не затирать параметр.
+func TestWithAuthKeepsQuery(t *testing.T) {
+	p := &Proxy{authQuery: "?token=abc"}
+	if got := p.withAuth("seg-1.ts"); got != "seg-1.ts?token=abc" {
+		t.Fatalf("без query = %q", got)
+	}
+	if got := p.withAuth("video.m3u8?id=7"); got != "video.m3u8?id=7&token=abc" {
+		t.Fatalf("с query = %q", got)
+	}
+	off := &Proxy{}
+	if got := off.withAuth("seg-1.ts"); got != "seg-1.ts" {
+		t.Fatalf("без авторизации ссылку менять нельзя, получено %q", got)
+	}
+}
+
+// TestWithAuthAttrs — токен должен попадать и в URI-атрибуты тегов плейлиста:
+// fMP4 живёт в #EXT-X-MAP:URI="init.mp4", и без токена AVPlay получал на нём 401.
+func TestWithAuthAttrs(t *testing.T) {
+	p := &Proxy{authQuery: "?token=abc"}
+	cases := []struct{ in, want string }{
+		{`#EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"`, `#EXT-X-MAP:URI="init.mp4?token=abc",BYTERANGE="100@0"`},
+		{`#EXT-X-KEY:METHOD=AES-128,URI="key.bin"`, `#EXT-X-KEY:METHOD=AES-128,URI="key.bin?token=abc"`},
+		{`#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"`, `#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8?token=abc"`},
+		{`#EXTINF:4.0,`, `#EXTINF:4.0,`},
+		{`#EXT-X-VERSION:3`, `#EXT-X-VERSION:3`},
+	}
+	for _, c := range cases {
+		if got := p.withAuthAttrs(c.in); got != c.want {
+			t.Fatalf("withAuthAttrs(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+	if got := (&Proxy{}).withAuthAttrs(`#EXT-X-MAP:URI="init.mp4"`); got != `#EXT-X-MAP:URI="init.mp4"` {
+		t.Fatalf("без авторизации строку менять нельзя, получено %q", got)
+	}
+}
+
+// TestAuthQueryEscapesToken — токен со спецсимволами обязан экранироваться, иначе
+// подписанный URL развалится на стороне AVPlay (там уже нечего чинить заголовком).
+func TestAuthQueryEscapesToken(t *testing.T) {
+	empty := &config.Config{}
+	if got := AuthQuery(empty); got != "" {
+		t.Fatalf("без токена ожидалась пустая строка, получено %q", got)
+	}
+	on := &config.Config{}
+	on.Auth.Token = "ab+c/d"
+	if got := AuthQuery(on); got != "?token=ab%2Bc%2Fd" {
+		t.Fatalf("AuthQuery = %q, ожидалось экранирование спецсимволов", got)
 	}
 }

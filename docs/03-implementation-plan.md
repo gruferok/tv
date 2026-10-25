@@ -215,7 +215,7 @@ sdb connect 192.168.1.60
 .\tools\build-client.ps1          # esbuild+babel → ES5 бандл → .wgt
 tizen package -t wgt -s TV_CERT -- .\client\dist
 tizen install -n orc-tv.wgt -s 192.168.1.60:26101 -- .\client\dist
-tizen run -p OrcTv00.App -s 192.168.1.60:26101
+tizen run -p Jellyfin01.App -s 192.168.1.60:26101
 .\tools\deploy.ps1                # всё выше одной командой + перезапуск приложения
 ```
 Скрипты `tools/build-client.ps1` / `tools/deploy.ps1` — обязательный артефакт Sprint 1 (иначе разработка встанет). Сборка сервера: `go build -o bin\orc.exe .\cmd\orc`; упаковка релиза — один `.zip` (orc + конфиги + скрипты установки службы).

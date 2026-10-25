@@ -101,10 +101,17 @@
     /* applyFromSettings(settings) — тема из настроек пользователя (размер/фон субтитров). */
     applyFromSettings: function (settings) {
       var s = settings || {};
-      return ORC.theme.apply({
+      /* scale из настроек раньше не доезжал до apply() (мёртвое поле).
+         Передаём только осмысленное значение: DEFAULT_SETTINGS.scale = 1 не должен
+         отменять автоопределение масштаба на 4K-панели. */
+      var opts = {
         subsFontPx: s.subsFontPx || DEFAULTS.subsFontPx,
         subsBg: typeof s.subsBg === 'boolean' ? s.subsBg : DEFAULTS.subsBg
-      });
+      };
+      if (typeof s.scale === 'number' && isFinite(s.scale) && s.scale > 0 && s.scale !== 1) {
+        opts.scale = s.scale;
+      }
+      return ORC.theme.apply(opts);
     },
 
     values: function () { return current; }

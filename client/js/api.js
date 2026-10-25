@@ -263,13 +263,30 @@
       return api.post('/api/v1/play/' + enc(session) + '/error', body || {}, { retries: 0, timeout: 5000 });
     },
 
-    /* art(name) — абсолютный URL постера (кэшируется WebView). */
+    /* art(name) — абсолютный URL постера (кэшируется WebView).
+       background-image не умеет отправить Authorization, поэтому токен идёт в
+       query — иначе при включённой авторизации постеры отдавали 401 и на ТВ
+       оставались пустые места (ревью 10). */
     art: function (name) {
       var v = String(name || '');
       if (!v) { return ''; }
-      if (v.indexOf('http') === 0) { return v; }          /* уже абсолютный адрес */
-      if (v.charAt(0) === '/') { return baseUrl() + v; }  /* путь с сервера: /api/v1/art/… */
-      return baseUrl() + '/api/v1/art/' + enc(v);
+      var url;
+      if (v.indexOf('http') === 0) { url = v; }            /* уже абсолютный адрес */
+      else if (v.charAt(0) === '/') { url = baseUrl() + v; }  /* путь с сервера: /api/v1/art/… */
+      else { url = baseUrl() + '/api/v1/art/' + enc(v); }
+      /* Токен дописываем ТОЛЬКО к своему серверу: абсолютный внешний URL
+         (постер из чужого каталога) получил бы наш токен в query — это утечка.
+         Сравниваем по границе хоста: «http://h:8000» — префикс «http://h:80000»,
+         простого indexOf() мало (тест „не путает свой сервер с похожим префиксом“). */
+      var base = baseUrl() || '';
+      while (base.length > 1 && base.charAt(base.length - 1) === '/') {
+        base = base.slice(0, base.length - 1);
+      }
+      if (!token() || !base || url.indexOf('token=') >= 0) { return url; }
+      if (url.indexOf(base) !== 0) { return url; }
+      var afterBase = url.charAt(base.length);
+      if (afterBase !== '' && afterBase !== '/' && afterBase !== '?') { return url; }
+      return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(token());
     },
 
     /* ---- сеть (Sprint 6, контракт уже есть) ---- */

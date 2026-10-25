@@ -28,6 +28,11 @@ Authorization: Bearer <token>
 * Токен — 32+ hex-символа, генерируется при первом старте orc, хранится в `config/orc.config.json` (поле `auth.token`), вводится один раз в настройках приложения на ТВ (`Settings → Сервер → Токен`).
 * Все эндпоинты кроме `GET /api/v1/health` требуют токен.
 * Неверный токен → `401 AUTH_FAILED`.
+* Медиа-URL (`/api/v1/hls/*`, `/api/v1/subs/*`, `/api/v1/art/*`, `/api/v1/file/*`) принимают токен
+  в query: `?token=<token>`. Причина — AVPlay и WebView не умеют отдавать заголовки для `open()`/`<img>`.
+  Ответ `/play` уже содержит готовые ссылки с токеном (и переписанный плейлист тоже), клиенту
+  достаточно их открыть. Для остальных эндпоинтов токен **только** в `Authorization` — иначе он
+  утекал бы в историю браузера и `Referer`.
 
 ### 1.2 Ошибки
 ```json
@@ -275,7 +280,7 @@ WebVTT (внешний файл, извлечённые из контейнер�
 | Метод | Путь | Назначение |
 |---|---|---|
 | `POST` | `/api/v1/auth/token/rotate` | перегенерировать токен (нужно заново ввести на ТВ) |
-| `GET` | `/api/v1/logs?tail=200&level=…` | хвост логов для админки |
+| `GET` | `/api/v1/logs?tail=200&level=…` | хвост логов для админки: `GET /api/v1/logs` отдаёт `{entries, file}` |
 | `GET` | `/api/v1/config` | конфиг orc без секретов (порты, пути, бюджет битрейта) |
 | `PUT` | `/api/v1/config` | правка «живых» настроек: корни файлов, бюджет битрейта, логи |
 | `POST` | `/api/v1/torrents/upload` | загрузка `.torrent`-файла (multipart) |
@@ -342,7 +347,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 | `GET` | `/api/v1/tv/commands?since=<seq>` | long-poll ≤ `tvlink.longPollSec` (30 с): `{commands:[{seq, key\|action, args, text, holdMs}], seq}`; команда отдаётся сразу, не дожидаясь таймаута | приложение |
 | `POST` | `/api/v1/tv/commands` | `{"key":"up"}` либо `{"action":"play","args":{…}}` либо `{"text":"…"}` (+`holdMs`) → `{seq}`; `key` вместе с `action` — `400` | панель |
 | `POST` | `/api/v1/tv/remote/key` | `{ "key":"KEY_VOLUP", "times":1, "hold":false }` — ключ ТВ-уровня (WS-remote ТВ, порт 8001/8002 ТВ) | панель |
-| `POST` | `/api/v1/tv/remote/app` | `{ "appId":"OrcTv00.App" }` — запустить приложение ТВ (в т.ч. своё) | панель |
+| `POST` | `/api/v1/tv/remote/app` | `{ "appId":"Jellyfin01.App" }` — запустить приложение ТВ (в т.ч. своё) | панель |
 | `POST` | `/api/v1/tv/remote/browser` | `{ "url":"https://…" }` — открыть URL в браузере ТВ | панель |
 | `POST` | `/api/v1/tv/power` | `{ "state":"on"|"off" }` — WOL (on) или `KEY_POWER` (off) | панель |
 | `GET` | `/api/v1/tv/info` | device-info ТВ: модель, версия прошивки, DUID, разрешение (диагностика) | панель |
@@ -395,7 +400,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 | Маршрут | Тело | Что делает |
 |---|---|---|
 | `POST /api/v1/tv/remote/key` | `{key, times?, hold?}` | ключ ТВ (`KEY_VOLUP`, `KEY_POWER`, …). `times` — повторов (1..20, защита от зацикленной панели), `hold: true` — удержание 700 мс |
-| `POST /api/v1/tv/remote/app` | `{appId}` | запустить приложение ТВ по `appId` (`org.tizen.browser`, наш `OrcTv00.App`) |
+| `POST /api/v1/tv/remote/app` | `{appId}` | запустить приложение ТВ по `appId` (`org.tizen.browser`, наш `Jellyfin01.App`) |
 | `POST /api/v1/tv/remote/browser` | `{url}` | открыть адрес в браузере ТВ (схему дополняем до `http://`) |
 | `POST /api/v1/tv/power` | `{state: "on"｜"off"}` | `on` — Wake-on-LAN (нужен `tv.mac`), `off` — `KEY_POWER` |
 | `GET /api/v1/tv/info` | — | device-info ТВ: модель, прошивка, разрешение (диагностика) |

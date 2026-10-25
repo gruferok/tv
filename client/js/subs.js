@@ -17,6 +17,10 @@
   var loadedTo = 0;
   var lastKey = '';
   var selected = null;      /* включённая дорожка — её показывает панель в зеркале ТВ */
+  /* loading — запрос догрузки уже в полёте. Без флага тик 250 мс запускал
+     новый load() на каждом обороте, пока не придёт ответ: те же реплики
+     добавлялись по 2-4 раза (ревью 10 от 25.10.2026, п.1.1). */
+  var loading = false;
 
   function subsLayer() { return document.getElementById('subs-layer'); }
 
@@ -80,9 +84,11 @@
   function tick() {
     if (!getTime || !cues.length) { return; }
     var pos = getTime();
-    /* Сегментная догрузка: подошли к краю окна — просим следующий кусок. */
-    if (trackUrl && (pos > loadedTo - 60) && loadedTo > 0) {
-      load(trackUrl, Math.floor(pos), Math.floor(pos) + WINDOW_SEC, true);
+    /* Сегментная догрузка: подошли к краю окна — просим следующий кусок.
+       Начало — от loadedTo (край загруженного окна), иначе каждый тик снова
+       запрашивал тот же диапазон. Флаг loading не даёт запросам наслаиваться. */
+    if (trackUrl && !loading && loadedTo > 0 && pos > loadedTo - 60) {
+      load(trackUrl, Math.floor(loadedTo), Math.floor(loadedTo) + WINDOW_SEC, true);
     }
     render(activeAt(pos));
   }
@@ -103,6 +109,25 @@
   }
 
   /* load(url, fromSec, toSec, append) — загрузить и распарсить VTT. */
+  /* cueKey — подпись реплики: по ней отсеиваем повторы при догрузке окна. */
+  function cueKey(c) { return c.start + '|' + c.end + '|' + c.text; }
+
+  function mergeCues(base, extra) {
+    var seen = {};
+    var out = [];
+    var i;
+    for (i = 0; i < base.length; i += 1) {
+      var kb = cueKey(base[i]);
+      if (!seen[kb]) { seen[kb] = true; out.push(base[i]); }
+    }
+    for (i = 0; i < extra.length; i += 1) {
+      var ke = cueKey(extra[i]);
+      if (!seen[ke]) { seen[ke] = true; out.push(extra[i]); }
+    }
+    out.sort(function (a, b) { return a.start - b.start; });
+    return out;
+  }
+
   function load(url, fromSec, toSec, append) {
     if (!url) { return Promise.resolve(0); }
     if (!append) {
@@ -111,10 +136,19 @@
       loadedTo = toSec || 0;
     }
     var target = withWindow(append ? trackUrl : url, fromSec, toSec);
-    return ORC.api.text(target).then(function (text) {
+    loading = true;
+    var request;
+    try {
+      request = ORC.api.text(target);
+    } catch (e) {
+      loading = false;
+      ORC.ui.toast('Не удалось загрузить субтитры: ' + ORC.err(e), 'warn');
+      return Promise.resolve(0);
+    }
+    return request.then(function (text) {
       var parsed = parseVTT(text);
       if (append) {
-        cues = cues.concat(parsed);
+        cues = mergeCues(cues, parsed);
         loadedTo = toSec || loadedTo;
       } else {
         cues = parsed;
@@ -125,6 +159,9 @@
     }).catch(function (err) {
       ORC.ui.toast('Не удалось загрузить субтитры: ' + ORC.err(err), 'warn');
       return 0;
+    }).then(function (n) {
+      loading = false;
+      return n;
     });
   }
 
@@ -191,6 +228,7 @@
       selected = null;
       cues = [];
       lastKey = '';
+      loading = false;
       stopTimer();
       var layer = subsLayer();
       if (layer) { ORC.ui.clear(layer); }
