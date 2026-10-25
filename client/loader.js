@@ -36,6 +36,22 @@
   ];
 
   var failed = [];
+  var loaded = [];
+
+  /* Сторож (js/boot-guard.js) может отсутствовать — например, модуль подключён
+     в тестовом стенде без index.html. Тогда все сообщения уходят в console. */
+  function guard() { return (window.ORC && window.ORC.boot) || null; }
+
+  function report(text) {
+    var g = guard();
+    if (g) { g.status(text); }
+  }
+
+  function reportFail(message, where) {
+    var g = guard();
+    if (g) { g.fail(message, where); }
+    if (window.console && console.error) { console.error('orc loader: ' + message); }
+  }
 
   function loadSequential(list, done) {
     var i = 0;
@@ -43,10 +59,16 @@
       if (i >= list.length) { done(); return; }
       var src = list[i];
       i += 1;
+      /* Прогресс виден на экране запуска: если старт замер, по последней строке
+         сразу понятно, на каком модуле (это ответ на «чёрный экран без логов»). */
+      report('модуль ' + i + '/' + list.length + ': ' + src);
       var script = document.createElement('script');
       script.src = src;
       script.async = false;
-      script.onload = next;
+      script.onload = function () {
+        loaded.push(src);
+        next();
+      };
       script.onerror = function () {
         failed.push(src);
         next();
@@ -59,17 +81,26 @@
   ORC.loader = {
     MODULES: MODULES,
     failed: function () { return failed.slice(); },
+    loaded: function () { return loaded.slice(); },
     /* start() — загрузить модули и запустить приложение. */
     start: function () {
       loadSequential(MODULES, function () {
-        if (failed.length && window.console && console.error) {
-          console.error('orc loader: не загрузились модули: ' + failed.join(', '));
+        if (failed.length) {
+          /* Без модуля приложение запускать нельзя: оно упадёт позже и молча.
+             Лучше остановиться и показать, какого файла нет в пакете. */
+          reportFail('не загрузились модули: ' + failed.join(', ') +
+            ' (проверьте состав .wgt: client/js/…)', 'loader');
+          return;
         }
         /* Старт приложения — ровно здесь: все модули и все экраны в памяти. */
-        if (window.ORC && ORC.app && ORC.app.boot) {
+        if (!window.ORC || !ORC.app || !ORC.app.boot) {
+          reportFail('js/app.js не загрузился — приложение не запущено', 'loader');
+          return;
+        }
+        try {
           ORC.app.boot();
-        } else if (window.console && console.error) {
-          console.error('orc loader: js/app.js не загрузился — приложение не запущено');
+        } catch (e) {
+          reportFail(e, 'boot');
         }
       });
     }

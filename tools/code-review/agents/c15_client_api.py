@@ -102,7 +102,10 @@ def scan_file(rel, text, defined):
 
 def run(root):
     out = []
-    files = [rel for rel in js_files(root) if rel.startswith("client/js/")]
+    # loader.js тоже определяет клиентский API (ORC.loader) и лежит вне client/js/:
+    # без него вызовы ORC.loader.* выглядели как «метод не существует».
+    files = [rel for rel in js_files(root)
+             if rel.startswith("client/js/") or rel == "client/loader.js"]
     if not files:
         out.append(finding("info", "client/js/", 0, "Клиентского JS нет",
                            "Проверка внутреннего API включится вместе с клиентом (docs/07 §3).",

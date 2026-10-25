@@ -38,7 +38,10 @@ def run(docs, root):
     for p, t in active.items():
         for m in re.finditer(r"tools[\\/]([A-Za-z0-9_.\-]+\.(?:ps1|sh))", t):
             scripts.setdefault(m.group(1), set()).add(p)
-    canonical = {"build-client.ps1", "deploy.ps1", "install-services.ps1", "net-check.ps1", "backup.ps1"}
+    # Список — из docs/05 §5 (структура tools\). diagnose.ps1 добавлен 25.10.2026:
+    # диагностика «чёрный экран» с ПК, только чтение.
+    canonical = {"build-client.ps1", "deploy.ps1", "diagnose.ps1", "install-services.ps1",
+                 "net-check.ps1", "backup.ps1"}
     for name, where in sorted(scripts.items()):
         if name not in canonical:
             out.append(finding("minor", ", ".join(sorted(where)), 0, f"Скрипт вне канонического набора: {name}",

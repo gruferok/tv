@@ -28,7 +28,15 @@ html, body {
   height: 1080px;
   background-color: #000;
   z-index: 1;
+  /* Слой видео существует всегда (в нём живёт AVPlay), но до начала
+     воспроизведения не показывается. Иначе встроенная поверхность плагина на
+     части прошивок Tizen 3.0 рисуется поверх HTML, и приложение выглядит как
+     чёрный экран, хотя разметка на месте (docs/07 §2.1).
+     Класс on ставит js/player.js непосредственно перед avplay.open(). */
+  visibility: hidden;
 }
+
+#video.on { visibility: visible; }
 
 #av-player {
   width: 1920px;

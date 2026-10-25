@@ -57,7 +57,9 @@
 - [client/tools/test-tvlink.js](client/tools/test-tvlink.js): 13 сценариев канала «панель ↔ ТВ».
 - [docs/specs/black-screen-review-2026-10-24.md](docs/specs/black-screen-review-2026-10-24.md): ревью чёрного экрана на ТВ 24.10.2026 — причины, правки, проверка.
 - [docs/specs/reviews-2026-10-25/00-index.md](docs/specs/reviews-2026-10-25/00-index.md): 10 независимых ревью 25.10.2026 — мандаты, полигоны, найденный блокер авторизации медиа-URL, исправления и открытые пункты.
-- [client/tools/test-boot.js](client/tools/test-boot.js): старт приложения — порядок модулей из loader.js, регистрация всех экранов, непустой слой `#layer-view` (чёрный экран = провал), `ORC.app.key` из панели.
+- [docs/specs/black-screen-2026-10-25-boot-guard.md](docs/specs/black-screen-2026-10-25-boot-guard.md): чёрный экран на ТВ, раунд 3 — статический экран запуска `#boot-screen`, сторож `js/boot-guard.js` (причина на экране), скрытие `#video` до воспроизведения, защита от устаревшего `.wgt`.
+- [tools/diagnose.ps1](tools/diagnose.ps1): диагностика стенда с ПК (только чтение) — orc, порты 8000/8001/8002, правила брандмауэра, `ORC_HOST`, `sdb`, свежесть `.wgt`.
+- [client/tools/test-boot.js](client/tools/test-boot.js): старт приложения (58 проверок) — порядок модулей из loader.js, регистрация всех экранов, непустой слой `#layer-view` (чёрный экран = провал), `ORC.app.key` из панели, экран запуска/сторож boot-guard, битый пакет и недоступный сервер.
 - [client/tools/test-tv-panel.js](client/tools/test-tv-panel.js): панель «ТВ» в морде — зеркало, «сейчас играет», клавиатура-пульт.
 - [client/tools/test-web-app.js](client/tools/test-web-app.js): морда — тосты, занятость кнопок, статусы, фильтр, терминальная строка, лента.
 - [client/tools/test-view-lifecycle.js](client/tools/test-view-lifecycle.js): жизненный цикл экранов клиента — ушедший экран не перерисовывает слой и не трогает фокус.

@@ -45,6 +45,15 @@
   var avplayAvailable = null;
   var currentSource = null;
 
+  /* videoLayer(on) — показывать слой #video только когда есть поток.
+     На старте он скрыт (base.css), иначе поверхность плагина AVPlay на части
+     прошивок Tizen 3.0 перекрывает HTML и приложение выглядит чёрным. */
+  function videoLayer(on) {
+    var layer = document.getElementById('video');
+    if (!layer) { return; }
+    layer.className = on ? 'on' : '';
+  }
+
   /* avplay() — есть ли AVPlay вообще (на ПК в браузере его нет: экран плеера
      сообщит об этом вместо чёрного кадра). */
   function avplay() {
@@ -272,6 +281,8 @@
       }, PREPARE_TIMEOUT_MS);
 
       try {
+        /* Слой показываем ДО open(): к моменту onprepared разметка уже в layout. */
+        videoLayer(true);
         webapis.avplay.open(streamUrl);
         if (webapis.avplay.setDisplayRect) { webapis.avplay.setDisplayRect(0, 0, 1920, 1080); }
         webapis.avplay.setListener(makeListener(function () {
@@ -301,7 +312,7 @@
   /* ---- публичный интерфейс ---- */
 
   function stopAvplay() {
-    if (!avplay()) { return; }
+    if (!avplay()) { videoLayer(false); return; }
     try {
       if (!webapis.avplay.getState || webapis.avplay.getState() !== 'IDLE') {
         webapis.avplay.stop();
@@ -310,6 +321,7 @@
     try {
       if (webapis.avplay.close) { webapis.avplay.close(); }
     } catch (e) { /* нечего закрывать */ }
+    videoLayer(false);
   }
 
   function startSession(source, opts) {
