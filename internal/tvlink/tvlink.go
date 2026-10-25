@@ -16,6 +16,7 @@
 package tvlink
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
