@@ -404,6 +404,43 @@ func TestPreloadStartsEnginePreload(t *testing.T) {
 	}
 }
 
+// TestPreloadWaitsForMetadata — раздача «только в БД»/magnet без метаданных:
+// Preload НЕ должен возвращать ошибку (эндпоинт по контракту — 202
+// «поднимается»), а прогрев обязан дойти до мотора, когда метаданные
+// появятся. Первая версия фикса возвращала ErrNotReady, и ТВ по OK на
+// раздаче «в базе» показывал «Не удалось запустить раздачу» (контрольное
+// ревью 25.10.2026).
+func TestPreloadWaitsForMetadata(t *testing.T) {
+	var calls int32
+	f := &fakeTorrServer{
+		getFn: func(hash string) (string, int) {
+			// Первые два get — метаданные ещё едут (нет file_stats),
+			// дальше раздача поднялась и отдаёт файлы.
+			if atomic.AddInt32(&calls, 1) <= 2 {
+				return `{"hash":"aaa","stat":1,"stat_string":"Torrent getting info"}`, 200
+			}
+			return `{"hash":"aaa","stat":3,"file_stats":[` +
+				`{"id":1,"path":"sample.mkv","length":10},` +
+				`{"id":2,"path":"film.mkv","length":9000}]}`, 200
+		},
+	}
+	c := newFakeClient(t, f)
+	if err := c.Preload(context.Background(), "aaa", 0, 30); err != nil {
+		t.Fatalf("Preload без метаданных: %v, ожидался nil (подъём запущен, прогрев — в фоне)", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for atomic.LoadInt32(&f.streams) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := atomic.LoadInt32(&f.streams); got != 1 {
+		t.Fatalf("отложенный preload не дошёл до мотора: /stream вызван %d раз, ожидался 1", got)
+	}
+	q, _ := f.lastStreamQuery.Load().(string)
+	if !strings.Contains(q, "index=2") {
+		t.Errorf("отложенный preload греет не тот файл: %q, ожидался index=2 (крупнейший)", q)
+	}
+}
+
 // TestStreamFilePassesRange — прямая отдача «смотреть, пока качается»:
 // клиент пробрасывает Range в /play мотора и возвращает поток как есть;
 // неизвестный хэш — ErrNotFound, а не висящий ответ.

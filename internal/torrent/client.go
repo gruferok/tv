@@ -679,12 +679,82 @@ func (c *Client) Preload(ctx context.Context, hash string, fileID, seconds int) 
 		}
 	}
 	if fileID <= 0 {
-		// Метаданных ещё нет: Get выше уже попросил мотор поднять раздачу —
-		// preload станет возможен со следующего вызова.
-		return ErrNotReady
+		// Метаданных ещё нет (раздача «только в БД» или magnet ещё собирает
+		// метаданные): Get выше уже попросил мотор поднять раздачу, а прогрев
+		// догонит её в фоне (preloadWhenReady). Это НЕ ошибка: эндпоинт
+		// preload по контракту отвечает 202 «поднимается и греется», и ТВ по
+		// OK на раздаче «в базе» не должен получать 424 (контрольное ревью
+		// 25.10.2026 — первая версия этого фикса возвращала ErrNotReady).
+		key := strings.ToLower(hash) + "|0"
+		if c.claimPreload(key) {
+			go func() {
+				defer c.releasePreload(key)
+				c.preloadWhenReady(hash)
+			}()
+		}
+		return nil
 	}
 	c.startPreload(hash, fileID)
 	return nil
+}
+
+// preloadWhenReady дожидается метаданных раздачи в фоне и запускает прогрев
+// крупнейшего файла. Общий бюджет — 5 минут: magnet на тихом рое может
+// собирать метаданные дольше одного waitMeta (30 с), а без этого ожидания
+// автопрогрев после добавления просто терялся, и раздача оставалась с
+// нулевой скоростью до первого просмотра.
+func (c *Client) preloadWhenReady(hash string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	for {
+		info, err := c.waitMeta(ctx, hash)
+		if err == nil && len(info.Files) > 0 {
+			fileID := 0
+			var bestSize int64
+			for _, f := range info.Files {
+				if f.ID > 0 && f.Size >= bestSize {
+					bestSize = f.Size
+					fileID = f.ID
+				}
+			}
+			if fileID > 0 {
+				c.startPreload(hash, fileID)
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			if c.lg != nil {
+				c.lg.Debug("preload: метаданные так и не появились, прогрев отложен до просмотра",
+					"hash", hash)
+			}
+			return
+		}
+		// waitMeta упёрся в свои 30 с (ErrNotReady) — повторяем, пока жив
+		// общий бюджет: раздача всё это время поднимается в моторе.
+	}
+}
+
+// claimPreload занимает ключ идущего preload'а («hash|fileID», «hash|0» —
+// ожидание метаданных). false — такой preload уже идёт, второй не нужен.
+// Карта инициализируется лениво, как actLast в shouldActivate: клиент,
+// собранный не через New, не должен падать на nil-map.
+func (c *Client) claimPreload(key string) bool {
+	c.preloadMu.Lock()
+	defer c.preloadMu.Unlock()
+	if c.preloads == nil {
+		c.preloads = make(map[string]bool)
+	}
+	if c.preloads[key] {
+		return false
+	}
+	c.preloads[key] = true
+	return true
+}
+
+func (c *Client) releasePreload(key string) {
+	c.preloadMu.Lock()
+	delete(c.preloads, key)
+	c.preloadMu.Unlock()
 }
 
 // startPreload запускает фоновый preload мотора: GET
@@ -698,20 +768,12 @@ func (c *Client) Preload(ctx context.Context, hash string, fileID, seconds int) 
 // не плодим: второй читатель мотору не нужен.
 func (c *Client) startPreload(hash string, fileID int) {
 	key := strings.ToLower(hash) + "|" + strconv.Itoa(fileID)
-	c.preloadMu.Lock()
-	if c.preloads[key] {
-		c.preloadMu.Unlock()
+	if !c.claimPreload(key) {
 		return
 	}
-	c.preloads[key] = true
-	c.preloadMu.Unlock()
 
 	go func() {
-		defer func() {
-			c.preloadMu.Lock()
-			delete(c.preloads, key)
-			c.preloadMu.Unlock()
-		}()
+		defer c.releasePreload(key)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 		path := fmt.Sprintf("/stream?link=%s&index=%d&preload", url.QueryEscape(hash), fileID)

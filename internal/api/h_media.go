@@ -218,10 +218,12 @@ func (s *Server) handleTorrentsAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 // startPreloadFor запускает фоновый прогрев самого крупного файла раздачи
-// (выбор файла — внутри torrent.Client.Preload). Нет файлов (метаданные ещё
-// не собраны) — нечего греть: подъём и живой список сделают своё позже.
+// (выбор файла — внутри torrent.Client.Preload). Файлов может ещё не быть
+// (magnet с медленными метаданными, ответ 202): клиент сам дождётся их в
+// фоне, поэтому здесь по отсутствию файлов не отказываем — иначе прогрев
+// терялся навсегда и раздача оставалась с нулями (контрольное ревью 25.10).
 func (s *Server) startPreloadFor(ctx context.Context, info torrent.Info) {
-	if s.d.Torrent == nil || info.Hash == "" || len(info.Files) == 0 {
+	if s.d.Torrent == nil || info.Hash == "" {
 		return
 	}
 	if err := s.d.Torrent.Preload(ctx, info.Hash, 0, 60); err != nil && s.d.Log != nil {
