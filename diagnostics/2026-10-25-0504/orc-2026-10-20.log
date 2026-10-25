@@ -1,0 +1,4 @@
+{"time":"2026-10-20T22:26:09.8860561+03:00","level":"INFO","msg":"orc запускается","version":"0.1.0-dev (unknown, unknown)","os":"windows","arch":"amd64","config":"C:\\WORKS\\tv\\config\\orc.config.json"}
+{"time":"2026-10-20T22:26:10.0520262+03:00","level":"INFO","msg":"база готова","path":"C:\\WORKS\\tv\\data\\library.db","schemaVersion":1}
+{"time":"2026-10-20T22:26:10.1318068+03:00","level":"INFO","msg":"HTTP-серверы запущены","api":"0.0.0.0:8000","hls":"0.0.0.0:8001","files":"0.0.0.0:8002","version":"0.1.0-dev (unknown, unknown)"}
+{"time":"2026-10-20T22:28:02.4656759+03:00","level":"INFO","msg":"http","method":"GET","path":"/api/v1/health","status":200,"ms":4,"client":"127.0.0.1"}

@@ -1,0 +1,17 @@
+﻿{
+    "id":  "j_bf4352c9",
+    "kind":  "library_scan",
+    "state":  "done",
+    "progress":  1,
+    "message":  "готово",
+    "startedAt":  "2026-10-25T02:07:13.7044937Z",
+    "finishedAt":  "2026-10-25T02:07:13.7060343Z",
+    "result":  {
+                   "dirs":  8,
+                   "files":  0,
+                   "mode":  "incremental",
+                   "roots":  [
+                                 "C:\\Users\\Miia\\Videos"
+                             ]
+               }
+}
