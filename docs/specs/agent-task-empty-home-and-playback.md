@@ -79,7 +79,13 @@ Test-Path '.\bin\torrserver.exe', '.\bin\ffmpeg.exe', '.\bin\ffprobe.exe' |
 
 ## 3. Собрать сервер из новой ветки
 
+Сначала остановить службу: Windows не даёт перезаписать файл запущенного процесса, и сборка
+упала бы с «Access is denied» / «used by another process».
+
 ```powershell
+if (Get-Service orc -ErrorAction SilentlyContinue) { Stop-Service orc }
+Start-Sleep -Seconds 2
+
 go build -o bin\orc.exe .\cmd\orc 2>&1 | Tee-Object "$run\03-build.txt"
 $LASTEXITCODE
 ```
@@ -105,7 +111,7 @@ curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8090/echo |
 
 ```powershell
 # вариант A — служба уже установлена
-Start-Service torrserver
+if (Get-Service torrserver -ErrorAction SilentlyContinue) { Start-Service torrserver }
 Start-Sleep -Seconds 3
 
 # вариант B — службы нет: поставить её (окно PowerShell «от имени администратора»,
