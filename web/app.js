@@ -337,6 +337,7 @@
           .then(loadTorrents, function (e) { fail('не удалось удалить', e); });
       };
     }
+    if (window.orc && window.orc.bindSend) { window.orc.bindSend(); }
   }
 
   /* ---- журнал клиента ТВ (GET /api/v1/client-log) ----
@@ -407,7 +408,7 @@
         var send = '';
         if (e.type !== 'dir' && e.id) {
           send = ' <button class="btn btn-sm tv-send" data-send=\'' +
-            JSON.stringify({ type: 'file', id: e.id }) + '\'>на ТВ</button>';
+            escapeHtml(JSON.stringify({ type: 'file', id: e.id })) + '\'>на ТВ</button>';
         } else if (e.type !== 'dir' && e.media) {
           send = ' <span class="muted" title="файл ещё не в каталоге — нажмите «Пересканировать»">не в каталоге</span>';
         }
@@ -424,6 +425,7 @@
           if (a) { loadFiles(a.getAttribute('data-path')); }
         };
       }
+      if (window.orc && window.orc.bindSend) { window.orc.bindSend(); }
     }).catch(function (e) { fail('не удалось получить список', e); });
   }
 

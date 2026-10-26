@@ -407,6 +407,17 @@ Promise.resolve()
             env.byId['torrents-tbody'].innerHTML.indexOf('tv-send') >= 0);
     });
   })
+  .then(function () {
+    var bindCalls = 0;
+    var env = makeEnv();
+    env.window.orc.bindSend = function () { bindCalls += 1; };
+    return tick().then(function () {
+      env.byId['torrent-filter'].value = 'дюна';
+      env.byId['torrent-filter'].oninput();
+      check('перерисовка раздач сразу перепривязывает кнопки «на ТВ» (orc.bindSend)',
+            bindCalls > 0, 'вызовов bindSend: ' + bindCalls);
+    });
+  })
 
   /* --- журнал клиента ТВ (POST/GET /api/v1/client-log) --- */
   .then(function () {

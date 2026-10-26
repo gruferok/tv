@@ -9,11 +9,14 @@
   function playerUi() { return document.getElementById('player-ui'); }
 
   /* ORC.playback.start(source, opts) — единая точка запуска просмотра для всех экранов:
-     экраны не знают про AVPlay, они лишь передают источник и параметры. */
+     экраны не знают про AVPlay, они лишь передают источник и параметры.
+     Если плеер уже открыт (next/prev/смена аудио), заменяем экран без роста стека. */
   ORC.playback = {
     start: function (source, opts) {
       opts = opts || {};
-      ORC.app.go('player', {
+      var onPlayer = ORC.app && ORC.app.currentView && ORC.app.currentView() === 'player';
+      var nav = (onPlayer && ORC.app.replace) ? ORC.app.replace : ORC.app.go;
+      nav('player', {
         source: source,
         title: opts.title || '',
         startPositionSec: opts.startPositionSec || 0,

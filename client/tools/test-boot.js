@@ -768,6 +768,21 @@ check('перестроение потока сохраняет дорожку �
   playerSrc.indexOf('playOpts') >= 0 && playerSrc.indexOf('requestPlay(src, at, playOpts') >= 0,
   'иначе после switch_mode сбрасывается выбранная звуковая дорожка');
 
+var tvlinkSrc = fs.readFileSync(path.join(CLIENT, 'js', 'tvlink.js'), 'utf8');
+check('tvlink запускает просмотр через ORC.playback.start (экран player и прозрачный #layer-view)',
+  tvlinkSrc.indexOf('ORC.playback.start(') >= 0,
+  'иначе команда «на ТВ» из веб-панели запускает AVPlay ПОД непрозрачным экраном меню');
+W.app.go('home');
+W.playback.start({ type: 'file', id: 'f_1' }, { title: 'Первая серия' });
+check('ORC.playback.start переводит приложение на экран player с прозрачным слоем',
+  W.app.currentView() === 'player' && warm.layer('layer-view').className.indexOf('transparent') >= 0,
+  'view=' + W.app.currentView() + ', class=' + warm.layer('layer-view').className);
+W.playback.start({ type: 'file', id: 'f_2' }, { title: 'Вторая серия' });
+W.app.back();
+check('повторный ORC.playback.start (next/prev/аудио) заменяет плеер без роста стека (BACK возвращает на home)',
+  W.app.currentView() === 'home',
+  'после BACK экран: ' + W.app.currentView());
+
 /* ---- 8. адрес сервера: сборка (version.json) vs localStorage ---------------
    Жалоба заказчика: «на ТВ только точка» после смены IP ПК и пересборки .wgt.
    Один из механизмов: localStorage (сохраняется при обновлении пакета)

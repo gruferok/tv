@@ -223,6 +223,15 @@
       ORC.focus.focusFirst();
     }
 
+    /* После первого ввода адреса (холодный старт открыл «Настройки» ДО запуска
+       tvlink) или смены токена перезапускаем канал управления, чтобы панель на
+       ПК увидела ТВ сразу, без перезапуска приложения. */
+    function restartTvlink() {
+      if (!ORC.tvlink || !ORC.store.isConfigured()) { return; }
+      if (ORC.tvlink.stop) { ORC.tvlink.stop(); }
+      if (ORC.tvlink.start) { ORC.tvlink.start(); }
+    }
+
     function editServer() {
       ORC.vkbd.open({
         title: 'Адрес сервера orc (например 192.168.1.10:8000)',
@@ -230,6 +239,7 @@
         placeholder: '192.168.1.10:8000',
         onSubmit: function (value) {
           ORC.store.setServer(value, ORC.store.server().token);
+          restartTvlink();
           /* Пустой ввод — это «стереть адрес», а не «оставить как было». */
           ORC.ui.toast(ORC.store.server().url
             ? 'Адрес сохранён: ' + ORC.store.server().url
@@ -245,6 +255,7 @@
         value: ORC.store.server().token,
         onSubmit: function (value) {
           ORC.store.setServer(ORC.store.server().url, String(value).replace(/\s+/g, ''));
+          restartTvlink();
           ORC.ui.toast('Токен сохранён', 'info');
           checkHealth();
           render(document.getElementById('layer-view'));

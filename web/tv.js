@@ -526,6 +526,8 @@
   window.setInterval(bindSendButtons, 1500);
   bindSendButtons();
 
-  /* Мост для морды: кнопки «отправить на ТВ» в списках. */
+  /* Мост для морды: кнопки «отправить на ТВ» в списках привязываются сразу
+     после перерисовки таблицы/списка, без ожидания 1.5-секундного таймера. */
   orc.sendToTv = playSource;
+  orc.bindSend = bindSendButtons;
 }());

@@ -3,6 +3,7 @@ package fsmedia
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"orc/internal/config"
@@ -165,3 +166,35 @@ func TestAllowedAcceptsRootThatIsSymlink(t *testing.T) {
 		t.Fatalf("путь через корень-ссылку отклонён: %s", viaLink)
 	}
 }
+
+// TestSetRootsConcurrent — PUT /api/v1/config вызывает SetRoots на работающем сервере,
+// пока ТВ и морда читают Roots/Allowed/IsMediaFile/List. Гонки данных быть не должно.
+func TestSetRootsConcurrent(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	srv := New(config.Files{Roots: []string{dirA}}, nil, nil)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			srv.SetRoots([]string{dirA, dirB}, []string{"**/sample/**"}, []string{".mkv", ".mp4"})
+			srv.SetRoots([]string{dirA}, nil, nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_ = srv.Roots()
+			_ = srv.Allowed(filepath.Join(dirA, "a.mkv"))
+			_ = srv.IsMediaFile("a.mkv")
+			_, _ = srv.List("", "name")
+		}
+	}()
+	wg.Wait()
+	if got := srv.Roots(); len(got) != 1 || got[0] != filepath.Clean(dirA) {
+		t.Fatalf("Roots() после SetRoots = %v, ожидалось [%s]", got, dirA)
+	}
+}
+

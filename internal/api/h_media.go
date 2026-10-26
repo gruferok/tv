@@ -377,14 +377,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
-		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
-		if err != nil {
-			s.writeError(w, r, err)
-			return
-		}
 		duration := 0.0
 		if item, ierr := s.d.Store.Media.Item(ctx, src.MediaItemID); ierr == nil {
 			duration = float64(item.DurationSec)
+		}
+		plan, err := s.d.Resolver.PlanFile(ctx, src, duration, sourceFromRequest(req))
+		if err != nil {
+			s.writeError(w, r, err)
+			return
 		}
 		session := s.d.Registry.New(playback.Session{
 			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,

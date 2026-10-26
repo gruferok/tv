@@ -1,11 +1,14 @@
 package hls
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"orc/internal/config"
+	"orc/internal/playback"
+	"orc/internal/torrent"
 )
 
 // contentTypeFor решает, с каким типом отдаём сегмент ТВ. Не тот тип — и плеер
@@ -151,3 +154,38 @@ func TestWithAuthFollowsTokenRotation(t *testing.T) {
 		t.Fatalf("URI-атрибут после смены токена: %q", got)
 	}
 }
+
+type fakeRawEngine struct {
+	torrent.Engine
+	paths []string
+}
+
+func (f *fakeRawEngine) FetchRaw(_ context.Context, path string) ([]byte, error) {
+	f.paths = append(f.paths, path)
+	return []byte("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n"), nil
+}
+
+// TestMasterPlaylistPassesFileID — многофайловая раздача (сериал) обязана передавать
+// выбранный FileID в запрос /gst/<hash>/master.m3u8?id=<fileID>, иначе TorrServer
+// всегда отдавал нулевой файл вместо выбранной серии.
+func TestMasterPlaylistPassesFileID(t *testing.T) {
+	eng := &fakeRawEngine{}
+	cfg := &config.Config{}
+	cfg.Auth.Disabled = true
+	p := &Proxy{cfg: cfg, engine: eng}
+
+	sess := &playback.Session{ID: "s_1", SourceType: "torrent", Hash: "abc", FileID: 3}
+	if _, err := p.MasterPlaylist(context.Background(), sess); err != nil {
+		t.Fatalf("MasterPlaylist: %v", err)
+	}
+	if len(eng.paths) != 1 || eng.paths[0] != "/gst/abc/master.m3u8?id=3" {
+		t.Fatalf("FetchRaw пути = %v, ожидалось [/gst/abc/master.m3u8?id=3]", eng.paths)
+	}
+	if _, _, err := p.File(context.Background(), sess, "video.m3u8"); err != nil {
+		t.Fatalf("File(video.m3u8): %v", err)
+	}
+	if len(eng.paths) != 2 || eng.paths[1] != "/gst/abc/video.m3u8?id=3" {
+		t.Fatalf("FetchRaw для варианта = %v, ожидался /gst/abc/video.m3u8?id=3", eng.paths)
+	}
+}
+

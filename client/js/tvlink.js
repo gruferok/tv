@@ -79,6 +79,20 @@
     return args.source;
   }
 
+  /* startPlayback — в живом приложении запускает просмотр через экран плеера
+     (ORC.playback.start монтирует прозрачный #layer-view, панель и субтитры;
+     без этого команда play с ПК запускала AVPlay ПОД непрозрачным экраном меню).
+     В изолированном харнессе без views/player.js зовёт ORC.player.start напрямую. */
+  function startPlayback(source, opts, failMsg) {
+    if (ORC.playback && typeof ORC.playback.start === 'function') {
+      ORC.playback.start(source, opts || {});
+      return;
+    }
+    ORC.player.start(source, opts || {}).catch(function (err) {
+      ORC.ui.toast(ORC.err(err) || failMsg || 'Не удалось начать воспроизведение', 'error');
+    });
+  }
+
   /* applyPlay — начать воспроизведение источника из панели.
      args.source — {type:'file'|'torrent'|'online', …}; args.queue — необязательная
      очередь источников для next/prev (серии сезона, файлы раздачи). */
@@ -97,9 +111,7 @@
       queue = [source];
     }
     var startSec = Number(args.startSec) || 0;
-    ORC.player.start(source, { startPositionSec: startSec }).catch(function (err) {
-      ORC.ui.toast(ORC.err(err) || 'Не удалось начать воспроизведение', 'error');
-    });
+    startPlayback(source, { startPositionSec: startSec }, 'Не удалось начать воспроизведение');
     return true;
   }
 
@@ -121,9 +133,7 @@
       if (same) { idx = i; }
     }
     var next = queue[(idx + step + queue.length) % queue.length];
-    ORC.player.start(next, {}).catch(function (err) {
-      ORC.ui.toast(ORC.err(err) || 'Не удалось переключить', 'error');
-    });
+    startPlayback(next, {}, 'Не удалось переключить');
     return true;
   }
 
@@ -156,9 +166,7 @@
       return false;
     }
     var source = { type: src.type || 'file', id: src.id, hash: src.hash, fileId: src.fileId };
-    ORC.player.start(source, { startPositionSec: pos, audioTrack: idx }).catch(function (err) {
-      ORC.ui.toast(ORC.err(err) || 'Не удалось сменить дорожку', 'error');
-    });
+    startPlayback(source, { startPositionSec: pos, audioTrack: idx }, 'Не удалось сменить дорожку');
     return true;
   }
 

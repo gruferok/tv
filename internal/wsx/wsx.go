@@ -316,15 +316,17 @@ func (c *Conn) readMessage() (byte, []byte, error) {
 		if length < 0 || length > maxFrame {
 			return 0, nil, fmt.Errorf("wsx: кадр %d байт вне допустимого размера", length)
 		}
+		var mask [4]byte
+		if masked { // по RFC 6455 §5.2 ключ маски (4 байта) идёт строго ПЕРЕД данными кадра
+			if _, err := io.ReadFull(c.br, mask[:]); err != nil {
+				return 0, nil, fmt.Errorf("wsx: чтение маски кадра: %w", err)
+			}
+		}
 		payload := make([]byte, length)
 		if _, err := io.ReadFull(c.br, payload); err != nil {
 			return 0, nil, fmt.Errorf("wsx: чтение данных кадра: %w", err)
 		}
-		if masked { // серверные кадры маской не закрываются, но на всякий случай поддержим
-			var mask [4]byte
-			if _, err := io.ReadFull(c.br, mask[:]); err != nil {
-				return 0, nil, fmt.Errorf("wsx: чтение маски кадра: %w", err)
-			}
+		if masked {
 			for i := range payload {
 				payload[i] ^= mask[i%4]
 			}

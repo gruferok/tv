@@ -117,11 +117,19 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	if p.lg != nil {
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
+	// Ключ в супервизоре обязан включать id сессии: при switch_mode (или смене
+	// звуковой дорожки) клиент сначала запрашивает новую сессию /play и лишь
+	// затем останавливает прежнюю. С общим ключом "ffmpeg" супервизор отклонял
+	// второй процесс как «уже запущен».
+	ffPath := p.cfg.Resolve(p.cfg.FFmpeg.Path)
+	if p.cfg.FFmpeg.Path == "" {
+		ffPath, _ = execx.LookPath("ffmpeg")
+	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		Name:    "ffmpeg-" + s.ID,
+		Path:    ffPath,
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
@@ -177,7 +185,11 @@ func (p *Proxy) StopAll() {
 // MasterPlaylist отдаёт мастер-плейлист сессии, переписанный на наши адреса.
 func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte, error) {
 	if s.SourceType == "torrent" && p.engine != nil {
-		raw, err := p.fetchTorrServer(ctx, s.Hash, "master.m3u8")
+		target := "master.m3u8"
+		if s.FileID > 0 {
+			target = fmt.Sprintf("master.m3u8?id=%d", s.FileID)
+		}
+		raw, err := p.fetchTorrServer(ctx, s.Hash, target)
 		if err != nil {
 			return nil, err
 		}
@@ -202,7 +214,11 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 		var raw []byte
 		var err error
 		if s.SourceType == "torrent" && p.engine != nil {
-			raw, err = p.fetchTorrServer(ctx, s.Hash, name)
+			target := name
+			if s.FileID > 0 && !strings.Contains(target, "?") {
+				target = fmt.Sprintf("%s?id=%d", name, s.FileID)
+			}
+			raw, err = p.fetchTorrServer(ctx, s.Hash, target)
 			if err != nil {
 				return nil, "", err
 			}

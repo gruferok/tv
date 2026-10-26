@@ -15,6 +15,7 @@ import re
 import sys
 
 CLIENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'js')
+VIEWS = os.path.join(CLIENT, 'views')
 # loader.js экспортирует ORC.loader и лежит вне client/js — его тоже надо знать,
 # иначе вызов ORC.loader.failed() из boot-guard.js выглядит как опечатка.
 EXTRA_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'loader.js')]
@@ -56,6 +57,8 @@ def main():
     modules = {}
     calls = {}
     files = [os.path.join(CLIENT, fn) for fn in sorted(os.listdir(CLIENT)) if fn.endswith('.js')]
+    if os.path.isdir(VIEWS):
+        files += [os.path.join(VIEWS, fn) for fn in sorted(os.listdir(VIEWS)) if fn.endswith('.js')]
     files += [p for p in EXTRA_FILES if os.path.exists(p)]
     for path in files:
         fn = os.path.basename(path)
