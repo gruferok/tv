@@ -4,7 +4,7 @@
 (function () {
   'use strict';
 
-  var state = { token: '', ports: {}, torrents: [] };
+  var state = { token: '', ports: {}, torrents: [], torrentError: '' };
 
   function $(id) { return document.getElementById(id); }
 
@@ -307,6 +307,7 @@
         '<td class="num">' + mbps(t.downBps || 0) + '</td>' +
         '<td class="num">' + mbps(t.upBps || 0) + '</td>' +
         '<td class="num">' + (t.seeds || 0) + '</td>' +
+        '<td class="num">' + (t.peers || 0) + '</td>' +
         '<td><button data-hash="' + hash + '" class="btn btn-sm btn-danger">удалить</button></td>' +
         '<td><button class="btn btn-sm tv-send" data-send=\'' + sendPayload + '\'>на ТВ</button></td>' +
         '</tr>';
@@ -314,7 +315,8 @@
     var tbody = $('torrents-table').querySelector('tbody');
     if (tbody) {
       tbody.innerHTML = rows.join('') ||
-        '<tr><td colspan="8" class="muted">' + (state.torrents.length ? 'ничего не найдено по фильтру' : 'раздач нет') + '</td></tr>';
+        '<tr><td colspan="9" class="muted">' + (state.torrents.length ? 'ничего не найдено по фильтру' :
+          (state.torrentError ? 'ошибка загрузки раздач: ' + escapeHtml(state.torrentError) : 'раздач нет')) + '</td></tr>';
     }
     var total = $('torrents-total');
     if (total) {
@@ -323,7 +325,8 @@
         down += state.torrents[i].downBps || 0;
         up += state.torrents[i].upBps || 0;
       }
-      total.textContent = 'активных: ' + state.torrents.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up);
+      total.textContent = 'раздач: ' + state.torrents.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up) +
+        (state.torrentError ? ' · ошибка обновления: ' + state.torrentError : '');
       txt('stat-torrents', String(state.torrents.length));
       txt('stat-down', mbps(down));
       buildTicker();
@@ -386,12 +389,16 @@
     return api('/api/v1/torrents').then(function (data) {
       /* docs/08 §4: ответ — массив раздач (итоговые скорости считаем на месте). */
       state.torrents = data && data.length !== undefined ? data : (data.torrents || []);
+      state.torrentError = '';
       renderTorrents();
     }).catch(function (e) {
-      if (e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
-      /* Фоновый опрос (quiet) не тостит каждые 3 с, если orc перезапускается:
-         статус-строка честнее и не забивает экран. */
-      else if (!quiet) { fail('не удалось получить раздачи', e); }
+      state.torrentError = (e && e.message ? e.message : 'неизвестная ошибка') +
+        (e && e.code ? ' (' + e.code + ')' : '');
+      /* Ошибка должна остаться видимой и после короткого тоста: при quiet-поллинге
+         каждые 3 с показываем её в секции раздач и не затираем последний снимок. */
+      renderTorrents();
+      if (e && e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
+      if (!quiet) { fail('не удалось получить раздачи', e); }
     });
   }
 

@@ -177,7 +177,11 @@ func (p *Proxy) StopAll() {
 // MasterPlaylist отдаёт мастер-плейлист сессии, переписанный на наши адреса.
 func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte, error) {
 	if s.SourceType == "torrent" && p.engine != nil {
-		raw, err := p.fetchTorrServer(ctx, s.Hash, "master.m3u8")
+		name, err := torrentMasterPlaylistName(s.FileID)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := p.fetchTorrServer(ctx, s.Hash, name)
 		if err != nil {
 			return nil, err
 		}
@@ -190,6 +194,16 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 		return nil, err
 	}
 	return p.rewritePlaylist(ctx, b, s, ""), nil
+}
+
+// torrentMasterPlaylistName формирует путь GST-плейлиста для выбранного
+// TorrServer file ID. TorrServer требует index (либо id/fileID) в query;
+// без него /gst/:hash/master.m3u8 отвечает 400 BAD_SOURCE.
+func torrentMasterPlaylistName(fileID int) (string, error) {
+	if fileID <= 0 {
+		return "", errors.New("hls: не указан файл раздачи для GST-плейлиста")
+	}
+	return "master.m3u8?index=" + strconv.Itoa(fileID), nil
 }
 
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
