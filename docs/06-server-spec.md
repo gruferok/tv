@@ -184,7 +184,7 @@ schema_version(version INT, applied_at TEXT);
 ## 6. HLS-прокси (`internal/hls`)
 
 1. **Сессия** = (source, mode, audioTrack, subs, startPosition, generation). Живёт до `/stop` или 30 с без heartbeat.
-2. **Плейлист** от TorrServer (`/gst/<hash>/master.m3u8`) или от ffmpeg (`-f hls`) переписывается на наши URL; добавляется `#EXT-X-MEDIA` для дорожек/субтитров, если несколько языков.
+2. **Плейлист** от TorrServer (`/gst/<hash>/master.m3u8?index=<fileId>`) или от ffmpeg (`-f hls`) переписывается на наши URL. Для TorrServer обязателен `index` выбранного файла (синонимы upstream: `id`/`fileID`); без него GST возвращает 400. Добавляется `#EXT-X-MEDIA` для дорожек/субтитров, если несколько языков.
 3. **Сегменты**: отдаём по HTTP из кэша сессии (`data/cache/hls/<session>/`), храним последние `hlsCacheSegments` (12 = ~48 с) + не удаляем текущий.
 4. **Keyframe-выравнивание**: для **transcode** задаём `-force_key_frames expr:gte(t,n_forced*4)` + `-hls_time 4` (флаги действуют только при перекодировании). Для **remux** (`-c copy`) границы сегментов берём от существующих keyframe: предварительно сканируем позиции (`ffprobe -show_frames -select_streams v -skip_frame nokey`), режем по ним, либо используем готовые TS-сегменты TorrServer (`/gst/<hash>/...`). Вариант `-hls_flags split_by_time` при `-c copy` даёт «дырявые» границы — применяем только осознанно и проверяем на ТВ (T-5).
 5. **Задержка старта**: сессия считается «прогретой», когда есть первых 2 сегмента; до этого `/play` может вернуть 424 → клиент ждёт.
@@ -202,7 +202,7 @@ schema_version(version INT, applied_at TEXT);
 | список раздач/статистика | `/torrents` (action=list — **голый массив** статусов; скорости/сиды — см. поля ниже) |
 | одна раздача / поднятие из БД | `/torrents` (action=get — **один объект** статуса; неизвестный хэш — HTTP 404) |
 | список файлов/дорожек | метаданные раздачи (action=get, `file_stats`) + **ffprobe по файлу**: `GET /ffp/<hash>/<id>` (есть не во всех сборках — только «лучшее усилие») |
-| HLS-ремукс/транскод | `/gst/<hash>/master.m3u8`, `video.m3u8`, `init.mp4`, `seg/*.m4s`, `subs/*.m3u8`, `/gst/<hash>/heartbeat` |
+| HLS-ремукс/транскод | `/gst/<hash>/master.m3u8?index=<fileId>`, затем `video.m3u8`, `init.mp4`, `seg/*.m4s`, `subs/*.m3u8`, `/gst/<hash>/heartbeat`; `index` обязателен для выбора файла |
 | прямой поток (режим direct) | `GET /play/<hash>/<id>` — мотор качает куски по мере чтения и поддерживает Range; orc проксирует его на `:8002/api/v1/file/<sourceId>`, ТВ по-прежнему ходит только на наши адреса. Работает на штатном TorrServer без GST — это путь «смотреть, пока качается» |
 | preload начала файла | `GET /stream?link=<hash>&index=<id>&preload` — настоящий прогрев кэша мотора (`torr.Preload`, объём = CacheSize × PreloadCache% в настройках TorrServer); запрос долгий, orc держит его в фоне. Запускается при добавлении раздачи, по `POST …/preload` и перед просмотром |
 | удаление | `/torrents` (action=**rem** — мотор + БД + кэш). action=drop удалением НЕ является: только выгружает из памяти, раздача из БД возвращается в список |

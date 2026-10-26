@@ -1,11 +1,14 @@
 package hls
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"orc/internal/config"
+	"orc/internal/playback"
+	"orc/internal/torrent"
 )
 
 // contentTypeFor решает, с каким типом отдаём сегмент ТВ. Не тот тип — и плеер
@@ -52,6 +55,36 @@ func TestCountSegmentsMissingDir(t *testing.T) {
 	// пока ffmpeg не создал первый сегмент.
 	if got := countSegments(filepath.Join(t.TempDir(), "no-such-dir")); got != 0 {
 		t.Fatalf("countSegments(несуществующий) = %d, ожидалось 0", got)
+	}
+}
+
+type rawFetchEngine struct {
+	torrent.Engine
+	path string
+}
+
+func (e *rawFetchEngine) FetchRaw(_ context.Context, path string) ([]byte, error) {
+	e.path = path
+	return []byte("#EXTM3U\nvideo.m3u8\n"), nil
+}
+
+func TestMasterPlaylistPassesTorrentFileID(t *testing.T) {
+	engine := &rawFetchEngine{}
+	p := &Proxy{engine: engine}
+	s := &playback.Session{SourceType: "torrent", Hash: "abc123", FileID: 7}
+	if _, err := p.MasterPlaylist(context.Background(), s); err != nil {
+		t.Fatalf("MasterPlaylist: %v", err)
+	}
+	if want := "/gst/abc123/master.m3u8?index=7"; engine.path != want {
+		t.Fatalf("GST master path = %q, ожидалось %q", engine.path, want)
+	}
+}
+
+func TestTorrentMasterPlaylistNameRequiresFileID(t *testing.T) {
+	for _, id := range []int{0, -1} {
+		if _, err := torrentMasterPlaylistName(id); err == nil {
+			t.Errorf("torrentMasterPlaylistName(%d) обязан отклонять невыбранный файл", id)
+		}
 	}
 }
 

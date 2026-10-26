@@ -57,9 +57,9 @@ var FILES = {
 
 var TORRENTS = [
   { hash: 'aaa111', title: 'Дюна 2', state: 'downloading', progress: 0.5,
-    downBps: 1000000, upBps: 200000, seeds: 4 },
+    downBps: 1000000, upBps: 200000, seeds: 4, peers: 12 },
   { hash: 'bbb222', title: 'Лунный рыцарь', state: 'seeding', progress: 1,
-    downBps: 0, upBps: 3000000, seeds: 9 }
+    downBps: 0, upBps: 3000000, seeds: 9, peers: 3 }
 ];
 
 /* Журнал клиента ТВ: так его отдаёт GET /api/v1/client-log (internal/api/h_clientlog.go).
@@ -145,6 +145,14 @@ function makeEnv(handlers) {
                   authDisabled: false });
     }
     if (p.indexOf('/api/v1/torrents') === 0) {
+      if (handlers.torrentsError) {
+        return Promise.resolve({
+          ok: false, status: 503,
+          json: function () {
+            return Promise.resolve({ error: { code: 'UPSTREAM_DOWN', message: 'TorrServer не отвечает' } });
+          }
+        });
+      }
       if (handlers.evil) { return jsonOk(EVIL_TORRENTS); }
       if (handlers.noTorrents) { return jsonOk([]); }
       if (handlers.inDb) { return jsonOk(INDB_TORRENTS); }
@@ -328,6 +336,17 @@ Promise.resolve()
     });
   })
   .then(function () {
+    var env = makeEnv({ torrentsError: true });
+    return tick().then(function () {
+      check('ошибка списка раздач видна в таблице, а не маскируется под пустой список',
+            env.byId['torrents-tbody'].innerHTML.indexOf('ошибка загрузки раздач') >= 0,
+            env.byId['torrents-tbody'].innerHTML);
+      check('причина/код TorrServer видны в строке состояния раздач',
+            env.byId['torrents-total'].textContent.indexOf('TorrServer не отвечает (UPSTREAM_DOWN)') >= 0,
+            env.byId['torrents-total'].textContent);
+    });
+  })
+  .then(function () {
     var env = makeEnv({ evil: true });
     return tick().then(function () {
       var html = env.byId['ticker-track'].innerHTML;
@@ -400,8 +419,14 @@ Promise.resolve()
       check('скорости пересчитаны в МБ/с',
             env.byId['torrents-tbody'].innerHTML.indexOf('0.95 МБ/с') >= 0,
             env.byId['torrents-tbody'].innerHTML.slice(0, 200));
+      check('число пиров отображается отдельно от сидов',
+            env.byId['torrents-tbody'].innerHTML.indexOf('<td class="num">12</td>') >= 0,
+            env.byId['torrents-tbody'].innerHTML.slice(0, 300));
+      check('заголовок таблицы обозначает столбец пиров',
+            fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'index.html'), 'utf8')
+              .indexOf('<th class="num">Пиры</th>') >= 0);
       check('итог по раздачам посчитан',
-            env.byId['torrents-total'].textContent.indexOf('активных: 2') >= 0,
+            env.byId['torrents-total'].textContent.indexOf('раздач: 2') >= 0,
             env.byId['torrents-total'].textContent);
       check('у раздачи есть кнопка «на ТВ»',
             env.byId['torrents-tbody'].innerHTML.indexOf('tv-send') >= 0);
