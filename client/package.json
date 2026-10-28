@@ -6,6 +6,7 @@
   "comment": "Зависимости нужны только на этапе сборки (esbuild + babel + tizen CLI). Сам клиент в рантайме без фреймворков (docs/07 §2).",
   "scripts": {
     "lint:es5": "node tools/lint-es5.js",
+    "test:player-diagnostics": "node tools/test-player-diagnostics.js",
     "bundle": "esbuild loader.js --bundle --outfile=dist/bundle.js --format=iife --target=chrome47",
     "babel": "babel dist/bundle.js --out-file dist/bundle.es5.js --presets @babel/preset-env",
     "build": "npm run bundle && npm run babel && npm run lint:es5"

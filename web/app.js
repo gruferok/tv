@@ -365,7 +365,7 @@
         '<td class="mono">' + escapeHtml(clockText(e.time)) + '</td>' +
         '<td>' + escapeHtml(e.stage || '') + '</td>' +
         '<td>' + escapeHtml(e.message || '') +
-        (e.detail ? '<span class="cell-sub mono">' + escapeHtml(String(e.detail).slice(0, 300)) + '</span>' : '') +
+        (e.detail ? '<span class="cell-sub mono" title="' + escapeHtml(String(e.detail)) + '">' + escapeHtml(String(e.detail).slice(0, 1200)) + '</span>' : '') +
         '</td>' +
         '<td class="mono">' + escapeHtml(e.client || '') + '</td>' +
         '</tr>');

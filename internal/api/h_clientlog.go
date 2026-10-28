@@ -3,9 +3,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	logutil "orc/internal/log"
 )
 
 // clientLogPath — путь журнала ТВ-клиента.
@@ -124,11 +127,11 @@ func (s *Server) handleClientLogPost(w http.ResponseWriter, r *http.Request) {
 	entry := ClientLogEntryDTO{
 		Time:    time.Now().UTC(),
 		Stage:   cutText(req.Stage, 40),
-		Message: cutText(req.Message, 500),
-		Detail:  cutText(req.Detail, clientLogDetail),
+		Message: safeDiagnosticText(cutText(req.Message, 500)),
+		Detail:  safeStoredDiagnosticDetail(cutText(req.Detail, clientLogDetail)),
 		Version: cutText(req.Version, 60),
 		State:   cutText(req.State, 20),
-		Env:     cutText(req.Env, 600),
+		Env:     safeDiagnosticText(cutText(req.Env, 600)),
 		Client:  remoteHost(r),
 	}
 	if entry.Message == "" && entry.Stage == "" && entry.Detail == "" {
@@ -141,8 +144,16 @@ func (s *Server) handleClientLogPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.d.Log != nil {
-		s.d.Log.Warn("сообщение клиента ТВ", "stage", entry.Stage, "state", entry.State,
-			"version", entry.Version, "client", entry.Client, "message", entry.Message)
+		attrs := []any{"stage", entry.Stage, "state", entry.State,
+			"version", entry.Version, "client", entry.Client, "message", safeDiagnosticText(entry.Message)}
+		if detail := safeClientLogDetail(entry.Detail); detail != "" {
+			attrs = append(attrs, "detail", detail)
+		}
+		if strings.Contains(entry.Stage, "error") || strings.Contains(entry.Stage, "failed") || entry.Stage == "fail" {
+			s.d.Log.Warn("сообщение клиента ТВ", attrs...)
+		} else {
+			s.d.Log.Info("сообщение клиента ТВ", attrs...)
+		}
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"stored": true})
 }
@@ -171,6 +182,81 @@ func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
 		"events": []any{},
 		"note":   "живых событий нет; журнал клиента ТВ — " + clientLogPath,
 	})
+}
+
+// Сетевые адреса в диагностике оставляем без query и userinfo: токен может быть
+// частью URL, а клиентские строки не считаются доверенными.
+var diagnosticURLPattern = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
+var diagnosticSecretPattern = regexp.MustCompile(`(?i)(^|[?&\s])(?:token|auth|password|key|secret)=[^&#\s"'<>]*`)
+
+func safeDiagnosticText(text string) string {
+	text = diagnosticURLPattern.ReplaceAllStringFunc(text, func(raw string) string {
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			raw = raw[:i]
+		}
+		if scheme := strings.Index(raw, "://"); scheme >= 0 {
+			hostStart := scheme + 3
+			if at := strings.Index(raw[hostStart:], "@"); at >= 0 {
+				raw = raw[:hostStart] + raw[hostStart+at+1:]
+			}
+		}
+		return raw
+	})
+	return diagnosticSecretPattern.ReplaceAllString(text, "***")
+}
+
+func sanitizeDiagnosticValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = sanitizeDiagnosticValue(item)
+		}
+		return typed
+	case []any:
+		for i, item := range typed {
+			typed[i] = sanitizeDiagnosticValue(item)
+		}
+		return typed
+	case string:
+		return safeDiagnosticText(typed)
+	default:
+		return value
+	}
+}
+
+// safeStoredDiagnosticDetail сохраняет обычные boot-подробности как текст, но
+// рекурсивно редактирует секреты в JSON-деталях.
+func safeStoredDiagnosticDetail(detail string) string {
+	detail = safeDiagnosticText(detail)
+	if json.Valid([]byte(detail)) {
+		return safeClientLogDetail(detail)
+	}
+	return detail
+}
+
+// safeClientLogDetail возвращает только безопасный JSON для постоянного журнала.
+func safeClientLogDetail(detail string) string {
+	raw := []byte(strings.TrimSpace(detail))
+	if len(raw) == 0 || !json.Valid(raw) {
+		return ""
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	clean, err := json.Marshal(sanitizeDiagnosticValue(value))
+	if err != nil {
+		return ""
+	}
+	return string(logutil.RedactJSON(clean))
+}
+
+func safeDiagnosticJSON(value any) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return ""
+	}
+	return safeClientLogDetail(string(raw))
 }
 
 // cutText обрезает строку до n символов, не разрезая UTF-8 посередине.
