@@ -221,7 +221,7 @@ Authorization: Bearer <token>
 ```
 ```json
 // ответ 200
-{ "session":"s_7f3a", "mode":"remux",
+{ "session":"s_7f3a", "mode":"remux", "fileId":2,
   "stream":"http://192.168.1.10:8001/api/v1/hls/s_7f3a/master.m3u8",
   "durationSec":9300, "startPositionSec":1420, "reason":"audio dts→aac",
   "audio":[ {"idx":0,"lang":"rus","codec":"dts","channels":6,"chosen":false},
@@ -230,6 +230,7 @@ Authorization: Bearer <token>
   "files":[ {"id":2,"path":"Dune.2021.2160p.mkv"} ] }
 ```
 Поведение:
+* В ответе на torrent `fileId` — фактически выбранный сервером файл (в том числе если клиент не указал файл и сервер выбрал самый крупный); при file-пути поле опускается.
 * `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS). Для торрента `direct` — тот же адрес `:8002/api/v1/file/<sourceId>`: orc проксирует Range-запросы ТВ в `GET /play/<hash>/<id>` TorrServer, который докачивает куски по мере чтения — фильм смотрится, пока качается, GST для этого режима не нужен. `remux`/`transcode` торрента по-прежнему идут через HLS/GST (§7 док. 06); при запросе master-плейлиста orc передаёт `index=<fileId>` выбранного файла.
 * Если первых кусков ещё нет — сервер держит запрос до `playTimeoutSec` (по умолчанию 20 с), затем `424 SOURCE_NOT_READY` (клиент показывает «Подготавливаю поток…» и повторяет).
 * `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах).
@@ -390,7 +391,7 @@ WebVTT (внешний файл, извлечённые из контейнер�
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| `POST` | `/api/v1/client-log` | клиент ТВ присылает стадию запуска, этап AVPlay или причину ошибки: `{stage, message, detail, version, state, env}` → `202 {stored:true}`; при превышении частоты — `202 {stored:false, reason}` (для клиента это не ошибка). Стадии `player-plan`, `player-open`, `player-prepared`, `player-buffer`, `player-error`, `player-prepare-failed` содержат JSON-контекст (режим, reason, состояние AVPlay, elapsed/timeout); URL всегда без query-токена. JSON-детали попадают также в дневной журнал orc с рекурсивной маскировкой секретных ключей. |
+| `POST` | `/api/v1/client-log` | клиент ТВ присылает стадию запуска, этап AVPlay или причину ошибки: `{stage, message, detail, version, state, env}` → `202 {stored:true}`; при превышении частоты — `202 {stored:false, reason}` (для клиента это не ошибка). Стадии `player-plan`, `player-open`, `player-prepared`, `player-play`, `player-first-playtime`, `player-buffer`, `player-error`, `player-prepare-failed` содержат JSON-контекст (source/hash, выбранный fileId, режим/reason, состояние AVPlay, результат prepare callback, elapsed/timeout); URL всегда без query-токена. JSON-детали попадают также в дневной журнал orc с рекурсивной маскировкой секретных ключей. |
 | `GET` | `/api/v1/client-log` | последние 50 сообщений: `{entries: [{time, stage, message, detail, version, state, env, client}], lastAt}` — читает веб-морда (раздел «Клиент ТВ») и оператор |
 | `GET` | `/api/v1/ws/events` | **совместимость**: сборки клиента ≤1.0.0 опрашивают этот путь и получали `404` каждые 3–5 с (~8 800 строк в журнале orc за сутки). Отдаётся `200 {events: [], note}`; маршрут удаляется, когда все сборки обновятся |
 
