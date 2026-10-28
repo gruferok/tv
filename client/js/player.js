@@ -1,5 +1,5 @@
 /* js/player.js — обёртка над webapis.avplay (docs/07 §7).
-   Жизненный цикл: POST /play → open → setListener → prepareAsync → onprepared →
+   Жизненный цикл: POST /play → open → setListener → prepareAsync(success,error) →
    setCurrentTime(start) → play; heartbeat каждые 10 с; seek только с ожиданием
    oncurrentplaytime; смена режима — это stop() → новый /play → open() (AVPlay
    не меняет кодек/поток на лету). */
@@ -54,6 +54,7 @@
   var prepareTimer = null;
   var avplayAvailable = null;
   var currentSource = null;
+  var resolvedFileID = 0;
   var playOpts = null;        /* дорожка/субтитры исходного запроса — переживают switchMode */
   var switchCount = 0;
   var lastSwitchAt = 0;
@@ -133,7 +134,7 @@
      URL очищается от query: AVPlay получает токен в query-параметре. */
   function safeStreamUrl(url) {
     return String(url || '').split('#')[0].split('?')[0]
-      .replace(/^(https?:\/\/)[^\/@]+@/i, '$1').substring(0, 300);
+      .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/@]+@/i, '$1').substring(0, 300);
   }
 
   function safeDiagnosticText(value) {
@@ -146,7 +147,9 @@
     var details = {
       session: session || '',
       sourceType: currentSource && currentSource.type ? currentSource.type : '',
-      fileId: currentSource && currentSource.fileId ? currentSource.fileId : 0,
+      sourceHash: currentSource && currentSource.hash ? currentSource.hash : '',
+      sourceId: currentSource && currentSource.id ? currentSource.id : '',
+      fileId: resolvedFileID || (currentSource && currentSource.fileId) || 0,
       mode: plan && plan.mode ? plan.mode : '',
       reason: plan && plan.reason ? plan.reason : '',
       stream: plan && plan.stream ? safeStreamUrl(plan.stream) : '',
@@ -183,18 +186,27 @@
 
   /* ---- AVPlay-события ---- */
 
-  function makeListener(onPrepared, onFailed) {
-    return {
-      onprepared: function () {
-        if (onPrepared) { onPrepared(); }
-      },
-      onbufferingstart: function () {
-        if (!buffering) {
-          playbackDiagnostic('player-buffer', 'AVPlay начал буферизацию', {
-            avplayState: currentAvplayState(), positionSec: position
-          });
+  function makeListener(onFailed, isPrepared, onFirstPlaytime, preparationContext) {
+    function detailsWithContext(extra) {
+      var details = preparationContext ? preparationContext() : {};
+      var key;
+      if (extra) {
+        for (key in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, key)) { details[key] = extra[key]; }
         }
+      }
+      return details;
+    }
+
+    return {
+      onbufferingstart: function () {
+        var began = !buffering;
         buffering = true;
+        if (began) {
+          playbackDiagnostic('player-buffer', 'AVPlay начал буферизацию', detailsWithContext({
+            avplayState: currentAvplayState(), positionSec: position
+          }));
+        }
         setState('buffering');
         emit('buffer', { percent: 0 });
       },
@@ -202,15 +214,18 @@
         emit('buffer', { percent: percent || 0 });
       },
       onbufferingcomplete: function () {
-        playbackDiagnostic('player-buffer', 'AVPlay завершил буферизацию', {
+        playbackDiagnostic('player-buffer', 'AVPlay завершил буферизацию', detailsWithContext({
           avplayState: currentAvplayState(), positionSec: position
-        });
+        }));
         buffering = false;
-        if (state === 'buffering') { setState('playing'); }
-        emit('buffer', { percent: 100 });
+        /* Tizen может сообщить buffer complete до prepareAsync success. Пока
+           success-callback не пришёл, READY ещё не означает, что play запущен. */
+        if (state === 'buffering' && isPrepared && isPrepared()) { setState('playing'); }
+        emit('buffer', { percent: isPrepared && isPrepared() ? 100 : 0 });
       },
       oncurrentplaytime: function (ms) {
         position = (ms || 0) / 1000;
+        if (onFirstPlaytime) { onFirstPlaytime(); }
         if (seekWaiter) { seekWaiter(position); }
         /* на экране обновляем прогресс не чаще 1 Гц — экономим CPU ТВ */
         if (nowMs() - lastTimeTick > 1000) {
@@ -227,18 +242,18 @@
       },
       onerror: function (err) {
         if (!session && state === 'error') { return; }
-        var code = err && err.name ? err.name : 'PLAYER_ERROR_UNKNOWN';
+        var code = safeDiagnosticText(err && err.name ? err.name : 'PLAYER_ERROR_UNKNOWN');
         var avplayMessage = safeDiagnosticText(err && err.message ? err.message : '');
         var message = humanError(code, avplayMessage);
         var failedSession = session;
-        var details = {
+        var details = detailsWithContext({
           mode: plan ? plan.mode : '',
           reason: plan ? plan.reason : '',
           stream: plan && plan.stream ? safeStreamUrl(plan.stream) : '',
           positionSec: position,
           avplayState: currentAvplayState(),
           avplayMessage: avplayMessage
-        };
+        });
         playbackDiagnostic('player-error', 'AVPlay: ' + message, details);
         /* Отчёты отправляем ДО обнуления session. Затем обязательно гасим поток:
            иначе AVPlay продолжал играть (часто только звуком) за экраном ошибки. */
@@ -365,12 +380,17 @@
       emit('error', { code: 'NO_AVPLAY', message: 'AVPlay недоступен', position: startPositionSec || 0 });
       return Promise.reject(new ORC.api.ApiError(0, 'NO_AVPLAY', 'AVPlay недоступен'));
     }
+    buffering = false;
     return new Promise(function (resolve, reject) {
       var finished = false;
+      var prepared = false;
+      var firstPlaytimeReported = false;
       var startedAt = nowMs();
       var timeout = timeoutMs || PREPARE_TIMEOUT_MS;
       function fail(message, code) {
         if (finished) { return; }
+        message = safeDiagnosticText(message);
+        code = safeDiagnosticText(code || 'PLAYER_PREPARE_FAILED');
         finished = true;
         if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
         /* Не оставляем подготовительную сессию без heartbeat до серверного reap.
@@ -380,6 +400,8 @@
           errorCode: code || 'PLAYER_PREPARE_FAILED',
           elapsedMs: nowMs() - startedAt,
           timeoutMs: timeout,
+          prepareCallbackReceived: prepared,
+          buffering: buffering,
           avplayState: stateAtFail,
           stream: safeStreamUrl(streamUrl)
         };
@@ -403,12 +425,57 @@
         reject(new Error(message));
       }
 
+      function onPrepared() {
+        if (finished) { return; }
+        playbackDiagnostic('player-prepared', 'AVPlay подготовил поток', {
+          elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
+        });
+        try {
+          prepared = true;
+          if (startPositionSec > 0) {
+            webapis.avplay.setCurrentTime(Math.floor(startPositionSec * 1000));
+          }
+          webapis.avplay.play();
+          setState('playing');
+          playbackDiagnostic('player-play', 'Вызван AVPlay play()', {
+            elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
+          });
+        } catch (e) {
+          fail('AVPlay play: ' + e.message, 'PLAYER_PLAY_FAILED');
+          return;
+        }
+        finished = true;
+        if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+        resolve(true);
+      }
+
+      function onFirstPlaytime() {
+        if (!prepared || firstPlaytimeReported) { return; }
+        firstPlaytimeReported = true;
+        playbackDiagnostic('player-first-playtime', 'AVPlay передал время воспроизведения', {
+          elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
+        });
+      }
+
+      function onPrepareError(error) {
+        var code = error && error.name ? error.name : 'AVPLAY_PREPARE_FAILED';
+        var message = error && error.message ? error.message : (typeof error === 'string' ? error : 'подготовка отклонена');
+        fail('AVPlay prepareAsync: ' + safeDiagnosticText(message), code);
+      }
+
+      function onAvplayFailed(error) {
+        if (finished) { return; }
+        finished = true;
+        if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+        reject(error);
+      }
+
       prepareTimer = window.setTimeout(function () {
         fail('AVPlay не подготовил поток за ' + (timeout / 1000) + ' с', 'AVPLAY_PREPARE_TIMEOUT');
       }, timeout);
 
       try {
-        /* Слой показываем ДО open(): к моменту onprepared разметка уже в layout.
+        /* Слой показываем ДО open(): к моменту success-callback разметка уже в layout.
            Если элемент плагина не попал в разметку (вариант -NoAvObject) —
            создаём его здесь, чтобы AVPlay нашёл область вывода. */
         ensurePlayerObject();
@@ -419,32 +486,17 @@
         });
         webapis.avplay.open(streamUrl);
         if (webapis.avplay.setDisplayRect) { webapis.avplay.setDisplayRect(0, 0, 1920, 1080); }
-        webapis.avplay.setListener(makeListener(function () {
-          if (finished) { return; }
-          playbackDiagnostic('player-prepared', 'AVPlay подготовил поток', {
-            elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
-          });
-          try {
-            if (startPositionSec > 0) {
-              webapis.avplay.setCurrentTime(Math.floor(startPositionSec * 1000));
-            }
-            webapis.avplay.play();
-            setState('playing');
-          } catch (e) {
-            fail('AVPlay play: ' + e.message, 'PLAYER_PLAY_FAILED');
-            return;
-          }
-          finished = true;
-          if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
-          resolve(true);
-        }, function (error) {
-          if (finished) { return; }
-          finished = true;
-          if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
-          reject(error);
+        webapis.avplay.setListener(makeListener(onAvplayFailed, function () { return prepared; }, onFirstPlaytime, function () {
+          return {
+            elapsedMs: nowMs() - startedAt,
+            timeoutMs: timeout,
+            prepareCallbackReceived: prepared,
+            buffering: buffering
+          };
         }));
-        /* prepareAsync() запускает подготовку; onprepared придёт в слушатель выше. */
-        webapis.avplay.prepareAsync();
+        /* В Tizen prepareAsync принимает success/error callbacks. onprepared —
+           не событие setListener; ожидание его оставляло плеер в READY до timeout. */
+        webapis.avplay.prepareAsync(onPrepared, onPrepareError);
       } catch (e) {
         fail('AVPlay: ' + e.message);
       }
@@ -469,6 +521,7 @@
   function startSession(source, opts) {
     opts = opts || {};
     currentSource = source;
+    resolvedFileID = source && source.fileId ? source.fileId : 0;
     /* Новый запрос пользователя — начинаем счётчик перестроек заново. */
     switchCount = 0;
     lastSwitchAt = 0;
@@ -488,6 +541,7 @@
       }
       plan = res;
       session = res.session;
+      resolvedFileID = res.fileId || (source && source.fileId) || 0;
       duration = res.durationSec || 0;
       position = res.startPositionSec || resumeFrom;
       if (ORC.subs && res.subs) { ORC.subs.attach(res.session, res.subs); }
@@ -537,6 +591,7 @@
     return requestPlay(src, at, playOpts || {}).then(function (res) {
       plan = res;
       session = res.session;
+      resolvedFileID = res.fileId || (src && src.fileId) || 0;
       duration = res.durationSec || 0;
       position = res.startPositionSec || at;
       playbackDiagnostic('player-plan', 'Сервер вернул план после перестроения', {

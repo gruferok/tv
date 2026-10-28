@@ -130,6 +130,7 @@ type PlaySource struct {
 type PlayResponse struct {
 	Session      string         `json:"session"`
 	Mode         string         `json:"mode"`
+	FileID       int            `json:"fileId,omitempty"`
 	Stream       string         `json:"stream"`
 	DurationSec  float64        `json:"durationSec"`
 	StartPositionSec float64    `json:"startPositionSec"`

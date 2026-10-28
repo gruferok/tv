@@ -213,15 +213,19 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 ## 7. Плеер (AVPlay) — жизненный цикл
 
 ```
-1. POST /api/v1/play → {session, stream, mode, durationSec, startPositionSec, audio[], subs[]}
+1. POST /api/v1/play → {session, stream, mode, fileId? (для torrent), durationSec, startPositionSec, audio[], subs[]}
 2. Если mode != direct: показать «Подготавливаю поток…» с прогрессом (индикатор от orc — /jobs/{id} или heartbeat)
 3. webapis.avplay.open(stream); setDisplayRect(0,0,w,h); setListener({...})
-4. prepareAsync() → onprepared → setCurrentTime(startPositionSec*1000) → play()
+4. prepareAsync(onSuccess, onError) → setCurrentTime(startPositionSec*1000) → play(); готовность обрабатываем success-callback, не событием setListener `onprepared`
 5. Каждые 10 с: heartbeat (позиция/буфер/дропы) → возможен action: switch_mode
 6. seek: setCurrentTime() с ожиданием oncurrentplaytime; при ошибке — повтор через 500 мс (до 3 раз)
 7. switch_mode: stop() → POST /play (та же позиция) → open(...) → оверлей «Перестраиваю поток…» → play()
 8. stop: POST /play/{session}/stop с позицией; exit: запомнить позицию локально
 ```
+
+`prepareAsync` сообщает готовность через переданный success-callback; `onprepared`
+не является событием `setListener`. На Tizen `onbufferingcomplete` может прийти
+раньше success-callback и сам по себе не означает, что `play()` уже запущен.
 
 **Ограничители перестроения (обязательны).** Каждое `switch_mode` — это полный
 `stop()` + `open()`, то есть перезапуск картинки на ТВ, поэтому совет сервера

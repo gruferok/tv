@@ -76,14 +76,14 @@ func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src st
 	connectionsLog := s.d.Cfg != nil && s.d.Cfg.Log.ConnectionsLog
 	if s.d.Log != nil && connectionsLog {
 		s.d.Log.Info("запрос Range к торрент-файлу",
-			"hash", src.TorrentHash, "fileId", src.FileIndex,
+			"sourceId", src.ID, "hash", src.TorrentHash, "fileId", src.FileIndex,
 			"range", r.Header.Get("Range"), "client", remoteHost(r))
 	}
 	resp, err := s.d.Torrent.StreamFile(r.Context(), src.TorrentHash, src.FileIndex, r.Header)
 	if err != nil {
 		if s.d.Log != nil {
 			s.d.Log.Warn("TorrServer не открыл поток торрента",
-				"hash", src.TorrentHash, "fileId", src.FileIndex,
+				"sourceId", src.ID, "hash", src.TorrentHash, "fileId", src.FileIndex,
 				"range", r.Header.Get("Range"), "client", remoteHost(r), "err", err.Error())
 		}
 		s.writeError(w, r, err)
@@ -100,9 +100,11 @@ func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src st
 	if s.d.Log != nil {
 		if connectionsLog {
 			attrs := []any{
-				"hash", src.TorrentHash, "fileId", src.FileIndex,
+				"sourceId", src.ID, "hash", src.TorrentHash, "fileId", src.FileIndex,
 				"range", r.Header.Get("Range"), "status", resp.StatusCode,
 				"contentType", resp.Header.Get("Content-Type"),
+				"contentRange", resp.Header.Get("Content-Range"),
+				"acceptRanges", resp.Header.Get("Accept-Ranges"),
 				"contentLength", resp.ContentLength, "bytesWritten", written,
 				"ms", time.Since(started).Milliseconds(), "client", remoteHost(r),
 			}
@@ -115,8 +117,8 @@ func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src st
 		} else if copyErr != nil {
 			// Закрытие со стороны ТВ (seek/stop) обычно штатно; сохраняем прежний
 			// тихий диагностический след, даже если подробный access-log выключен.
-			s.d.Log.Debug("стрим торрента оборвался", "hash", src.TorrentHash,
-				"fileId", src.FileIndex, "err", copyErr.Error())
+			s.d.Log.Debug("стрим торрента оборвался", "sourceId", src.ID,
+				"hash", src.TorrentHash, "fileId", src.FileIndex, "err", copyErr.Error())
 		}
 	}
 }
@@ -360,7 +362,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.d.Log.Info("план воспроизведения торрента",
 				"client", remoteHost(r), "hash", info.Hash, "fileId", plan.FileID,
 				"mode", plan.Mode, "reason", plan.Reason,
-				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec,
+				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec, "audioIdx", plan.AudioIdx,
 				"durationSec", plan.Duration,
 				"torrentProgress", info.Progress, "downBps", info.DownBPS,
 				"seeds", info.Seeds, "peers", info.Peers)
@@ -391,9 +393,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			// разбор 25.10.2026).
 			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg))
 			session.State = "playing"
+			s.logPlaybackSession(r, session, plan, sourceID)
 			s.persistPlaybackStart(r, session, plan, sourceID)
 			writeJSON(w, http.StatusOK, PlayResponse{
-				Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+				Session: session.ID, Mode: plan.Mode, FileID: plan.FileID, Stream: session.StreamURL,
 				DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
 				Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
 			})
@@ -405,9 +408,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		s.logPlaybackSession(r, session, plan, sourceID)
 		s.persistPlaybackStart(r, session, plan, sourceID)
 		writeJSON(w, http.StatusOK, PlayResponse{
-			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+			Session: session.ID, Mode: plan.Mode, FileID: plan.FileID, Stream: session.StreamURL,
 			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
 			Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
 		})
@@ -426,7 +430,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.d.Log.Info("план воспроизведения файла",
 				"client", remoteHost(r), "sourceId", src.ID, "mode", plan.Mode,
 				"reason", plan.Reason, "container", src.Container,
-				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec,
+				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec, "audioIdx", plan.AudioIdx,
 				"bitrateKbps", src.BitrateKbps)
 		}
 		duration := 0.0
@@ -442,6 +446,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
 			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg))
 			session.State = "playing"
+			s.logPlaybackSession(r, session, plan, src.ID)
 			s.persistPlaybackStart(r, session, plan, src.ID)
 			writeJSON(w, http.StatusOK, PlayResponse{
 				Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
@@ -455,6 +460,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		s.logPlaybackSession(r, session, plan, src.ID)
 		s.persistPlaybackStart(r, session, plan, src.ID)
 		writeJSON(w, http.StatusOK, PlayResponse{
 			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
@@ -463,6 +469,22 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.writeError(w, r, errBadRequest("source.type должен быть torrent или file"))
 	}
+}
+
+func (s *Server) logPlaybackSession(r *http.Request, session *playback.Session, plan playback.Plan, sourceID string) {
+	if s.d.Log == nil {
+		return
+	}
+	attrs := []any{
+		"session", session.ID, "sourceType", session.SourceType, "sourceId", sourceID,
+		"mode", plan.Mode, "reason", plan.Reason, "durationSec", plan.Duration,
+		"audioIdx", session.AudioIdx, "subsLang", session.SubsLang,
+		"client", remoteHost(r),
+	}
+	if session.SourceType == "torrent" {
+		attrs = append(attrs, "hash", session.Hash, "fileId", session.FileID)
+	}
+	s.d.Log.Info("сессия воспроизведения запущена", attrs...)
 }
 
 func (s *Server) persistPlaybackStart(r *http.Request, session *playback.Session, plan playback.Plan, sourceID string) {

@@ -361,9 +361,14 @@
     var i;
     for (i = entries.length - 1; i >= 0 && rows.length < 20; i -= 1) {
       var e = entries[i] || {};
+      var meta = [];
+      if (e.version) { meta.push('v' + e.version); }
+      if (e.state) { meta.push(e.state); }
       rows.push('<tr>' +
         '<td class="mono">' + escapeHtml(clockText(e.time)) + '</td>' +
-        '<td>' + escapeHtml(e.stage || '') + '</td>' +
+        '<td>' + escapeHtml(e.stage || '') +
+        (meta.length ? '<span class="cell-sub" title="' + escapeHtml(e.env || '') + '">' + escapeHtml(meta.join(' · ')) + '</span>' : '') +
+        '</td>' +
         '<td>' + escapeHtml(e.message || '') +
         (e.detail ? '<span class="cell-sub mono" title="' + escapeHtml(String(e.detail)) + '">' + escapeHtml(String(e.detail).slice(0, 1200)) + '</span>' : '') +
         '</td>' +

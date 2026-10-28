@@ -69,7 +69,8 @@ var CLIENT_LOG = {
   lastAt: '2026-10-25T05:10:00Z',
   entries: [
     { time: '2026-10-25T05:09:58Z', stage: 'fail', message: 'пустой экран: экран не отрисован',
-      detail: 'шаги: модуль 1/20 → boot', client: '192.168.1.60', state: 'failed' },
+      detail: 'шаги: модуль 1/20 → boot', client: '192.168.1.60', state: 'failed',
+      version: '0.4.2', env: 'tizen: есть; UA: Tizen 3.0' },
     { time: '2026-10-25T05:09:55Z', stage: 'boot', message: 'клиент запускается',
       client: '192.168.1.60', state: 'loading' }
   ]
@@ -445,6 +446,8 @@ Promise.resolve()
             html.indexOf('boot') >= 0, html.slice(0, 160));
       check('в журнале виден адрес клиента (ТВ)',
             html.indexOf('192.168.1.60') >= 0, html.slice(0, 160));
+      check('в журнале видна версия клиента',
+            html.indexOf('v0.4.2') >= 0, html.slice(0, 160));
       check('время последнего сообщения показано',
             env.byId['clientlog-age'].textContent.indexOf('последнее') === 0,
             env.byId['clientlog-age'].textContent);

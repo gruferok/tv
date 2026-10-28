@@ -1,5 +1,5 @@
-/* Регрессия: таймаут подготовки торрентного потока оставляет полезный,
-   очищенный от query-токена отчёт и закрывает серверную сессию. */
+/* Регрессия: prepareAsync callback управляет стартом, READY до callback не
+   маскируется под playing, а timeout/ошибки безопасно журналируются и закрывают сессию. */
 var assert = require('assert');
 var fs = require('fs');
 var path = require('path');
@@ -19,7 +19,10 @@ var avplay = {
   open: function (url) { avplay.openedUrl = url; avState = 'OPENING'; },
   setDisplayRect: function () {},
   setListener: function (value) { listener = value; },
-  prepareAsync: function () {},
+  prepareAsync: function (success, error) {
+    avplay.prepareSuccess = success;
+    avplay.prepareError = error;
+  },
   play: function () { avState = 'PLAYING'; },
   pause: function () {},
   stop: function () { avState = 'IDLE'; },
@@ -28,9 +31,10 @@ var avplay = {
   getState: function () { return avState; }
 };
 var api = {
-  play: function () {
+  play: function (request) {
     return Promise.resolve({
       session: 's-test', mode: 'direct', reason: 'torrent source',
+      fileId: request.source.type === 'torrent' ? (request.source.fileId || 1) : undefined,
       stream: 'http://192.168.1.10:8002/api/v1/file/id?token=do-not-log',
       durationSec: 0, startPositionSec: 0
     });
@@ -103,7 +107,7 @@ vm.runInNewContext(source, context, { filename: 'client/js/player.js' });
 assert.ok(/var PREPARE_TIMEOUT_MS = 20000;/.test(source), 'обычный таймаут остаётся 20 секунд');
 assert.ok(/var TORRENT_PREPARE_TIMEOUT_MS = 60000;/.test(source), 'торренту даём до 60 секунд на Range-данные');
 
-var start = ORC.player.start({ type: 'torrent', hash: 'hash-test', fileId: 4 }, {});
+var start = ORC.player.start({ type: 'torrent', hash: 'hash-test', fileId: 0 }, {});
 flush().then(function () {
   var pendingId;
   var pending;
@@ -111,6 +115,11 @@ flush().then(function () {
     if (timers[id].delay === 60000) { pendingId = id; pending = timers[id]; }
   });
   assert.ok(pending, 'для torrent direct установлен увеличенный таймаут');
+  avState = 'READY';
+  listener.onbufferingstart();
+  listener.onbufferingcomplete();
+  assert.strictEqual(ORC.player.state(), 'buffering',
+    'bufferingcomplete до success-callback не должен выдавать подготовку за playing');
   pending.fn();
   return start.then(function () {
     throw new Error('start должен завершиться ошибкой таймаута');
@@ -120,7 +129,12 @@ flush().then(function () {
     assert.ok(report, 'таймаут ушёл в client-log');
     var details = JSON.parse(report.detail);
     assert.strictEqual(details.mode, 'direct');
-    assert.strictEqual(details.avplayState, 'OPENING');
+    assert.strictEqual(details.sourceHash, 'hash-test', 'исходник можно сопоставить с серверным логом');
+    assert.strictEqual(details.fileId, 1, 'лог использует fileId, разрешённый сервером, а не нулевой sentinel клиента');
+    assert.strictEqual(details.prepareCallbackReceived, false, 'таймаут явно отмечает отсутствие callback подготовки');
+    assert.strictEqual(details.buffering, false, 'таймаут фиксирует, завершилась ли буферизация');
+    assert.strictEqual(details.avplayState, 'READY', 'AVPlay уже READY, хотя prepareAsync success не пришёл');
+    assert.strictEqual(details.playerState, 'buffering', 'buffer-complete больше не маскируется под playing');
     assert.strictEqual(details.timeoutMs, 60000);
     assert.ok(details.stream.indexOf('token=') < 0, 'токен отсутствует в URL диагностики');
     assert.strictEqual(playErrors[0].body.code, 'AVPLAY_PREPARE_TIMEOUT');
@@ -148,7 +162,53 @@ flush().then(function () {
         assert.ok(reports.some(function (r) { return r.stage === 'player-error'; }), 'AVPlay error ушёл в client-log');
         assert.strictEqual(JSON.stringify(reports).indexOf('error-secret'), -1, 'query токен из сообщения AVPlay не журналируется');
         assert.strictEqual(JSON.stringify(playErrors).indexOf('error-secret'), -1, 'query токен не уходит в play/error');
-        console.log('Плеер: все проверки диагностики подготовки пройдены');
+
+        var successfulStart = ORC.player.start({ type: 'file', id: 'f-test' }, {});
+        return flush().then(function () {
+          assert.strictEqual(typeof avplay.prepareSuccess, 'function', 'success callback передан в prepareAsync');
+          assert.strictEqual(Object.keys(timers).some(function (id) { return timers[id].delay === 20000; }), true,
+            'обычный файл сохраняет таймаут 20 секунд');
+          avState = 'READY';
+          avplay.prepareSuccess();
+          return successfulStart.then(function () {
+            assert.strictEqual(ORC.player.state(), 'playing', 'успешный callback запускает AVPlay и разрешает start');
+            assert.strictEqual(avState, 'PLAYING');
+            assert.ok(reports.some(function (r) { return r.stage === 'player-prepared'; }), 'готовность AVPlay записана');
+            assert.ok(reports.some(function (r) { return r.stage === 'player-play'; }), 'вызов play записан');
+            listener.oncurrentplaytime(1000);
+            listener.oncurrentplaytime(2000);
+            assert.strictEqual(reports.filter(function (r) { return r.stage === 'player-first-playtime'; }).length, 1,
+              'первое продвижение времени записано один раз');
+            return ORC.player.stop().then(function () {
+              var failedPrepare = ORC.player.start({ type: 'file', id: 'f-bad' }, {});
+              return flush().then(function () {
+                avplay.prepareError({
+                  name: 'PLAYER_ERROR_CONNECTION_FAILED',
+                  message: 'prepare failed: http://user:pass@stream.example.invalid/file?token=prepare-secret'
+                });
+                return failedPrepare.then(function () {
+                  throw new Error('prepareAsync error callback должен отклонить start');
+                }, function (error) {
+                  assert.ok(/prepareAsync/.test(error.message), 'ошибка prepareAsync дошла до вызывающего');
+                  assert.strictEqual(Object.keys(timers).some(function (id) { return timers[id].delay === 20000; }), false,
+                    'prepareAsync error callback очищает таймер');
+                  assert.strictEqual(JSON.stringify(reports).indexOf('prepare-secret'), -1,
+                    'URL credentials/query из prepareAsync error не журналируются');
+                  assert.strictEqual(JSON.stringify(playErrors).indexOf('prepare-secret'), -1,
+                    'секрет из prepareAsync error не уходит в play/error');
+                  var prepareErrorEntry = reports.filter(function (r) { return r.stage === 'player-prepare-failed'; }).pop();
+                  assert.ok(prepareErrorEntry, 'ошибка prepareAsync попала в client-log');
+                  assert.strictEqual(JSON.parse(prepareErrorEntry.detail).prepareCallbackReceived, false,
+                    'ошибка callback подготовки явно отличима от успеха');
+                  assert.strictEqual(JSON.parse(prepareErrorEntry.detail).errorCode, 'PLAYER_ERROR_CONNECTION_FAILED');
+                  assert.strictEqual(JSON.stringify(reports).indexOf('user:pass'), -1,
+                    'userinfo URL не попадает в диагностический журнал');
+                  console.log('Плеер: все проверки диагностики подготовки пройдены');
+                });
+              });
+            });
+          });
+        });
       });
     });
   });
