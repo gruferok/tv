@@ -41,7 +41,7 @@
 
 | Процесс | Порт(ы) | Кто запускает | Автозапуск | Логи |
 |---|---|---|---|---|
-| `orc.exe` | 8000 (API/UI), 8001 (HLS), 8002 (файлы), 53 (DNS, UDP+TCP) | служба Windows | Windows Service (`sc create` / nssm) | `logs/orc-YYYYMMDD.log` (JSON-строки) |
+| `orc.exe` | 8000 (API/UI), 8001 (HLS), 8002 (файлы), 53 (DNS, UDP+TCP) | служба Windows | Windows Service (`sc create` / nssm) | `logs/orc-YYYY-MM-DD.log` (JSON-строки) |
 | `TorrServer.exe` | 8090 (только локально! см. §7) | дочерний процесс orc (с watchdog) | вместе с orc | `logs/torrserver.log` |
 | `sing-box.exe` | TUN-интерфейс, без TCP-портов | дочерний процесс orc | вместе с orc | `logs/core.log` + `logs/connections.jsonl` |
 | `ffmpeg.exe` | — | по запросу | — | `logs/ffmpeg-<job>.log` |

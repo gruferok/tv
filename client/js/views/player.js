@@ -233,7 +233,7 @@
           autoHide(true);
         }).catch(function (err) {
           ORC.ui.spinner(false);
-          if (!alive) { return; }
+          if (!alive || ORC.player.state() === 'error') { return; }
           ORC.ui.modal({
             title: 'Не удалось начать просмотр',
             text: ORC.err(err),

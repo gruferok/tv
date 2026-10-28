@@ -102,28 +102,28 @@ var ErrNotRunning = errors.New("TorrServer не запущен на ПК (127.0.
 
 // FileInfo — файл внутри раздачи (после сопоставления с метаданными).
 type FileInfo struct {
-	ID        int    `json:"id"`
-	Path      string `json:"path"`
-	Size      int64  `json:"size"`
-	VCodec    string `json:"vcodec,omitempty"`
-	ACodec    string `json:"acodec,omitempty"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	BitrateKbps int  `json:"bitrateKbps,omitempty"`
-	DurationSec int  `json:"durationSec,omitempty"`
+	ID          int    `json:"id"`
+	Path        string `json:"path"`
+	Size        int64  `json:"size"`
+	VCodec      string `json:"vcodec,omitempty"`
+	ACodec      string `json:"acodec,omitempty"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"`
+	DurationSec int    `json:"durationSec,omitempty"`
 }
 
 // Info — состояние раздачи.
 type Info struct {
-	Hash     string     `json:"hash"`
-	Title    string     `json:"title"`
-	State    string     `json:"state"`
-	Progress float64    `json:"progress"`
-	DownBPS  int64      `json:"downBps"`
-	UpBPS    int64      `json:"upBps"`
-	Seeds    int        `json:"seeds"`
-	Peers    int        `json:"peers"`
-	Bytes    int64      `json:"bytes"`
+	Hash     string  `json:"hash"`
+	Title    string  `json:"title"`
+	State    string  `json:"state"`
+	Progress float64 `json:"progress"`
+	DownBPS  int64   `json:"downBps"`
+	UpBPS    int64   `json:"upBps"`
+	Seeds    int     `json:"seeds"`
+	Peers    int     `json:"peers"`
+	Bytes    int64   `json:"bytes"`
 	// Stat — числовой статус TorrServer (stat), InDB — раздача лежит только в БД
 	// и не загружена в мотор (stat 5, «Torrent in db»).
 	//
@@ -131,9 +131,9 @@ type Info struct {
 	// и в панели она выглядит «мёртвой», хотя дело не в раздаче, а в том, что мотор
 	// её ещё не поднял (issue 1 прогона 2026-10-25). Клиенту нужно уметь показать
 	// «в базе, не запущена» вместо нулей.
-	Stat     int        `json:"stat"`
-	InDB     bool       `json:"inDb"`
-	Files    []FileInfo `json:"files,omitempty"`
+	Stat  int        `json:"stat"`
+	InDB  bool       `json:"inDb"`
+	Files []FileInfo `json:"files,omitempty"`
 }
 
 // Engine — контракт торрент-мотора (реализуется TorrServer-клиентом).
@@ -180,9 +180,9 @@ type Client struct {
 	streamHC *http.Client
 	lg       *log.Logger
 
-	mu    sync.RWMutex
+	mu     sync.RWMutex
 	lastOK time.Time
-	fails int
+	fails  int
 
 	// actLast — когда последний раз касались раздачи через Get из живого
 	// списка (дроссель listActivateMinInterval, см. activate).
@@ -795,9 +795,17 @@ func (c *Client) startPreload(hash string, fileID int) {
 			return
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, resp.Body)
+		read, readErr := io.Copy(io.Discard, resp.Body)
 		if c.lg != nil {
-			c.lg.Info("preload: завершён", "hash", hash, "fileId", fileID, "status", resp.StatusCode)
+			attrs := []any{"hash", hash, "fileId", fileID, "status", resp.StatusCode, "bytes", read}
+			if readErr != nil {
+				attrs = append(attrs, "err", readErr.Error())
+			}
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices || readErr != nil {
+				c.lg.Warn("preload: ошибка прогрева TorrServer", attrs...)
+			} else {
+				c.lg.Info("preload: прогрев TorrServer завершён", attrs...)
+			}
 		}
 	}()
 }

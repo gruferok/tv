@@ -72,8 +72,20 @@ func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
 // обратно, тело копирует потоком без буферизации. ТВ при этом по-прежнему
 // ходит только на наши адреса, а мотор качает куски по мере чтения.
 func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src store.MediaSource) {
+	started := time.Now()
+	connectionsLog := s.d.Cfg != nil && s.d.Cfg.Log.ConnectionsLog
+	if s.d.Log != nil && connectionsLog {
+		s.d.Log.Info("запрос Range к торрент-файлу",
+			"hash", src.TorrentHash, "fileId", src.FileIndex,
+			"range", r.Header.Get("Range"), "client", remoteHost(r))
+	}
 	resp, err := s.d.Torrent.StreamFile(r.Context(), src.TorrentHash, src.FileIndex, r.Header)
 	if err != nil {
+		if s.d.Log != nil {
+			s.d.Log.Warn("TorrServer не открыл поток торрента",
+				"hash", src.TorrentHash, "fileId", src.FileIndex,
+				"range", r.Header.Get("Range"), "client", remoteHost(r), "err", err.Error())
+		}
 		s.writeError(w, r, err)
 		return
 	}
@@ -84,9 +96,28 @@ func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src st
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil && s.d.Log != nil {
-		// Чаще всего — ТВ закрыл соединение (seek/стоп): не шум выше Debug.
-		s.d.Log.Debug("стрим торрента оборвался", "hash", src.TorrentHash, "fileId", src.FileIndex, "err", err.Error())
+	written, copyErr := io.Copy(w, resp.Body)
+	if s.d.Log != nil {
+		if connectionsLog {
+			attrs := []any{
+				"hash", src.TorrentHash, "fileId", src.FileIndex,
+				"range", r.Header.Get("Range"), "status", resp.StatusCode,
+				"contentType", resp.Header.Get("Content-Type"),
+				"contentLength", resp.ContentLength, "bytesWritten", written,
+				"ms", time.Since(started).Milliseconds(), "client", remoteHost(r),
+			}
+			if copyErr != nil {
+				attrs = append(attrs, "err", copyErr.Error())
+				s.d.Log.Info("передача Range-потока торрента оборвалась", attrs...)
+			} else {
+				s.d.Log.Info("передача Range-потока торрента завершена", attrs...)
+			}
+		} else if copyErr != nil {
+			// Закрытие со стороны ТВ (seek/stop) обычно штатно; сохраняем прежний
+			// тихий диагностический след, даже если подробный access-log выключен.
+			s.d.Log.Debug("стрим торрента оборвался", "hash", src.TorrentHash,
+				"fileId", src.FileIndex, "err", copyErr.Error())
+		}
 	}
 }
 
@@ -325,6 +356,15 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		if s.d.Log != nil {
+			s.d.Log.Info("план воспроизведения торрента",
+				"client", remoteHost(r), "hash", info.Hash, "fileId", plan.FileID,
+				"mode", plan.Mode, "reason", plan.Reason,
+				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec,
+				"durationSec", plan.Duration,
+				"torrentProgress", info.Progress, "downBps", info.DownBPS,
+				"seeds", info.Seeds, "peers", info.Peers)
+		}
 		// Заводим раздачу в каталоге: без media_item_id история и «Продолжить»
 		// отбрасывали торрент-сессии, и экран выглядел пустым (docs/06 §4).
 		mediaID, sourceID := s.registerTorrentSource(ctx, info, plan.FileID)
@@ -381,6 +421,13 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.writeError(w, r, err)
 			return
+		}
+		if s.d.Log != nil {
+			s.d.Log.Info("план воспроизведения файла",
+				"client", remoteHost(r), "sourceId", src.ID, "mode", plan.Mode,
+				"reason", plan.Reason, "container", src.Container,
+				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec,
+				"bitrateKbps", src.BitrateKbps)
 		}
 		duration := 0.0
 		if item, ierr := s.d.Store.Media.Item(ctx, src.MediaItemID); ierr == nil {
@@ -611,10 +658,14 @@ func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.d.Log != nil {
 		// Ошибки плеера — самое ценное для разбора проблем на ТВ, пишем всегда.
-		s.d.Log.Warn("ошибка плеера на ТВ", "session", sessionID, "code", req.Code, "msg", req.Message)
+		attrs := []any{"session", sessionID, "code", req.Code, "msg", safeDiagnosticText(req.Message), "client", remoteHost(r)}
+		if details := safeDiagnosticJSON(req.Details); details != "" && details != "{}" {
+			attrs = append(attrs, "details", details)
+		}
+		s.d.Log.Warn("ошибка плеера на ТВ", attrs...)
 	}
 	if s.d.Store != nil {
-		if err := s.d.Store.Playback.AddError(r.Context(), sessionID, req.Code, req.Message); err != nil && s.d.Log != nil {
+		if err := s.d.Store.Playback.AddError(r.Context(), sessionID, req.Code, safeDiagnosticText(req.Message)); err != nil && s.d.Log != nil {
 			s.d.Log.Warn("не удалось записать ошибку плеера", "session", sessionID, "err", err.Error())
 		}
 	}

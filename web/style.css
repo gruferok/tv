@@ -659,7 +659,9 @@ tbody td .cell-sub {
   margin-top: 2px;
   font-size: 10px;
   color: var(--gray);
-  word-break: break-all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 /* ---------- списки ---------- */

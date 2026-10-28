@@ -283,6 +283,27 @@ curl.exe -s http://127.0.0.1:8000/api/v1/client-log     # последние 50 
 отправить даже это: не задан адрес orc в настройках, нет сети, или приложение не
 запустилось на уровне WebView (см. строку про «точку в углу»).
 
+Для воспроизведения в журнал автоматически пишутся этапы `player-plan`,
+`player-open`, `player-prepared`, `player-buffer`, `player-error` и
+`player-prepare-failed`: режим/причина resolver, состояние AVPlay, диапазон
+таймаута и длительность подготовки. Query-часть URL (включая токен) не пишется.
+У torrent/direct ожидание подготовки увеличено до 60 секунд, а heartbeat идёт
+уже во время подготовки; если ожидание заканчивается ошибкой, клиент сообщает
+её и закрывает сессию, не оставляя её до серверного reap.
+
+Для отправки диагностического пакета оператору (конфиг маскируется, последние
+события и серверные логи включены):
+
+```powershell
+$token = (Get-Content .\config\orc.config.json -Raw | ConvertFrom-Json).auth.token
+Invoke-WebRequest -Method Post -Uri 'http://127.0.0.1:8000/api/v1/debug/bundle' `
+  -Headers @{ Authorization = "Bearer $token" } -OutFile "$env:TEMP\orc-debug.zip"
+```
+
+`GET /api/v1/client-log` полезен для краткой сводки; пакет нужен, если надо
+сопоставить её с записями `запрос Range к торрент-файлу` / `передача Range-потока`.
+Обычный `206 Partial Content` — штатный Range-ответ, а не ошибка сам по себе.
+
 Логи с ТВ (без консоли):
 
 ```powershell
