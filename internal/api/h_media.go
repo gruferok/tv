@@ -507,6 +507,10 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := r.PathValue("session")
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	file := r.PathValue("file")
 	session, ok := s.d.Registry.Get(sessionID)
 	if !ok {
@@ -577,6 +581,10 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 // handleHeartbeat — POST /api/v1/play/{session}/heartbeat
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req HeartbeatRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -645,6 +653,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 // handlePlayStop — POST /api/v1/play/{session}/stop
 func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	// Идентификатор приходит из URL и уходит в HLS.Stop → os.RemoveAll(cache/<id>).
+	// Без проверки формата "../../data" (через %2F) удалял каталог данных orc.
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req StopRequest
 	if r.ContentLength > 0 {
 		if err := decodeBody(w, r, &req); err != nil {
@@ -673,6 +687,10 @@ func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 // handlePlayError — POST /api/v1/play/{session}/error
 func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req PlayerErrorRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)

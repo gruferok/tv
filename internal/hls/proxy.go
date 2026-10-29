@@ -30,6 +30,11 @@ import (
 // ErrSegmentNotReady — сегмент ещё не готов: API держит соединение 15 с и отдаёт 503 SOURCE_NOT_READY.
 var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 
+// ErrInvalidSession — идентификатор сессии не того формата, что создаёт Registry.New.
+// Возвращается до любых операций с файловой системой: сессия приходит из URL,
+// а Stop удаляет каталог через os.RemoveAll.
+var ErrInvalidSession = errors.New("некорректный идентификатор сессии")
+
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
 	cfg     *config.Config
@@ -89,13 +94,33 @@ func (p *Proxy) withAuth(uri string) string {
 
 // BaseURL собирает базовый адрес HLS для ТВ: http://<IP ПК>:8001/api/v1/hls/<session>/.
 func (p *Proxy) BaseURL(host string, session string) string {
-	return fmt.Sprintf("http://%s:%d/api/v1/hls/%s/", host, p.cfg.HTTP.HLSPort, session)
+	return fmt.Sprintf("http://%s:%d/api/v1/hls/%s/", host, p.cfg.HTTP.HLSPort, url.PathEscape(session))
+}
+
+// sessionDir — каталог кэша сессии. Отказывает всему, что не является одним
+// безопасным элементом пути внутри cacheDir: формат проверяется дважды —
+// ValidSessionID и повторной проверкой filepath.Rel (защита от будущих
+// изменений формата идентификаторов).
+func (p *Proxy) sessionDir(session string) (string, error) {
+	if !playback.ValidSessionID(session) {
+		return "", ErrInvalidSession
+	}
+	dir := filepath.Join(p.cacheDir, session)
+	rel, err := filepath.Rel(p.cacheDir, dir)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) ||
+		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", ErrInvalidSession
+	}
+	return dir, nil
 }
 
 // Start готовит сессию: для torrent+remux/transcode достаточно TorrServer,
 // для локального файла запускаем ffmpeg (ремукс или транскод).
 func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource) error {
-	dir := filepath.Join(p.cacheDir, s.ID)
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -147,6 +172,13 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
 func (p *Proxy) Stop(session string) {
+	dir, err := p.sessionDir(session)
+	if err != nil {
+		if p.lg != nil {
+			p.lg.Warn("отклонена остановка сессии с некорректным id", "session", session, "err", err.Error())
+		}
+		return
+	}
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
@@ -155,7 +187,6 @@ func (p *Proxy) Stop(session string) {
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
 	}
-	dir := filepath.Join(p.cacheDir, session)
 	if err := os.RemoveAll(dir); err != nil && p.lg != nil {
 		p.lg.Warn("не удалось удалить кэш сессии", "session", session, "err", err.Error())
 	}
@@ -176,6 +207,9 @@ func (p *Proxy) StopAll() {
 
 // MasterPlaylist отдаёт мастер-плейлист сессии, переписанный на наши адреса.
 func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte, error) {
+	if _, err := p.sessionDir(s.ID); err != nil {
+		return nil, err
+	}
 	if s.SourceType == "torrent" && p.engine != nil {
 		name, err := torrentMasterPlaylistName(s.FileID)
 		if err != nil {
@@ -208,6 +242,9 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
 func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
+	if _, err := p.sessionDir(s.ID); err != nil {
+		return nil, "", err
+	}
 	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return nil, "", errors.New("некорректное имя файла")
 	}

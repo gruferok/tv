@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,5 +254,33 @@ func TestSetProfileAffectsPlan(t *testing.T) {
 	}
 	if plan2.Mode != ModeDirect {
 		t.Fatalf("после подъёма бюджета: режим %q, ожидался direct (конфиг применился не сразу)", plan2.Mode)
+	}
+}
+
+// ValidSessionID защищает filepath.Join(cacheDir, session) + os.RemoveAll:
+// идентификатор приходит из URL, поэтому подходить должен только формат,
+// который генерирует Registry.New (s_ + hex).
+func TestValidSessionID(t *testing.T) {
+	cases := []struct {
+		id   string
+		want bool
+	}{
+		{"s_7f3a", true},
+		{"s_9", true},
+		{"s_" + strings.Repeat("a", 32), true},
+		{"", false},
+		{"s_", false},
+		{"..", false},
+		{"s_..", false},
+		{"../../data", false},
+		{"s_7f3a/../..", false},
+		{"s_7F3A", false},
+		{"x_7f3a", false},
+		{"s_" + strings.Repeat("a", 63), false},
+	}
+	for _, c := range cases {
+		if got := ValidSessionID(c.id); got != c.want {
+			t.Errorf("ValidSessionID(%q) = %v, ожидалось %v", c.id, got, c.want)
+		}
 	}
 }

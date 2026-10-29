@@ -370,6 +370,27 @@ func NewRegistry(lg *log.Logger) *Registry {
 	return &Registry{sessions: map[string]*Session{}, lg: lg}
 }
 
+// ValidSessionID проверяет, что строка — идентификатор сессии, созданный Registry.New
+// (префикс "s_", дальше строчные hex/цифры), и что её безопасно подставлять как
+// ОДИН элемент пути.
+//
+// Зачем: {session} приходит из URL и попадает в filepath.Join(cacheDir, session),
+// после чего HLS.Stop делает os.RemoveAll. ServeMux декодирует %2F в значении
+// параметра, поэтому "../../data" превращалось в путь к каталогу данных orc
+// (ревью 2026-10-29, находка о path traversal). Проверка формата, а не только
+// запрет "..", закрывает и абсолютные пути, и пустые имена.
+func ValidSessionID(id string) bool {
+	if len(id) < 3 || len(id) > 64 || !strings.HasPrefix(id, "s_") {
+		return false
+	}
+	for _, r := range id[2:] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // New создаёт сессию и регистрирует её.
 func (r *Registry) New(s Session) *Session {
 	if s.ID == "" {
