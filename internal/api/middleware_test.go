@@ -97,7 +97,7 @@ func TestAuthMWEmptyTokenIsNotOpenAccess(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
 	// Запрос с адреса своей сети: при auth.allowLanOnly (по умолчанию) запросы
 	// из «интернета» отбрасываются раньше проверки токена.
-	req.RemoteAddr = "192.168.1.50:5555"
+	req.RemoteAddr = "192.168.1.60:5555"
 	rec := httptest.NewRecorder()
 	srv.handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
@@ -131,7 +131,7 @@ func TestAuthMWRequiresToken(t *testing.T) {
 	srv := New(&Deps{Cfg: cfg})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
-	req.RemoteAddr = "192.168.1.50:5555"
+	req.RemoteAddr = "192.168.1.60:5555"
 	rec := httptest.NewRecorder()
 	srv.handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -139,7 +139,7 @@ func TestAuthMWRequiresToken(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
-	req.RemoteAddr = "192.168.1.50:5555"
+	req.RemoteAddr = "192.168.1.60:5555"
 	req.Header.Set("Authorization", "Bearer секретный-токен")
 	rec = httptest.NewRecorder()
 	srv.handler.ServeHTTP(rec, req)

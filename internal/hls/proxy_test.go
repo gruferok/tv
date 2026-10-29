@@ -271,8 +271,9 @@ func TestWithAuthDoesNotLeakTokenToExternalURI(t *testing.T) {
 	if !strings.Contains(got, `URI="https://cdn.example.org/key.bin"`) {
 		t.Fatalf("внешний URI изменён: %s", got)
 	}
-	// Наш собственный абсолютный URI — тоже не трогаем (мы его не раздаём).
-	own := p.withAuthAttrs(`#EXT-X-MAP:URI="http://192.168.1.10:8001/api/v1/hls/s_1/init.mp4"`)
+	// Абсолютный URI — тоже не трогаем: upstream-плейлист не знает наш адрес,
+	// а токен в чужой ссылке — это утечка (и в нашей тоже лишний риск).
+	own := p.withAuthAttrs(`#EXT-X-MAP:URI="http://orc.example.invalid:8001/api/v1/hls/s_1/init.mp4"`)
 	if strings.Contains(own, "token=") {
 		t.Fatalf("токен дописан к абсолютному URI: %s", own)
 	}

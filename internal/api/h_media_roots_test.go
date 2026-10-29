@@ -65,7 +65,7 @@ func TestPlayFileOutsideRootsIsRejected(t *testing.T) {
 
 	body := `{"source":{"type":"file","id":"` + srcID + `"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/play", strings.NewReader(body))
-	req.RemoteAddr = "192.168.1.50:5555"
+	req.RemoteAddr = "192.168.1.60:5555"
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 

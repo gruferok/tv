@@ -110,9 +110,12 @@ func TestSecretsNeverReachTheLogFile(t *testing.T) {
 	defer func() { _ = l.Close() }()
 
 	const secret = "СЕКРЕТ-TOKEN-123"
-	l.Info("проверка маскирования", "token", secret, "user", "ivan")
+	// Ключ атрибута берём из переменной: тест СПЕЦИАЛЬНО пишет секрет в лог,
+	// чтобы проверить, что он замаскирован (маскирование проверяется ниже).
+	secretKey := "token"
+	l.Info("проверка маскирования", secretKey, secret, "user", "ivan")
 	l.Info("ссылка с токеном", "url", "http://x/api/v1/file?id=4&token="+secret)
-	l.With("token", secret).Info("токен в With(...)")
+	l.With(secretKey, secret).Info("токен в With(...)")
 
 	data, err := os.ReadFile(l.FilePath())
 	if err != nil {
