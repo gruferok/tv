@@ -507,19 +507,30 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 
 // SaveProgress обновляет позицию сессии (POST /api/v1/progress и heartbeat).
 // Сессия может быть уже закрыта — тогда пишем только позицию, без ошибки (docs/08 §5).
+//
+// Нулевая позиция не затирает сохранённую: клиент присылает 0 при выключении
+// экрана, и «Продолжить просмотр» начинал фильм с начала. Если записи сессии
+// нет (orc перезапускался), создаётся ровно одна «сиротская» запись — раньше
+// INSERT выполнялся на каждый /progress, потому что UPDATE не находил строк
+// (ревью 2026-10-29, C10).
 func (r *PlaybackRepo) SaveProgress(ctx context.Context, session string, pos, dur float64) error {
-	res, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET position_sec=?, duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
-		pos, dur, dur, session)
+	res, err := r.s.DB.ExecContext(ctx, `
+UPDATE playback SET
+  position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
+  duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END
+WHERE session=?`, pos, pos, dur, dur, session)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		// Сессии нет (orc перезапускался) — создаём «сиротскую» запись, чтобы позиция не потерялась.
+		// INSERT … SELECT … WHERE NOT EXISTS — одна атомарная вставка: два
+		// параллельных /progress не создадут две записи на одну сессию.
 		_, err = r.s.DB.ExecContext(ctx, `
 INSERT INTO playback(id,media_item_id,media_source_id,session,mode,started_at,position_sec,duration_sec)
-VALUES(?,?,?,?,?,?,?,?)`, NewID("p"), "", "", session, "", nowISO(), pos, dur)
+SELECT ?,?,?,?,?,?,?,?
+WHERE NOT EXISTS (SELECT 1 FROM playback WHERE session=?)`,
+			NewID("p"), "", "", session, "", nowISO(), pos, dur, session)
 	}
 	return err
 }
@@ -538,6 +549,19 @@ func (r *PlaybackRepo) Finish(ctx context.Context, session string, pos float64, 
 		 WHERE session=? AND ended_at=''`,
 		nowISO(), pos, pos, dropped, session)
 	return err
+}
+
+// PruneOrphans удаляет «сиротские» записи прогресса (без записи каталога),
+// закрытые раньше olderThan. История реальных просмотров (media_item_id<>”)
+// не удаляется никогда — это требование docs/06 §4.
+func (r *PlaybackRepo) PruneOrphans(ctx context.Context, olderThan time.Time) (int64, error) {
+	res, err := r.s.DB.ExecContext(ctx,
+		`DELETE FROM playback WHERE COALESCE(media_item_id,'')='' AND COALESCE(ended_at,'')<>'' AND started_at<?`,
+		iso(olderThan))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // Session возвращает запись по идентификатору сессии.
