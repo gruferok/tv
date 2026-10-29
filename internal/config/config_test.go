@@ -99,6 +99,36 @@ func TestValidatePortCollision(t *testing.T) {
 	}
 }
 
+// TestValidatePortRange — все три порта проверяются на диапазон.
+//
+// Регрессия (ревью 1/7/9/10, rev/2.md X-15): диапазон проверялся только для
+// apiPort, поэтому hlsPort=0 или filesPort=70000 проходили валидацию — и orc
+// падал уже при старте слушателей.
+func TestValidatePortRange(t *testing.T) {
+	cases := []struct {
+		name string
+		hls  int
+		files int
+	}{
+		{"hlsPort=0", 0, 8002},
+		{"hlsPort=70000", 70000, 8002},
+		{"filesPort=0", 8001, 0},
+		{"filesPort=65536", 8001, 65536},
+	}
+	for _, c := range cases {
+		cfg := Default()
+		cfg.HTTP.HLSPort = c.hls
+		cfg.HTTP.FilesPort = c.files
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: Validate должен ругаться на порт вне 1..65535", c.name)
+		}
+	}
+	cfg := Default()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("обычный конфиг не должен быть отвергнут: %v", err)
+	}
+}
+
 func TestNormalizeCodec(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"h264", "h264"},

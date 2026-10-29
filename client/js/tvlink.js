@@ -225,12 +225,17 @@
       .then(function (res) {
         fails = 0;
         var list = (res && res.commands) || [];
+        var serverSeq = (res && typeof res.seq === 'number') ? res.seq : 0;
         var i;
+        /* orc перезапустился — счётчик команд сбросился. Старый since больше
+           серверного: без сброса клиент повторял бы одни и те же команды
+           («назад», «домой», «выход») на каждом опросе. */
+        if (serverSeq > 0 && serverSeq < since) { since = 0; }
         for (i = 0; i < list.length; i += 1) {
           if (list[i].seq > since) { since = list[i].seq; }
           apply(list[i]);
         }
-        if (res && res.seq > since) { since = res.seq; }
+        if (serverSeq > since) { since = serverSeq; }
         schedule(0);
       }, function (err) {
         fails += 1;

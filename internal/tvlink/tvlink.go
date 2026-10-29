@@ -292,6 +292,12 @@ func (h *Hub) sinceLocked(since int64) []Command {
 	if since < 0 {
 		since = 0
 	}
+	if since > h.seq {
+		// Клиент впереди сервера: orc перезапустился и счётчик команд сбросился.
+		// Иначе клиент ждал бы команды с seq больше прежнего и не получил бы
+		// ничего (а при обходе ограничения — повторял бы одни и те же команды).
+		since = 0
+	}
 	cutoff := time.Now().Add(-h.ttl)
 	out := make([]Command, 0, len(h.queue))
 	for _, cmd := range h.queue {

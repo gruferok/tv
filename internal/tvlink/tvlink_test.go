@@ -45,6 +45,24 @@ func TestValidActionKnown(t *testing.T) {
 	}
 }
 
+// TestWaitAfterHubRestart — после перезапуска orc счётчик команд сбросился,
+// а клиент помнит старый since. Команды должны доходить, а не теряться
+// (ревью 7/9/10, rev/2.md X-18).
+func TestWaitAfterHubRestart(t *testing.T) {
+	h := New(nil, time.Minute, 10)
+	if _, err := h.PushKey("home", 0); err != nil {
+		t.Fatalf("PushKey: %v", err)
+	}
+	// since больше текущего счётчика — так выглядит клиент после перезапуска orc.
+	cmds, err := h.Wait(context.Background(), 1000, 200*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if len(cmds) != 1 || cmds[0].Key != "home" {
+		t.Fatalf("Wait(since=1000) = %+v, ожидалась команда home", cmds)
+	}
+}
+
 func TestPushKeyRejectsUnknown(t *testing.T) {
 	h := New(nil, time.Minute, 10)
 	if _, err := h.PushKey("power", 0); !errors.Is(err, ErrUnknownKey) {

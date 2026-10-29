@@ -280,6 +280,15 @@ func (c *Config) Validate() error {
 	if c.HTTP.APIPort < 1 || c.HTTP.APIPort > 65535 {
 		errs = append(errs, "http.apiPort: должен быть в диапазоне 1..65535")
 	}
+	// Диапазон проверяем у всех трёх портов: hlsPort=0 или filesPort=70000
+	// проходили валидацию, и orc падал уже при старте слушателей (ревью 1/7/9/10,
+	// rev/2.md X-15).
+	if c.HTTP.HLSPort < 1 || c.HTTP.HLSPort > 65535 {
+		errs = append(errs, "http.hlsPort: должен быть в диапазоне 1..65535")
+	}
+	if c.HTTP.FilesPort < 1 || c.HTTP.FilesPort > 65535 {
+		errs = append(errs, "http.filesPort: должен быть в диапазоне 1..65535")
+	}
 	if c.HTTP.HLSPort == c.HTTP.APIPort || c.HTTP.FilesPort == c.HTTP.APIPort || c.HTTP.FilesPort == c.HTTP.HLSPort {
 		errs = append(errs, "http: порты apiPort/hlsPort/filesPort должны различаться (8000/8001/8002)")
 	}

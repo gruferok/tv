@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"orc/internal/tvctl"
@@ -64,7 +66,7 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(errNoTVLink))
 		return
 	}
-	since := int64(queryInt(r, "since", 0, 0, 0))
+	since := querySeq(r, 0)
 	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
 	if wait <= 0 {
 		wait = 30 * time.Second
@@ -82,6 +84,24 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "seq": lastSeq(cmds)})
+}
+
+// querySeq — номер команды, с которой клиент хочет получить очередь.
+//
+// Общий parsePositiveInt режет всё больше 1 000 000 и молча возвращает 0 —
+// клиент получал всю очередь заново и повторял команды (назад/домой/выход).
+// Счётчик команд монотонный, поэтому принимаем любое неотрицательное int64,
+// а мусор (пусто, мусорные символы, минус) трактуем как «с нуля».
+func querySeq(r *http.Request, def int64) int64 {
+	raw := strings.TrimSpace(r.URL.Query().Get("since"))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
 }
 
 // handleTVCommandsPost — POST /api/v1/tv/commands: панель (или телефон) шлёт команду.

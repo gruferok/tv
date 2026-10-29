@@ -469,6 +469,11 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 | `POST` | `/api/v1/tv/power` | `{ "state":"on"|"off" }` — WOL (on) или `KEY_POWER` (off) | панель |
 | `GET` | `/api/v1/tv/info` | device-info ТВ: модель, версия прошивки, DUID, разрешение (диагностика) | панель |
 
+`since` — счётчик команд, который клиент уже обработал (монотонный, не ограничен
+миллионом): сервер отдаёт команды с `seq > since`. Если клиент прислал `since` больше
+текущего счётчика (orc перезапустился и счётчик сбросился), сервер считает, что
+клиент ничего не обработал, — иначе команды терялись бы до переподключения.
+
 Команды приложения (`action`): `play {source}` (+необязательная очередь `args.queue` для next/prev),
 `pause`, `resume`, `stop`, `seek {toSec}`, `next`, `prev`,
 `open {screen, params}` (экраны: `home`, `files`, `downloads`, `catalog`, `search`, `card`, `settings`,

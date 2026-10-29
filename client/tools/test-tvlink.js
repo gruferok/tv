@@ -38,7 +38,12 @@ function apiGet(p) {
   log.push('GET ' + p);
   if (net.down) { return Promise.reject(new Error('NETWORK')); }
   if (p.indexOf('/api/v1/tv/commands') === 0) {
-    var list = cmds.slice();
+    /* Стуб повторяет поведение сервера: отдаём только команды с seq > since,
+       а если since больше текущего счётчика (orc перезапустился) — отдаём всё. */
+    var m = /since=(\d+)/.exec(p);
+    var since = m ? parseInt(m[1], 10) : 0;
+    if (since > seq) { since = 0; }
+    var list = cmds.filter(function (c) { return c.seq > since; });
     cmds = [];
     return Promise.resolve({ commands: list, seq: seq });
   }
@@ -301,6 +306,19 @@ function seqRun(steps) {
     });
   }
 
+  /* Перезапуск orc: счётчик команд сбросился, клиент помнит старый since.
+     Без сброса клиент повторял бы одни и те же команды (ревью 7/9/10, X-18). */
+  function orcRestart() {
+    applied.length = 0;
+    seq = 0;                       /* orc перезапустился — счётчик с нуля */
+    push({ key: 'home' });
+    return drain().then(function () {
+      check('после перезапуска orc команда доехала', applied.indexOf('app.key 10135 synthetic') >= 0,
+        applied.join(' | '));
+      check('since сброшен на серверный счётчик', tl.stats().since === 1, String(tl.stats().since));
+    });
+  }
+
 var steps = [
   function startChannel() {
     tl.start();
@@ -335,6 +353,8 @@ var steps = [
       check('since сдвинулся', tl.stats().since === 4, String(tl.stats().since));
     });
   },
+
+  function orcRestartStep() { return orcRestart(); },
 
   function unknownKey() {
     applied.length = 0;
