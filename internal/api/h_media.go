@@ -642,9 +642,39 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, HeartbeatResponse{Action: decision.Action, Mode: decision.Mode, Reason: decision.Reason})
 }
 
+// validSessionID — проверка идентификатора сессии, пришедшего из URL.
+//
+// Идентификатор не просто ключ в реестре: он попадает в filepath.Join внутри
+// hls.Proxy.Stop, который удаляет каталог сессии (os.RemoveAll). ServeMux Go 1.22+
+// декодирует «%2e%2e%2f» в «../», поэтому запрос
+// POST /api/v1/play/%2e%2e%2f%2e%2e/stop превращался в RemoveAll(<каталог данных>)
+// (ревью агентов 7/8/10, воспроизведено на go1.27).
+//
+// Идентификаторы выдаёт сервер (store.NewID("s") → «s_» + hex), поэтому allowlist
+// из букв, цифр, «_» и «-» ничего ломать не может.
+func validSessionID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // handlePlayStop — POST /api/v1/play/{session}/stop
 func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	// Проверка ДО любых действий: дальше идентификатор уходит в hls.Proxy.Stop,
+	// который удаляет каталог сессии с диска.
+	if !validSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req StopRequest
 	if r.ContentLength > 0 {
 		if err := decodeBody(w, r, &req); err != nil {

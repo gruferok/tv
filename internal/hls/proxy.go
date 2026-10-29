@@ -156,9 +156,31 @@ func (p *Proxy) Stop(session string) {
 		_ = proc.Stop(3 * time.Second)
 	}
 	dir := filepath.Join(p.cacheDir, session)
+	// Страховка от path traversal: удалять можно только внутри cacheDir. Идентификатор
+	// сессии приходит из URL (см. validSessionID в internal/api/h_media.go), а Join+Clean
+	// превращают «../..» в путь выше кэша — os.RemoveAll снёс бы каталог данных.
+	if !withinDir(p.cacheDir, dir) {
+		if p.lg != nil {
+			p.lg.Warn("пропущена очистка кэша сессии: путь вне каталога кэша", "session", session, "dir", dir)
+		}
+		return
+	}
 	if err := os.RemoveAll(dir); err != nil && p.lg != nil {
 		p.lg.Warn("не удалось удалить кэш сессии", "session", session, "err", err.Error())
 	}
+}
+
+// withinDir — лежит ли путь p внутри каталога dir: без выхода наверх, без абсолютных
+// путей и без совпадения с самим dir.
+func withinDir(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || filepath.IsAbs(rel) {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // StopAll используется при выключении orc.

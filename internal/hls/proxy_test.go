@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"orc/internal/config"
+	"orc/internal/execx"
 	"orc/internal/playback"
 	"orc/internal/torrent"
 )
@@ -182,5 +183,70 @@ func TestWithAuthFollowsTokenRotation(t *testing.T) {
 	}
 	if got := p.withAuthAttrs(`#EXT-X-MAP:URI="init.mp4"`); got != `#EXT-X-MAP:URI="init.mp4?token=new"` {
 		t.Fatalf("URI-атрибут после смены токена: %q", got)
+	}
+}
+
+// TestProxyStopStaysInsideCacheDir — очистка кэша сессии не должна выходить за
+// пределы каталога кэша.
+//
+// Регрессия (ревью агентов 7/8/10, X-1): Stop(session) делает
+// os.RemoveAll(filepath.Join(cacheDir, session)), а session приходит из URL —
+// «..» в нём уводит Join на уровень выше (данные установки, конфиг).
+func TestProxyStopStaysInsideCacheDir(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "data", "cache", "hls")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatalf("не создать каталог кэша: %v", err)
+	}
+	// Приманки: родительский каталог данных и сам каталог кэша.
+	dataSentinel := filepath.Join(root, "data", "library.db")
+	if err := os.MkdirAll(filepath.Dir(dataSentinel), 0o755); err != nil {
+		t.Fatalf("не создать каталог данных: %v", err)
+	}
+	if err := os.WriteFile(dataSentinel, []byte("db"), 0o644); err != nil {
+		t.Fatalf("не создать %s: %v", dataSentinel, err)
+	}
+
+	p := &Proxy{cacheDir: cache, procs: map[string]*execx.Process{}, errs: map[string]error{}}
+	for _, session := range []string{"..", "../..", "../../..", `..\..`, "s_ok/../../.."} {
+		p.Stop(session)
+	}
+	if _, err := os.Stat(dataSentinel); err != nil {
+		t.Fatalf("файл данных удалён: %v", err)
+	}
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatalf("каталог кэша удалён: %v", err)
+	}
+
+	// Штатная очистка сессии работает как прежде.
+	sessionDir := filepath.Join(cache, "s_abc12345")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatalf("не создать каталог сессии: %v", err)
+	}
+	p.Stop("s_abc12345")
+	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
+		t.Fatalf("каталог сессии не удалён: %v", err)
+	}
+}
+
+// TestWithinDir — проверка «путь внутри каталога».
+func TestWithinDir(t *testing.T) {
+	base := filepath.Join("data", "cache", "hls")
+	cases := []struct {
+		p    string
+		want bool
+	}{
+		{filepath.Join(base, "s_1"), true},
+		{filepath.Join(base, "s_1", "seg0.ts"), true},
+		{base, false},
+		{filepath.Join("data", "cache"), false},
+		{filepath.Join("data", "cache", "hls", ".."), false},
+		{filepath.Join("data", "other"), false},
+		{filepath.Join("data", "cache", "hls", "..", ".."), false},
+	}
+	for _, c := range cases {
+		if got := withinDir(base, c.p); got != c.want {
+			t.Errorf("withinDir(%q, %q) = %v, ожидалось %v", base, c.p, got, c.want)
+		}
 	}
 }
