@@ -1,0 +1,11 @@
+# Зависимости инструментов проверки (не нужны для работы самого orc).
+#   python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-dev.txt
+#
+# tools/check-gotests.py  — разбор Go-тестов (tree-sitter): без пакетов гейт
+#                           откатывается на регулярки и даёт ложные срабатывания;
+# tools/code-review       — C07 (ES5-разбор клиента) и C15 (вызовы ORC.*)
+#                           требуют esprima, иначе агенты падают и в отчёт летят
+#                           «Агент упал при проверке» вместо настоящих замечаний.
+tree_sitter>=0.21
+tree_sitter_go>=0.21
+esprima>=4.0

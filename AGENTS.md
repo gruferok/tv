@@ -61,6 +61,8 @@
 python3 tools/review/runner.py
 
 # 2) ревью кода (15 агентов, C01–C15)
+#    C07/C15 разбирают JS через esprima, check-gotests.py — Go через tree-sitter:
+#    без `pip install -r requirements-dev.txt` агенты падают и выдают ложные замечания.
 python3 tools/code-review/runner.py --jobs 8
 
 # 3) ES5-гейт клиента (23 файла: client/js + css + loader.js)
@@ -102,7 +104,8 @@ python3 tools/check-no-network-mutation.py
 python3 tools/check-ui.py
 
 # 13) Go: компиляция и юнит-тесты обязательны; статический гейт дополняет их
-go test ./...
+#     одной командой: build + vet + test -race + разбор `gofmt -l`
+python3 tools/run-gotests.py
 python3 tools/check-gotests.py
 
 # 14) план остаётся машино-читаемым и покрывает все заглушки

@@ -1,0 +1,61 @@
+# Проверки orc на каждый push и PR.
+#
+# Зачем: гейты из AGENTS.md §3 раньше запускались только вручную на ПК, и три
+# Go-теста (extOf, ParseName, id источника) были красными на любой не-Windows
+# машине — то есть `go test ./...` нельзя было прогнать вообще (ревью
+# 29.10.2026). Здесь они выполняются на Linux, где эти ошибки и видны.
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+      - name: Модули
+        run: go mod download
+      # build + vet + test -race + разбор `gofmt -l` (gofmt всегда возвращает 0)
+      - name: Go-гейты
+        run: python3 tools/run-gotests.py
+
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Зависимости инструментов проверки
+        run: pip install -r requirements-dev.txt
+      - name: Ревью кода и документации
+        run: |
+          python3 tools/review/runner.py
+          python3 tools/code-review/runner.py --jobs 4
+      - name: Клиент ТВ и морда (ES5 + харнессы)
+        run: |
+          node client/tools/lint-es5.js
+          node client/tools/test-tvlink.js
+          node client/tools/test-tv-panel.js
+          node client/tools/test-web-app.js
+          node client/tools/test-view-lifecycle.js
+          node client/tools/test-boot.js
+      - name: Контракты и статические гейты
+        run: |
+          python3 client/tools/check-orc-api.py
+          python3 client/tools/check-tvlink-contract.py
+          python3 client/tools/check-sprint8-dod.py
+          python3 tools/check-no-network-mutation.py
+          python3 tools/check-ui.py
+          python3 tools/check-gotests.py
+          python3 tools/check-plan.py
