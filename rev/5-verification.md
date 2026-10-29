@@ -195,29 +195,22 @@ PowerShell-поведение, реальный HLS-плейлист TorrServer 
 | 2 | **B-2** `torrentAdd` шлёт `saveToDb`, без `savePath` | `client/js/api.js`, `client/tools/check-orc-api.py` | гейт №8 сверяет тела запросов с json-тегами DTO | ✅ `af8ebc9` |
 | 3 | **B-3** ключ процесса = сессия, удаление по указателю, семафор `maxConcurrent` | `internal/execx/execx.go`, `internal/hls/proxy.go` | `TestSupervisorAllowsSeveralSameBinary`, `TestSupervisorEmptyKeyFallsBackToName` | ✅ `24ffd85` |
 
-### Раунд 2 — воспроизведение (P1)
+### Раунд 2 — воспроизведение (P1) — **сделано**, см. §7
 
-4. HLS: маршрут `GET /api/v1/hls/{session}/{file...}` + безопасная сборка пути (`path.Clean`,
-   отказ на `..`), `rewritePlaylist` сохраняет подкаталог и query → торрент-HLS и субтитры
-   TorrServer начинают работать (**это же закрывает мой #23 и `#61` частично**).
-5. Остановка ffmpeg на всех ветках ошибки/таймаута `Proxy.Start` (+ `waitSegments` не ждёт 2
-   сегмента у завершившегося процесса с 1 сегментом — пункт агентов 6/10).
-6. Ротация токена: генерировать в переменную, публиковать после успешной записи, откат при
-   ошибке; `authMW` не считает пустой токен «выключенным» (или отдельный флаг `Disabled`).
-7. Логи: `rotate`+`cleanupOld` по смене суток; редактирование `slog.Record` **до** обоих sink;
-   маскировать `token=` в сообщениях (иначе секрет уезжает в файл — подтверждено).
-8. `jobs`: флаг `stopped` под мьютексом, `Submit` не паникует, `Stop` идемпотентен, задачи
-   удаляются/ограничиваются после завершения.
-9. `PUT /config`: настоящий merge для `playback`/`log`, `cfg.Validate()` перед записью,
-   откат при ошибке `SaveLocked`.
-10. `MarkMissing` из скана (разница `seen`) + одна транзакция на пачку.
-11. `Continue`: детерминированный выбор (`ROW_NUMBER()` / `rowid`), тест на две сессии в одну секунду.
-12. `extOf` и `baseName` для путей Windows/Unix — **вместе**, чтобы 3 падающих теста стали зелёными.
-13. `excludeGlobs`: нормализовать `\`→`/` у глоба и матчить по сегментам (`path.Match`), а не подстрокой.
-14. `/health`: `down` + 503 при `errors.Is(err, torrent.ErrNotRunning)`; `degraded` — только при
-    ответе с ошибкой. Либо убрать `down` из контракта и клиента, но тогда поправить `docs/08 §2`.
-15. Секреты/гонки, требующие `-race`: снимки сессий вместо указателей, `RWMutex` на корни и токен;
-    `go test -race ./...` в CI (пункт 24).
+| № | Что | Коммит |
+|---|---|---|
+| 4 | HLS `{file…}`: подкаталоги `seg/`, `subs/` + `localURI` (сохраняет подкаталог и query) | `0afd0d1` |
+| 5 | короткий клип стартует сразу; ffmpeg добивается при неудачном прогреве | `f9bcd14` (+`24ffd85`) |
+| 6 | ротация токена: генерация в переменную, публикация одним присваиванием, откат, `RWMutex` | `49952d7` |
+| 7 | логи: суточная ротация по факту смены даты, redact до всех sink, маскирование `?token=` | `d8470fe` |
+| 8 | `jobs`: `Submit` после `Stop` и двойной `Stop` не паникуют, задачи ограничены | `2f80921` |
+| 9 | `PUT /config`: merge `playback`/`log`, `Validate` до применения, откат при ошибке записи | `9b4cc9f` |
+| 10 | `MarkMissing` из скана (только `full`, только успешно пройденные корни) + одна транзакция | `a2fa33a` |
+| 11 | `Continue`: детерминированный выбор + `dedupeContinue` + `rowid` в `History` | `b40f0f7` |
+| 12 | `extOf`/`baseName`/`normKey` — три падавших теста зелёные | `3cbcf84` |
+| 13 | `excludeGlobs`: настоящие глобы (`**`, сегменты, `\`→`/`) | `0440247` |
+| 14 | `/health`: `down` при `ErrNotRunning`, всегда 200 (503 ломал диагностику) | `05d8702` |
+| 15 | снимки сессий, `RWMutex` на корни и токен, `-race` в гейте и CI | `c605f69`, `ea84a05`, `d789f62` |
 
 ### Раунд 3 — клиент и мелочи (P2/P3)
 
@@ -335,3 +328,43 @@ go build ./... && go vet ./... && go test ./... && gofmt -l cmd internal web
 ffmpeg на всех ветках ошибки, ротация токена без окна, ротация лога и redact до sink,
 `jobs` без паник, `PUT /config` с merge и `Validate`, `MarkMissing`, детерминированный
 `Continue`, `excludeGlobs`, `/health` → 503, снимки сессий и `-race` в CI.
+
+---
+
+## 7. Раунд 2 выполнен (13 коммитов после §6)
+
+Все пункты раунда 2 закрыты кодом; каждый — отдельный коммит с тестом, кроме
+`ee84`-мелочей (gofmt, C12, CI), где тестом служит сам гейт.
+
+| Коммит | Пункт | Что изменилось |
+|---|---|---|
+| `0afd0d1` | 4 | `GET /api/v1/hls/{session}/{file…}`; `cleanRel` (звенья пути, `..`, `\`, NUL, `path.Clean`); `localURI` сохраняет подкаталог и query. **Торрент-HLS и субтитры TorrServer перестали отдавать 404** |
+| `d8470fe` | 7 | `dayWriter` переоткрывает файл при смене суток и тогда же чистит старые; `sanitizeRecord` — одна очищенная копия на файл/stderr/кольцо; `RedactText` маскирует `?token=`, `&password=`, `;key=` в тексте |
+| `2f80921` | 8 | `Stop` идемпотентен, очередь не закрывается, воркеры выходят по `ctx`; `Submit` после `Stop` → задача `failed` с причиной; `maxFinishedTasks=128` |
+| `0440247` | 13 | `globMatch`/`normGlob`/`matchSegments`: `**`, сегментное сравнение, `\`→`/`; «Sample Movie» больше не исключается |
+| `05d8702` | 14 | `torrentStatus`: `ErrNotRunning` → `down` (раньше `err.Error() != ""` всегда давал `degraded`); ответ всегда 200 |
+| `9b4cc9f` | 9 | merge `playback`/`log` (0/"" = «не менять»), `Validate` кандидата до применения, откат памяти при ошибке `SaveLocked` |
+| `f9bcd14` | 5 | `waitSegments`: завершившийся ffmpeg с ≥1 сегментом = успех (короткий клип), с нулём — ошибка сразу |
+| `b40f0f7` | 11 | `Continue`: `started_at DESC, rowid DESC` + `dedupeContinue`; `History` тоже с `rowid` |
+| `a2fa33a` | 10 | `FileSourcesUnderRoots` + `markMissing` в `full`-скане, `ScanResult.missing`; `MarkMissing` — одна транзакция |
+| `49952d7` | 6 | `config.GenerateToken`, публикация токена одним присваиванием, откат при ошибке записи; `Token/SetToken/AuthDisabledEffective` под `RWMutex` |
+| `c605f69` | 15 | `Registry.New/Get/Update` отдают снимок; `fsmedia.Server.cfg` под `RWMutex`; обработчики `/play` меняют сессию через `Update` |
+| `ea84a05` | 12/24 | `gofmt -w` по 8 файлам (0 неотформатированных) + `tools/run-gotests.py` (build, vet, test -race, разбор `gofmt -l`) |
+| `d789f62` | 15/24 | `.github/workflows/ci.yml` (Go + клиент/морда/gates), `requirements-dev.txt`, AGENTS §3 |
+| `a41238a` | — | C12 не ищет «секреты в логе» в `*_test.go` (тест маскирования обязан содержать литеральный секрет) |
+
+**Проверено на итоговом дереве** (`/tmp/orc-verify`, заглушка sqlite):
+`go build ./...`, `go vet ./...` — чисто; **`go test -race ./...` — 13 пакетов зелёные**;
+`gofmt -l cmd internal web` — пусто; гейты §3 — 0 блокеров (12 и 11 info), ES5 и все
+харнессы (13/23/62/39/90 проверок), контракты, `check-plan` — зелёные.
+
+**Чем доказано, что тесты ловят баги** (проверялось «от обратного» на старом коде):
+`TestStopRejectsSessionIDOutsideCache` падал и удалял `data/`; гейт тел запросов краснел на
+`savePath`; `TestSupervisorAllowsSeveralSameBinary` падал на втором `Start`; `TestRedactText`
+и `TestSecretsNeverReachFile` падали на исходном логгере (секрет был в файле); `TestCleanRel`
+падал на многосегментном пути; `globMatch` возвращал `true` для «Sample Movie».
+
+**Что осталось (раунд 3, P2/P3):** `startPositionSec:0` → resume, `clearResume(id)`, VTT
+`MM:SS`, `NewID` 128 бит, `cutText` (режет UTF-8), `since`/`times`/URL-allowlist,
+`deploy.ps1`/`net-check.ps1`/`gen-proxy-rules.py`, мёртвые поля конфига, `dns.enabled`,
+`allowLanOnly` для `/health`, `WriteTimeout` у `http.Server` (мой `#27` — латентный).
