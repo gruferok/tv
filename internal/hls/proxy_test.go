@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"orc/internal/config"
 	"orc/internal/playback"
@@ -307,5 +308,45 @@ func TestRewritePlaylistKeepsSubdirs(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("в плейлисте нет %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestWaitSegmentsShortClip — файл короче двух сегментов не должен ждать полный
+// playTimeoutSec и отдавать 424: ffmpeg уже закончил, сегмент есть, играть можно.
+func TestWaitSegmentsShortClip(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache")
+	dir := filepath.Join(cache, "s_0123abcd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seg0.ts"), []byte("ts"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := New(nil, nil, nil, nil, nil, cache)
+	// Процесса в реестре нет — значит он уже завершился.
+	start := time.Now()
+	if err := p.waitSegments(context.Background(), "s_0123abcd", 2, 30*time.Second); err != nil {
+		t.Fatalf("короткий клип: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("ждали %v — короткий клип не должен упираться в таймаут", d)
+	}
+}
+
+// TestWaitSegmentsNoOutput — ffmpeg умер, не записав ничего: ошибка сразу, а не
+// через playTimeoutSec, иначе клиент 20 с показывает «Подготавливаю поток…».
+func TestWaitSegmentsNoOutput(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache")
+	if err := os.MkdirAll(filepath.Join(cache, "s_0123abcd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := New(nil, nil, nil, nil, nil, cache)
+	start := time.Now()
+	err := p.waitSegments(context.Background(), "s_0123abcd", 2, 30*time.Second)
+	if err == nil {
+		t.Fatal("ожидалась ошибка: сегментов нет")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("ждали %v — ошибка должна быть сразу", d)
 	}
 }

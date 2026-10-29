@@ -510,13 +510,29 @@ func (p *Proxy) waitFile(ctx context.Context, path string, timeout time.Duration
 }
 
 func (p *Proxy) waitSegments(ctx context.Context, session string, want int, timeout time.Duration) error {
+	dir, err := p.sessionDir(session)
+	if err != nil {
+		return err
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		if err := p.errForSession(session); err != nil {
 			return fmt.Errorf("ffmpeg: %w", err)
 		}
-		if n := countSegments(filepath.Join(p.cacheDir, session)); n >= want {
+		n := countSegments(dir)
+		if n >= want {
 			return nil
+		}
+		/* Процесс уже завершился чисто, а сегментов меньше ожидаемого — это не
+		   «не успел», а «файл короче двух сегментов» (титры, клип). Раньше такой
+		   старт висел до playTimeoutSec и отдавал 424, хотя играть уже было что:
+		   сегмент есть. Если сегментов нет вовсе — честная ошибка сразу, без
+		   ожидания полного таймаута (находки 6, 10). */
+		if p.processGone(session) {
+			if n > 0 {
+				return nil
+			}
+			return errors.New("ffmpeg завершился, не записав ни одного сегмента")
 		}
 		if time.Now().After(deadline) {
 			return ErrSegmentNotReady
@@ -527,6 +543,14 @@ func (p *Proxy) waitSegments(ctx context.Context, session string, want int, time
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// processGone сообщает, что процесс сессии уже не работает (или его нет в реестре).
+func (p *Proxy) processGone(session string) bool {
+	p.mu.Lock()
+	proc, ok := p.procs[session]
+	p.mu.Unlock()
+	return !ok || proc == nil || !proc.Running()
 }
 
 func (p *Proxy) errForSession(session string) error {
