@@ -514,6 +514,13 @@ WHERE session=?`, entry, entry, session)
 
 // Continue возвращает «Продолжить просмотр»: последние незакрытые/недосмотренные сессии.
 func (r *PlaybackRepo) Continue(ctx context.Context, limit int) ([]Playback, error) {
+	/* Ровно одна запись на фильм — но выбор делает Go (dedupeContinue), а не
+	   коррелированный подзапрос по MAX(started_at). Время в БД — RFC3339 с
+	   точностью до секунды, поэтому две сессии одного фильма в одну секунду
+	   (перезапуск потока, «пересмотреть») обе проходили условие «= MAX», и
+	   «Продолжить» мог открыть фильм с чужой позиции; порядок между ними не был
+	   определён вовсе (находка 11). Теперь SQL детерминирован (rowid — tiebreak),
+	   а дубли отсекаются по media_item_id, оставляя самую свежую строку. */
 	rows, err := r.s.DB.QueryContext(ctx, `
 SELECT id,COALESCE(media_item_id,''),COALESCE(media_source_id,''),COALESCE(session,''),COALESCE(mode,''),
        started_at,COALESCE(ended_at,''),COALESCE(position_sec,0),COALESCE(duration_sec,0),
@@ -522,11 +529,7 @@ FROM playback p
 WHERE p.media_item_id<>''
   AND p.position_sec>30
   AND (p.duration_sec=0 OR p.position_sec < p.duration_sec*0.95)
-  -- Ровно одна запись на фильм: самая свежая. Через GROUP BY + HAVING MAX()
-  -- SQLite отдавал position_sec из произвольной строки группы, и «Продолжить»
-  -- мог открыть фильм не с того места, где человек остановился.
-  AND p.started_at = (SELECT MAX(q.started_at) FROM playback q WHERE q.media_item_id=p.media_item_id)
-ORDER BY p.started_at DESC LIMIT ?`, limit)
+ORDER BY p.started_at DESC, p.rowid DESC LIMIT ?`, continueScanLimit(limit))
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +545,44 @@ ORDER BY p.started_at DESC LIMIT ?`, limit)
 		p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return dedupeContinue(out, limit), nil
+}
+
+// continueScanLimit — сколько строк просить у БД, чтобы после отсева дублей
+// (несколько сессий одного фильма) всё ещё набрать limit уникальных.
+func continueScanLimit(limit int) int {
+	if limit <= 0 {
+		limit = 20
+	}
+	n := limit * 4
+	if n > 200 {
+		n = 200
+	}
+	return n
+}
+
+// dedupeContinue оставляет по одной записи на фильм — первую в порядке «свежие
+// сверху» (вход уже отсортирован SQL) и не больше limit.
+func dedupeContinue(rows []Playback, limit int) []Playback {
+	if limit <= 0 {
+		limit = 20
+	}
+	seen := make(map[string]struct{}, len(rows))
+	out := make([]Playback, 0, limit)
+	for _, p := range rows {
+		if _, dup := seen[p.MediaItemID]; dup {
+			continue
+		}
+		seen[p.MediaItemID] = struct{}{}
+		out = append(out, p)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out
 }
 
 // History отдаёт историю просмотра (свежие — первыми).
@@ -554,7 +594,7 @@ func (r *PlaybackRepo) History(ctx context.Context, limit int) ([]Playback, erro
 SELECT id,COALESCE(media_item_id,''),COALESCE(media_source_id,''),COALESCE(session,''),COALESCE(mode,''),
        started_at,COALESCE(ended_at,''),COALESCE(position_sec,0),COALESCE(duration_sec,0),
        COALESCE(dropped_frames,0),COALESCE(errors_json,'')
-FROM playback WHERE media_item_id<>'' ORDER BY started_at DESC LIMIT ?`, limit)
+FROM playback WHERE media_item_id<>'' ORDER BY started_at DESC, rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
