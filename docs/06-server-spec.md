@@ -143,7 +143,7 @@ job(id TEXT PK, kind TEXT, state TEXT, progress REAL, message TEXT,
 schema_version(version INT, applied_at TEXT);
 ```
 
-Индексы: `media_item(tmdb_id)`, `media_source(media_item_id)`, `media_source(torrent_hash,file_index)`, `playback(media_item_id, started_at DESC)`, `net_rule_log(ts)`, `net_rule_log(domain)`.
+Индексы: `media_item(tmdb_id)`, `media_source(media_item_id)`, `media_source(path)`, `media_source(torrent_hash,file_index)`, `playback(media_item_id, started_at DESC)`, `playback(session)`, `net_rule_log(ts)`, `net_rule_log(domain)`.
 Политика ретенции: `net_rule_log` — 14 дней (настройка), `playback` — бессрочно (это история просмотра), `media_source` для удалённых файлов — помечается `missing`, не удаляется сразу.
 
 ---

@@ -448,9 +448,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 // SaveProgress обновляет позицию сессии (POST /api/v1/progress и heartbeat).
 // Сессия может быть уже закрыта — тогда пишем только позицию, без ошибки (docs/08 §5).
 func (r *PlaybackRepo) SaveProgress(ctx context.Context, session string, pos, dur float64) error {
+	// Позицию обновляем только если она больше нуля: запрос с positionSec=0
+	// (клиент не знает позицию — например, при остановке сразу после старта)
+	// затирал сохранённую позицию, и «Продолжить» предлагало начать с нуля
+	// (ревью 1 M2 / 9 R9-05 — сверено в rev/2.md, X-8).
 	res, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET position_sec=?, duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
-		pos, dur, dur, session)
+		`UPDATE playback SET position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
+		 duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
+		pos, pos, dur, dur, session)
 	if err != nil {
 		return err
 	}
