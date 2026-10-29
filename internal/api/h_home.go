@@ -38,13 +38,13 @@ type HomeSection struct {
 // torrent → ORC.playback.start({type:'torrent', hash, fileId});
 // media → карточка каталога (Sprint 4).
 type HomeItem struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	Kind        string  `json:"kind"`
-	SourceID    string  `json:"sourceId,omitempty"`
-	MediaID     string  `json:"mediaItemId,omitempty"`
-	Hash        string  `json:"hash,omitempty"`
-	FileID      int     `json:"fileId,omitempty"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Kind     string `json:"kind"`
+	SourceID string `json:"sourceId,omitempty"`
+	MediaID  string `json:"mediaItemId,omitempty"`
+	Hash     string `json:"hash,omitempty"`
+	FileID   int    `json:"fileId,omitempty"`
 	// Playable — «карточку можно запустить сразу»: у раздачи известен файл.
 	// Отдельный флаг, потому что fileIndex=0 у TorrServer значит «файл не выбран»,
 	// и путать его с «первый файл» нельзя.

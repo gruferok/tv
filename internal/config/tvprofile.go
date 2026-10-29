@@ -4,15 +4,15 @@ package config
 // Создаётся по итогам Sprint 0 (docs/specs/hardware-verification.md) и правится в веб-морде
 // без пересборки клиента. Профиль — единственный источник решений Playback Resolver'а.
 type TVProfile struct {
-	Model      string           `json:"model"`
-	Tizen      string           `json:"tizen"`
-	MaxLinkMbps int             `json:"maxLinkMbps"`
-	Containers []string         `json:"containers"`
-	Video      TVProfileVideo   `json:"video"`
-	Audio      TVProfileAudio   `json:"audio"`
-	HLS        TVProfileHLS     `json:"hls"`
-	Subtitles  TVProfileSubs    `json:"subtitles"`
-	Network    TVProfileNetwork `json:"network"`
+	Model       string           `json:"model"`
+	Tizen       string           `json:"tizen"`
+	MaxLinkMbps int              `json:"maxLinkMbps"`
+	Containers  []string         `json:"containers"`
+	Video       TVProfileVideo   `json:"video"`
+	Audio       TVProfileAudio   `json:"audio"`
+	HLS         TVProfileHLS     `json:"hls"`
+	Subtitles   TVProfileSubs    `json:"subtitles"`
+	Network     TVProfileNetwork `json:"network"`
 }
 
 // TVProfileVideo — что ТВ умеет по видео.
@@ -37,9 +37,9 @@ type TVProfileAudio struct {
 
 // TVProfileHLS — параметры HLS для этого ТВ.
 type TVProfileHLS struct {
-	Preferred      string `json:"preferred"` // ts|fmp4 (для Tizen 3.0 — ts)
-	SegmentSec     int    `json:"segmentSec"`
-	KeyframeAligned bool  `json:"keyframeAligned"`
+	Preferred       string `json:"preferred"` // ts|fmp4 (для Tizen 3.0 — ts)
+	SegmentSec      int    `json:"segmentSec"`
+	KeyframeAligned bool   `json:"keyframeAligned"`
 }
 
 // TVProfileSubs — способ показа субтитров (свой оверлей, docs/07 §8).
