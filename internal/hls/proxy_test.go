@@ -103,7 +103,7 @@ func TestAuthQuery(t *testing.T) {
 		t.Fatalf("при auth.disabled токен не нужен, получено %q", got)
 	}
 	cfg.Auth.Disabled = false
-	cfg.Auth.Token = "abc123"
+	cfg.SetToken("abc123")
 	if got := AuthQuery(cfg); got != "?token=abc123" {
 		t.Fatalf("AuthQuery = %q, ожидалось ?token=abc123", got)
 	}
@@ -115,7 +115,7 @@ func TestAuthQuery(t *testing.T) {
 // Токен больше не хранится в прокси, поэтому берём его из конфига.
 func proxyWithToken(tok string) *Proxy {
 	cfg := &config.Config{}
-	cfg.Auth.Token = tok
+	cfg.SetToken(tok)
 	return &Proxy{cfg: cfg}
 }
 
@@ -162,7 +162,7 @@ func TestAuthQueryEscapesToken(t *testing.T) {
 		t.Fatalf("без токена ожидалась пустая строка, получено %q", got)
 	}
 	on := &config.Config{}
-	on.Auth.Token = "ab+c/d"
+	on.SetToken("ab+c/d")
 	if got := AuthQuery(on); got != "?token=ab%2Bc%2Fd" {
 		t.Fatalf("AuthQuery = %q, ожидалось экранирование спецсимволов", got)
 	}
@@ -173,12 +173,12 @@ func TestAuthQueryEscapesToken(t *testing.T) {
 // новый токен, иначе ТВ получал 401 на сегменты (чёрный экран) до перезапуска orc.
 func TestWithAuthFollowsTokenRotation(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Auth.Token = "old"
+	cfg.SetToken("old")
 	p := &Proxy{cfg: cfg}
 	if got := p.withAuth("seg1.ts"); got != "seg1.ts?token=old" {
 		t.Fatalf("до смены токена: %q", got)
 	}
-	cfg.Auth.Token = "new"
+	cfg.SetToken("new")
 	if got := p.withAuth("seg1.ts"); got != "seg1.ts?token=new" {
 		t.Fatalf("после смены токена: %q, ожидалось seg1.ts?token=new", got)
 	}

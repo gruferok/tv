@@ -455,8 +455,11 @@ check('StreamURL содержит токен (master.m3u8 и прямой фай
   mediaSrc.indexOf('hls.AuthQuery(s.d.Cfg)') >= 0,
   'без токена AVPlay получает 401 на первом сегменте — чёрный экран при включённом auth');
 var hlsSrc = fs.readFileSync(path.join(ROOT, 'internal', 'hls', 'proxy.go'), 'utf8');
+/* Строки-URI плейлиста проходят через localURI (снять адрес TorrServer, сохранить
+   подкаталог) и затем получают токен через withAuth — проверяем именно эту связку,
+   иначе токен перестал бы доезжать до сегментов. */
 check('ссылки сегментов в плейлисте переписаны с токеном',
-  hlsSrc.indexOf('p.withAuth(uri)') >= 0,
+  hlsSrc.indexOf('p.withAuth(localURI(') >= 0,
   'относительные ссылки плейлиста не наследуют query мастера');
 
 /* ---- 2. загрузка и первый экран без настроенного сервера ---- */

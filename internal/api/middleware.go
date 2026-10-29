@@ -37,11 +37,13 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		if s.d.Cfg.AuthDisabledEffective() {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
+		// Token(), а не поле напрямую: ротация меняет его под мьютексом, иначе
+		// обработчики читали бы строку параллельно с записью (гонка).
+		want := s.d.Cfg.Token()
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,

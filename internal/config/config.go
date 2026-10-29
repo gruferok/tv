@@ -8,7 +8,6 @@
 package config
 
 import (
-	"sync"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Config — корень orc.config.json.
@@ -36,9 +36,9 @@ type Config struct {
 	Playback   Playback   `json:"playback"`
 	Jobs       Jobs       `json:"jobs"`
 	Log        LogCfg     `json:"log"`
-	Browser    Browser    `json:"browser"`  // фоновый Chrome: доставка онлайн-контента (docs/12 §4)
-	TV         TV         `json:"tv"`       // ТВ как устройство: WS-remote, WOL (docs/12 §5.6)
-	TVLink     TVLink     `json:"tvlink"`   // канал «панель ↔ приложение» (docs/12 §5, ADR-14)
+	Browser    Browser    `json:"browser"` // фоновый Chrome: доставка онлайн-контента (docs/12 §4)
+	TV         TV         `json:"tv"`      // ТВ как устройство: WS-remote, WOL (docs/12 §5.6)
+	TVLink     TVLink     `json:"tvlink"`  // канал «панель ↔ приложение» (docs/12 §5, ADR-14)
 
 	// Path — путь, из которого конфиг был загружен (не сериализуется).
 	Path string `json:"-"`
@@ -72,13 +72,13 @@ type DNS struct {
 
 // Core — управляемое ядро маршрутизации (sing-box; docs/06 §8, docs/09 §5).
 type Core struct {
-	Kind       string     `json:"kind"`       // singbox
-	Binary     string     `json:"binary"`     // bin/sing-box.exe
-	ConfigPath string     `json:"configPath"` // config/core.generated.json — генерирует orc
-	RulesPath  string     `json:"rulesPath"`  // config/rules.json — редактируется из приложения
-	ProfilesDir string    `json:"profilesDir"`
-	AutoStart  bool       `json:"autoStart"`
-	KillSwitch KillSwitch `json:"killSwitch"`
+	Kind        string     `json:"kind"`       // singbox
+	Binary      string     `json:"binary"`     // bin/sing-box.exe
+	ConfigPath  string     `json:"configPath"` // config/core.generated.json — генерирует orc
+	RulesPath   string     `json:"rulesPath"`  // config/rules.json — редактируется из приложения
+	ProfilesDir string     `json:"profilesDir"`
+	AutoStart   bool       `json:"autoStart"`
+	KillSwitch  KillSwitch `json:"killSwitch"`
 }
 
 // KillSwitch — поведение при падении ядра (docs/05 §6).
@@ -101,17 +101,17 @@ type TorrServer struct {
 
 // FFmpeg — параметры транскодирования.
 type FFmpeg struct {
-	Path         string `json:"path"`
-	HWAccel      string `json:"hwaccel"`      // auto|none|qsv|nvenc
-	H264Encoder  string `json:"h264Encoder"`  // auto|libx264|h264_qsv|h264_nvenc
-	MaxConcurrent int   `json:"maxConcurrent"`
+	Path          string `json:"path"`
+	HWAccel       string `json:"hwaccel"`     // auto|none|qsv|nvenc
+	H264Encoder   string `json:"h264Encoder"` // auto|libx264|h264_qsv|h264_nvenc
+	MaxConcurrent int    `json:"maxConcurrent"`
 }
 
 // Files — корни «полки файлов» на ПК.
 type Files struct {
-	Roots       []string `json:"roots"`
+	Roots        []string `json:"roots"`
 	ExcludeGlobs []string `json:"excludeGlobs"`
-	Extensions  []string `json:"extensions"`
+	Extensions   []string `json:"extensions"`
 }
 
 // Catalog — метаданные TMDB.
@@ -146,9 +146,9 @@ type Playback struct {
 
 // Jobs — фоновые задачи.
 type Jobs struct {
-	ScanCron       string `json:"scanCron"`
-	PosterPrefetch bool   `json:"posterPrefetch"`
-	CacheCleanupDays int  `json:"cacheCleanupDays"`
+	ScanCron         string `json:"scanCron"`
+	PosterPrefetch   bool   `json:"posterPrefetch"`
+	CacheCleanupDays int    `json:"cacheCleanupDays"`
 }
 
 // LogCfg — логирование.
@@ -164,22 +164,22 @@ type LogCfg struct {
 // Окно живёт за пределами экранов (offscreen) или в headless-режиме, звук страницы заглушен:
 // на ТВ идёт звук извлечённого потока, а не с ПК. CDP слушается только на 127.0.0.1 (ADR-16).
 type Browser struct {
-	Binary         string   `json:"binary"`         // путь к chrome.exe; пусто — автопоиск
-	LaunchMode     string   `json:"launchMode"`     // user-session | headless
-	ProfileDir     string   `json:"profileDir"`     // куки/логины сайтов
-	RemoteDebugPort int     `json:"remoteDebugPort"` // 9222 — только 127.0.0.1
-	ExtensionsDir  string   `json:"extensionsDir"`  // распакованные расширения (MV3)
-	Offscreen      bool     `json:"offscreen"`      // держать окно за пределами экранов
-	WindowX        int      `json:"windowX"`
-	WindowY        int      `json:"windowY"`
-	WindowW        int      `json:"windowW"`
-	WindowH        int      `json:"windowH"`
-	MuteAudio      bool     `json:"muteAudio"`      // звук страницы не нужен: звук идёт с потока
-	HWAccel        bool     `json:"hardwareAcceleration"`
-	SniffPatterns  []string `json:"sniffPatterns"`  // маски URL, по которым ищем поток
-	RecipesPath    string   `json:"recipesPath"`    // config/browser.recipes.json
-	MaxTabs        int      `json:"maxTabs"`        // сколько вкладок держим одновременно
-	IdleStopSec    int      `json:"idleStopSec"`    // гасим браузер после простоя
+	Binary          string   `json:"binary"`          // путь к chrome.exe; пусто — автопоиск
+	LaunchMode      string   `json:"launchMode"`      // user-session | headless
+	ProfileDir      string   `json:"profileDir"`      // куки/логины сайтов
+	RemoteDebugPort int      `json:"remoteDebugPort"` // 9222 — только 127.0.0.1
+	ExtensionsDir   string   `json:"extensionsDir"`   // распакованные расширения (MV3)
+	Offscreen       bool     `json:"offscreen"`       // держать окно за пределами экранов
+	WindowX         int      `json:"windowX"`
+	WindowY         int      `json:"windowY"`
+	WindowW         int      `json:"windowW"`
+	WindowH         int      `json:"windowH"`
+	MuteAudio       bool     `json:"muteAudio"` // звук страницы не нужен: звук идёт с потока
+	HWAccel         bool     `json:"hardwareAcceleration"`
+	SniffPatterns   []string `json:"sniffPatterns"` // маски URL, по которым ищем поток
+	RecipesPath     string   `json:"recipesPath"`   // config/browser.recipes.json
+	MaxTabs         int      `json:"maxTabs"`       // сколько вкладок держим одновременно
+	IdleStopSec     int      `json:"idleStopSec"`   // гасим браузер после простоя
 }
 
 // TV — телевизор как управляемое устройство (docs/12 §5.6).
@@ -395,7 +395,11 @@ func (c *Config) saveLocked(path string) error {
 	if path == "" {
 		return errors.New("не задан путь конфига")
 	}
+	// auth.token маршалится из структуры: держим RLock, чтобы ротация токена не
+	// гонялась с записью файла (иначе -race в CI поймает это как гонку).
+	tokenMu.RLock()
 	b, err := json.MarshalIndent(c, "", "  ")
+	tokenMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -433,18 +437,58 @@ func (c *Config) ensureTokenLocked() (string, error) {
 	if c.Auth.Disabled {
 		return "", nil
 	}
-	if len(c.Auth.Token) > 0 {
-		return c.Auth.Token, nil
+	if t := c.Token(); len(t) > 0 {
+		return t, nil
 	}
+	token, err := GenerateToken()
+	if err != nil {
+		return "", err
+	}
+	c.SetToken(token)
+	if c.Path == "" {
+		return token, nil
+	}
+	return token, c.saveLocked(c.Path)
+}
+
+// GenerateToken — новый токен доступа: 32 случайных байта в hex (64 символа).
+//
+// Отдельная функция нужна ротации: новый токен генерируется в переменную и
+// публикуется одним присваиванием. Раньше POST /auth/token/rotate сначала
+// обнулял auth.token в конфиге и только потом генерировал новый — в это окно
+// authMW видел пустой токен и ПУСКАЛ любой запрос без авторизации; при ошибке
+// записи файла в памяти оставался новый токен, которого не было на диске.
+func GenerateToken() (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	c.Auth.Token = hex.EncodeToString(buf)
-	if c.Path == "" {
-		return c.Auth.Token, nil
-	}
-	return c.Auth.Token, c.saveLocked(c.Path)
+	return hex.EncodeToString(buf), nil
+}
+
+// tokenMu защищает auth.token: его читают обработчики запросов (middleware,
+// HLS-прокси, метаданные), а меняет ротация из веб-морды.
+var tokenMu sync.RWMutex
+
+// Token возвращает текущий токен доступа.
+func (c *Config) Token() string {
+	tokenMu.RLock()
+	defer tokenMu.RUnlock()
+	return c.Auth.Token
+}
+
+// SetToken публикует новый токен одним присваиванием (без окна «пусто»).
+func (c *Config) SetToken(token string) {
+	tokenMu.Lock()
+	c.Auth.Token = token
+	tokenMu.Unlock()
+}
+
+// AuthDisabledEffective — авторизация фактически выключена: явно отключена в
+// конфиге или токен пуст (так бывает только при auth.disabled=true либо до
+// EnsureToken на самом первом старте).
+func (c *Config) AuthDisabledEffective() bool {
+	return c.Auth.Disabled || c.Token() == ""
 }
 
 // BaseDir — корень установки: от него считаются относительные пути из конфига
@@ -489,4 +533,6 @@ func (c *Config) CoreConfigPath() string { return c.Resolve(c.Core.ConfigPath) }
 
 // BudgetMbps — бюджет битрейта для канала ТВ: maxLinkMbps × linkBudgetPercent / 100.
 // Значение обязано совпадать с tv-profile.maxBitrateMbps (docs/06 §3, docs/04).
-func (c *Config) BudgetMbps() int { return TVProfileBudget(LinkMbpsDefault, c.Playback.LinkBudgetPercent) }
+func (c *Config) BudgetMbps() int {
+	return TVProfileBudget(LinkMbpsDefault, c.Playback.LinkBudgetPercent)
+}

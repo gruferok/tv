@@ -115,10 +115,10 @@ func (p *Proxy) releaseSlot() {
 // когда авторизация выключена. Публичная, потому что тот же суффикс нужен API
 // (StreamURL в ответе /play) и веб-морде (постеры).
 func AuthQuery(cfg *config.Config) string {
-	if cfg == nil || cfg.Auth.Disabled || cfg.Auth.Token == "" {
+	if cfg == nil || cfg.AuthDisabledEffective() {
 		return ""
 	}
-	return "?token=" + url.QueryEscape(cfg.Auth.Token)
+	return "?token=" + url.QueryEscape(cfg.Token())
 }
 
 // tokenQuery — актуальный «?token=…» (пусто, если авторизация выключена).

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"orc/internal/config"
 	"orc/internal/torrent"
 )
 
@@ -15,17 +16,22 @@ import (
 // Токен меняется по кнопке в веб-морде: после этого ТВ нужно один раз ввести новый токен.
 // Возвращаем новый токен один раз в ответе (в логи он не попадает).
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
-	old := s.d.Cfg.Auth.Token
-	s.d.Cfg.Begin()
-	defer s.d.Cfg.End()
-	s.d.Cfg.Auth.Token = ""
-	token, err := s.d.Cfg.EnsureTokenLocked()
+	/* Новый токен сначала в переменную, потом одно присваивание. Раньше здесь
+	   было Auth.Token = "" и только затем генерация: в это окно authMW считал
+	   авторизацию выключенной и пропускал ЛЮБОЙ запрос без токена, а при ошибке
+	   записи файла в памяти оставался токен, которого нет на диске (ТВ получал
+	   401 до перезапуска orc). */
+	token, err := config.GenerateToken()
 	if err != nil {
-		s.d.Cfg.Auth.Token = old
 		s.writeError(w, r, errInternal(err))
 		return
 	}
+	s.d.Cfg.Begin()
+	defer s.d.Cfg.End()
+	old := s.d.Cfg.Token()
+	s.d.Cfg.SetToken(token)
 	if err := s.d.Cfg.SaveLocked(s.d.Cfg.Path); err != nil {
+		s.d.Cfg.SetToken(old) // старый токен продолжает работать: ничего не потеряли
 		s.writeError(w, r, errInternal(err))
 		return
 	}
