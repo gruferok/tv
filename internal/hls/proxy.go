@@ -61,10 +61,16 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 // когда авторизация выключена. Публичная, потому что тот же суффикс нужен API
 // (StreamURL в ответе /play) и веб-морде (постеры).
 func AuthQuery(cfg *config.Config) string {
-	if cfg == nil || cfg.Auth.Disabled || cfg.Auth.Token == "" {
+	if cfg == nil || cfg.Auth.Disabled {
 		return ""
 	}
-	return "?token=" + url.QueryEscape(cfg.Auth.Token)
+	// Снимок под блокировкой записи конфига — чтение без неё гонялось
+	// с ротацией токена (ревью 25.10, аг.4 №5).
+	tok := cfg.Token()
+	if tok == "" {
+		return ""
+	}
+	return "?token=" + url.QueryEscape(tok)
 }
 
 // tokenQuery — актуальный «?token=…» (пусто, если авторизация выключена).

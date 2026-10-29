@@ -37,11 +37,14 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		// Единый снимок токена под блокировкой записи конфига: прежние два
+		// бесхолостых чтения гонялись с ротацией, а в окне Token=="" ветка
+		// ниже пропускала запрос вовсе без проверки (ревью 25.10, аг.6 №1).
+		want := s.d.Cfg.Token()
+		if s.d.Cfg.Auth.Disabled || want == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,

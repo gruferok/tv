@@ -46,6 +46,37 @@ func TestTVProfileBudget(t *testing.T) {
 	}
 }
 
+// TestRegenerateTokenLocked — новый токен отличается от старого, виден через
+// Token() и не требует записи файла (откат при ошибке записи делает вызывающая).
+func TestRegenerateTokenLocked(t *testing.T) {
+	c := Default()
+	c.Begin()
+	first, err := c.EnsureTokenLocked()
+	if err != nil || first == "" {
+		t.Fatalf("EnsureTokenLocked: %q, %v", first, err)
+	}
+	second, err := c.RegenerateTokenLocked()
+	c.End()
+	if err != nil {
+		t.Fatalf("RegenerateTokenLocked: %v", err)
+	}
+	if second == "" || second == first {
+		t.Fatalf("токен не перегенерирован: %q -> %q", first, second)
+	}
+	if got := c.Token(); got != second {
+		t.Fatalf("Token() = %q, ожидался %q", got, second)
+	}
+
+	off := Default()
+	off.Auth.Disabled = true
+	off.Begin()
+	tok, err := off.RegenerateTokenLocked()
+	off.End()
+	if err != nil || tok != "" {
+		t.Fatalf("при выключенной авторизации ожидался пустой токен: %q, %v", tok, err)
+	}
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	if _, _, err := Load(filepath.Join(t.TempDir(), "no-such.json")); err == nil {
 		t.Fatal("Load несуществующего файла должен вернуть ошибку")

@@ -15,17 +15,22 @@ import (
 // Токен меняется по кнопке в веб-морде: после этого ТВ нужно один раз ввести новый токен.
 // Возвращаем новый токен один раз в ответе (в логи он не попадает).
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
-	old := s.d.Cfg.Auth.Token
+	/* Ротация целиком под Begin/End: старый токен снимается после взятия
+	   блокировки (чтение до Begin гонялось с писателем), новый генерируется
+	   ДО записи файла — окна с пустым токеном (auth пропускал всё) не
+	   существует, а при ошибке записи память откатывается к старому токену,
+	   чтобы не разъезжаться с файлом (R7-7, аг.4 №5, аг.6 №1). */
 	s.d.Cfg.Begin()
 	defer s.d.Cfg.End()
-	s.d.Cfg.Auth.Token = ""
-	token, err := s.d.Cfg.EnsureTokenLocked()
+	old := s.d.Cfg.Auth.Token
+	token, err := s.d.Cfg.RegenerateTokenLocked()
 	if err != nil {
 		s.d.Cfg.Auth.Token = old
 		s.writeError(w, r, errInternal(err))
 		return
 	}
 	if err := s.d.Cfg.SaveLocked(s.d.Cfg.Path); err != nil {
+		s.d.Cfg.Auth.Token = old
 		s.writeError(w, r, errInternal(err))
 		return
 	}

@@ -447,6 +447,34 @@ func (c *Config) ensureTokenLocked() (string, error) {
 	return c.Auth.Token, c.saveLocked(c.Path)
 }
 
+// Token — актуальный токен, прочитанный под блокировкой записи конфига.
+// Все рантайм-читатели (authMW, AuthQuery, /meta/schema) обязаны брать токен
+// через него: голое чтение Auth.Token гонялось с ротацией и в окне
+// Token=="" пропускало запросы без проверки (ревью 25.10.2026, аг.4 №5,
+// аг.6 №1, аг.8 §3.2).
+func (c *Config) Token() string {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	return c.Auth.Token
+}
+
+// RegenerateTokenLocked — новый токен под уже взятой блокировкой (Begin/End).
+// Присваивает, но НЕ пишет файл: вызывающая сторона сохраняет сама и при
+// ошибке записи откатывает старое значение — иначе в памяти живёт новый токен,
+// а на диске остаётся старый (R7-7).
+func (c *Config) RegenerateTokenLocked() (string, error) {
+	if c.Auth.Disabled {
+		c.Auth.Token = ""
+		return "", nil
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	c.Auth.Token = hex.EncodeToString(buf)
+	return c.Auth.Token, nil
+}
+
 // BaseDir — корень установки: от него считаются относительные пути из конфига
 // (bin/, data/, logs/, client/, config/*.generated.json).
 //
