@@ -215,7 +215,20 @@ func (r *Resolver) SetProfile(p config.TVProfile) {
 }
 
 // ErrUnsupported — ТВ не сыграет этот файл ни в одном режиме.
+// planFile больше не возвращает его для неподдержанных кодеков (R9-09:
+// неподдержанный кодек лечится транскодом); маркер остаётся для случая
+// «транскод невозможен» (например, нет ffmpeg) и классификации API.
 var ErrUnsupported = errors.New("формат не поддерживается телевизором")
+
+// containerInProfile — есть ли контейнер в списке поддерживаемых профиля.
+func containerInProfile(p config.TVProfile, container string) bool {
+	for _, c := range p.Containers {
+		if strings.EqualFold(strings.TrimSpace(c), container) {
+			return true
+		}
+	}
+	return false
+}
 
 // PlanFile решает режим для файла с известными характеристиками.
 // durationSec — длительность из каталога (у media_source длительности нет: она хранится в media_item).
@@ -249,22 +262,53 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 	if container == "" {
 		container = "mkv" // контейнер неизвестен: считаем MKV (самый частый случай торрентов)
 	}
+	/* Порядок решений по видео (таблица сценариев — аг.6 №13):
+	   пустой кодек → не угадываем; неподдержанный → транскод; hevc-в-чужом
+	   контейнере → ремукс, но БЕЗ раннего выхода — бюджет и HDR ниже должны
+	   ещё поднять режим (агент10 №11). Раньше remux-ветка возвращалась сразу
+	   и HEVC-файл выше бюджета шёл remux'ом до буферизации на ТВ. */
 	videoOK := profile.VideoSupported(vcodec, container)
-	if !videoOK && vcodec != "" {
-		// HEVC в недопустимом контейнере лечится ремуксом (перепаковкой без перекодирования).
-		if (vcodec == "hevc" || vcodec == "h265") && profile.Video.HEVC {
-			plan.Mode, plan.Reason = ModeRemux, "hevc в неподдерживаемом контейнере — перепаковка в MKV/TS"
-			return plan, nil
+	videoDecided := ""
+	switch {
+	case vcodec == "":
+		// Кодеки неизвестны (скан без probe/ffprobe не ответил) — не подсовываем
+		// direct вопреки обещанию «сервер никогда не угадывает оптимистично»
+		// (R9-08, аг.6 №13): контейнер профиля — ремукс, чужой — транскод.
+		if containerInProfile(profile, container) {
+			videoDecided = ModeRemux
+			plan.Reason = "кодеки неизвестны — ремукс (звук перекладываем в AAC)"
+		} else {
+			videoDecided = ModeTranscode
+			plan.Reason = "кодеки неизвестны и контейнер " + container + " вне списка профиля — транскод"
 		}
-		return Plan{}, fmt.Errorf("%w: видео %s/%s", ErrUnsupported, vcodec, container)
+	case !videoOK && (vcodec == "hevc" || vcodec == "h265") && profile.Video.HEVC:
+		// HEVC в недопустимом контейнере лечится ремуксом (перепаковкой без
+		// перекодирования); бюджет/HDR проверяются ниже (агент10 №11).
+		videoDecided = ModeRemux
+		plan.Reason = "hevc в неподдерживаемом контейнере — перепаковка в MKV/TS"
+	case !videoOK:
+		// Неподдержанный кодек лечится транскодом: ffmpeg на ПК есть, а отказ
+		// 409 делал библиотеку .avi/.mkv с XviD/VP9 неиграбельной целиком
+		// (R9-09). Отказ ErrUnsupported остаётся для будущей проверки
+		// «транскод невозможен», а не для отсутствия профиля.
+		videoDecided = ModeTranscode
+		plan.Reason = fmt.Sprintf("видео %s/%s не поддержано профилем — перекодируем (транскод)", vcodec, container)
 	}
-
-	// 2. Звук: если первая дорожка не поддержана — ремукс; если и это не помогает — транскод.
-	audioOK, certain := profile.AudioSupported(acodec)
-	if acodec != "" && (!audioOK || !certain) {
-		plan.Mode, plan.Reason = ModeRemux, "звук "+acodec+" не поддержан или не подтверждён (T-7) — транскод звука в AAC"
+	if videoDecided != "" {
+		plan.Mode = videoDecided
 	} else {
-		plan.Mode, plan.Reason = ModeDirect, "контейнер и кодеки поддержаны"
+		// 2. Звук: если первая дорожка не поддержана или неизвестна — ремукс
+		// (звук в AAC в любом HLS-режиме уже перекладывается); иначе direct.
+		audioOK, certain := profile.AudioSupported(acodec)
+		if acodec == "" {
+			plan.Mode = ModeRemux
+			plan.Reason = "кодек звука неизвестен — ремукс (звук перекладываем в AAC)"
+		} else if !audioOK || !certain {
+			plan.Mode = ModeRemux
+			plan.Reason = "звук " + acodec + " не поддержан или не подтверждён (T-7) — транскод звука в AAC"
+		} else {
+			plan.Mode, plan.Reason = ModeDirect, "контейнер и кодеки поддержаны"
+		}
 	}
 
 	// 3. Битрейт выше бюджета канала → транскод (иначе ТВ будет буферизовать бесконечно).
@@ -295,8 +339,14 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 			break
 		}
 	}
+	if fi.ID == 0 && fileID > 0 {
+		// Явно запрошенный, но не найденный файл отклоняем: раньше молча
+		// брался крупнейший — «fileId=999» тихо смотрел чужой фильм
+		// (агент10 №21; ключ источника при этом был бы от запрошенного — R7-14).
+		return Plan{}, fmt.Errorf("%w: файл %d не найден в раздаче", torrent.ErrNotFound, fileID)
+	}
 	if fi.ID == 0 && len(info.Files) > 0 {
-		// fileID не указан — берём самый крупный файл (обычно это и есть фильм).
+		// fileID не указан (0) — берём самый крупный файл (обычно это и есть фильм).
 		for _, f := range info.Files {
 			if f.Size > fi.Size {
 				fi = f

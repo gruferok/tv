@@ -2,11 +2,13 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"orc/internal/config"
 	"orc/internal/store"
+	"orc/internal/torrent"
 )
 
 func TestExtOf(t *testing.T) {
@@ -253,5 +255,125 @@ func TestSetProfileAffectsPlan(t *testing.T) {
 	}
 	if plan2.Mode != ModeDirect {
 		t.Fatalf("после подъёма бюджета: режим %q, ожидался direct (конфиг применился не сразу)", plan2.Mode)
+	}
+}
+
+// fakeProbeEngine — для PlanTorrent достаточно перекрыть ProbeFile; остальные
+// методы в тестах не вызываются (встроенный интерфейс на случай ошибки).
+type fakeProbeEngine struct {
+	torrent.Engine
+}
+
+func (fakeProbeEngine) ProbeFile(context.Context, string, int) (torrent.FileInfo, error) {
+	return torrent.FileInfo{}, torrent.ErrNotReady
+}
+
+// TestPlanFileUnknownCodecsDoNotGuessDirect — пустые кодеки не получают
+// direct (R9-08/аг.6 №13), неподдержанный кодек идёт транскодом вместо
+// 409 (R9-09).
+func TestPlanFileUnknownCodecsDoNotGuessDirect(t *testing.T) {
+	cfg := config.Default()
+	prof := config.DefaultTVProfile(cfg)
+	r := NewResolver(cfg, prof, nil, nil)
+
+	unknownProfile := store.MediaSource{ID: "u1", Container: ".mkv"}
+	plan, err := r.PlanFile(context.Background(), unknownProfile, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile(пустые кодеки, mkv): %v", err)
+	}
+	if plan.Mode != ModeRemux {
+		t.Errorf("пустые кодеки + контейнер профиля: режим %q, ожидался remux (не direct)", plan.Mode)
+	}
+
+	unknownForeign := store.MediaSource{ID: "u2", Container: ".avi"}
+	plan, err = r.PlanFile(context.Background(), unknownForeign, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile(пустые кодеки, avi): %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Errorf("пустые кодеки + чужой контейнер: режим %q, ожидался transcode", plan.Mode)
+	}
+
+	unsupported := store.MediaSource{ID: "u3", Container: ".avi", VCodec: "xvid", ACodec: "mp3"}
+	plan, err = r.PlanFile(context.Background(), unsupported, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile(xvid/avi) не должен отдавать ошибку: %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Errorf("xvid/avi: режим %q, ожидался transcode (R9-09: не 409)", plan.Mode)
+	}
+
+	unknownAudio := store.MediaSource{ID: "u4", Container: ".mkv", VCodec: "h264"}
+	plan, err = r.PlanFile(context.Background(), unknownAudio, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile(h264 + пустой звук): %v", err)
+	}
+	if plan.Mode != ModeRemux {
+		t.Errorf("пустой кодек звука: режим %q, ожидался remux (не direct)", plan.Mode)
+	}
+}
+
+// TestPlanFileHEVCMuxStillChecksBudgetAndHDR — ремукс-ветка HEVC больше не
+// возвращается раньше бюджета и HDR (агент10 №11).
+func TestPlanFileHEVCMuxStillChecksBudgetAndHDR(t *testing.T) {
+	cfg := config.Default()
+	prof := config.DefaultTVProfile(cfg)
+	prof.Video.MaxBitrateMbps = 20
+	r := NewResolver(cfg, prof, nil, nil)
+
+	// HEVC в неподдерживаемом контейнере (remux) + битрейт 50 Мбит > бюджета 20.
+	heavy := store.MediaSource{ID: "h1", Container: ".avi", VCodec: "hevc", ACodec: "aac", BitrateKbps: 50000}
+	plan, err := r.PlanFile(context.Background(), heavy, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile(hevc/avi): %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Errorf("hevc/avi выше бюджета: режим %q, ожидался transcode (агент10 №11)", plan.Mode)
+	}
+
+	// HEVC в поддержанном контейнере + HDR10 не подтверждён → транскод в SDR.
+	hdr := store.MediaSource{ID: "h2", Container: ".mkv", VCodec: "hevc", ACodec: "aac", HDR: "hdr10"}
+	plan, err = r.PlanFile(context.Background(), hdr, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanFile(hdr): %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Errorf("HDR10 без подтверждения: режим %q, ожидался transcode (агент10 №11)", plan.Mode)
+	}
+}
+
+// TestPlanTorrentExplicitFileIDNotFound — явный fileId=999 отклоняется, а
+// не молча заменяется крупнейшим файлом (агент10 №21, R7-14); fileID=0 по-прежнему
+// выбирает крупнейший.
+func TestPlanTorrentExplicitFileIDNotFound(t *testing.T) {
+	cfg := config.Default()
+	prof := config.DefaultTVProfile(cfg)
+	r := NewResolver(cfg, prof, fakeProbeEngine{}, nil)
+	info := torrent.Info{
+		Hash: "abc123",
+		Files: []torrent.FileInfo{
+			{ID: 1, Path: "clip.mkv", Size: 10},
+			{ID: 2, Path: "film.mkv", Size: 200},
+		},
+	}
+
+	if _, err := r.PlanTorrent(context.Background(), info, 999, Source{}); !errors.Is(err, torrent.ErrNotFound) {
+		t.Errorf("fileId=999: ошибка %v, ожидался ErrNotFound", err)
+	}
+
+	plan, err := r.PlanTorrent(context.Background(), info, 0, Source{})
+	if err != nil {
+		t.Fatalf("PlanTorrent(fileID=0): %v", err)
+	}
+	if plan.FileID != 2 {
+		t.Errorf("fileID=0: выбран файл %d, ожидался крупнейший (2)", plan.FileID)
+	}
+
+	plan, err = r.PlanTorrent(context.Background(), info, 1, Source{})
+	if err != nil {
+		t.Fatalf("PlanTorrent(fileID=1): %v", err)
+	}
+	if plan.FileID != 1 {
+		t.Errorf("fileID=1: выбран файл %d", plan.FileID)
 	}
 }

@@ -36,8 +36,11 @@ func (s *Server) registerTorrentSource(ctx context.Context, info torrent.Info, f
 			break
 		}
 	}
-	if !found && len(info.Files) > 0 {
-		file = info.Files[0]
+	if !found {
+		// Явный fileID не найден в метаданных: раньше молча брали files[0] —
+		// ключ (по запрошенному fileID) и данные (от чужого файла) расходились,
+		// «История» получала чужой файл (R7-14, аг.10 №21).
+		return "", ""
 	}
 	name := file.Path
 	if name == "" {
