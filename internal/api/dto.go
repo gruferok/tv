@@ -116,6 +116,13 @@ type PlayRequest struct {
 	AudioTrack       int        `json:"audioTrack,omitempty"`
 	SubsTrack        string     `json:"subsTrack,omitempty"`
 	StartPositionSec float64    `json:"startPositionSec,omitempty"`
+	// Quality — выбор профиля качества в настройках ТВ (auto|up1080|up4k|save):
+	// раньше поле отсутствовало и сервер о выборе не знал (агент10 №29).
+	Quality string `json:"quality,omitempty"`
+	// MinMode — требуемый минимум режима при ручном перестроении («Перестроить
+	// поток»): поднимается в Lift перед планированием, чтобы повторный /play не
+	// возвращал тот же direct (агент10 №15).
+	MinMode string `json:"minMode,omitempty"`
 }
 
 // PlaySource — источник воспроизведения (файл на диске или файл в раздаче).

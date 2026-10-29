@@ -40,6 +40,10 @@ type Source struct {
 	AudioIdx  int    `json:"audioIdx,omitempty"`
 	SubsLang  string `json:"subsLang,omitempty"`
 	StartSec  float64 `json:"startPositionSec,omitempty"`
+	// Quality — профиль качества из настроек ТВ (агент10 №29); MinMode —
+	// требуемый минимум режима при ручном перестроении (агент10 №15).
+	Quality string `json:"quality,omitempty"`
+	MinMode string `json:"minMode,omitempty"`
 }
 
 // Plan — решение resolver'а.
@@ -241,6 +245,12 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 	if err != nil {
 		return plan, err
 	}
+	/* Клиент при ручном «Перестроить поток» просит минимум режима — поднимаем
+	   пол того же источника ДО расчёта applyLift: иначе повторный /play после
+	   ошибки возвращал тот же direct (агент10 №15). */
+	if srcReq.MinMode != "" {
+		r.Lift(sourceKeyMedia(src), srcReq.MinMode)
+	}
 	r.applyLift(&plan, src)
 	return plan, nil
 }
@@ -312,10 +322,18 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 	}
 
 	// 3. Битрейт выше бюджета канала → транскод (иначе ТВ будет буферизовать бесконечно).
+	// Деление float: раньше int-деление 63,9 Мбит округляло вниз и пропускало
+	// превышение (агент10 №12).
 	budget := profile.Video.MaxBitrateMbps
-	if budget > 0 && src.BitrateKbps > 0 && src.BitrateKbps/1000 > budget {
+	/* Профиль «Экономия» из настроек ТВ — жёсткий потолок 20 Мбит (агент10 №29:
+	   выбор качества раньше не доходил до сервера вовсе). Остальные профили
+	   (up1080/up4k) без разрешения источника в БД применяются как профиль. */
+	if srcReq.Quality == "save" && (budget == 0 || budget > 20) {
+		budget = 20
+	}
+	if budget > 0 && src.BitrateKbps > 0 && float64(src.BitrateKbps)/1000 > float64(budget) {
 		plan.Mode = ModeTranscode
-		plan.Reason = fmt.Sprintf("битрейт %d Мбит/с выше бюджета %d Мбит/с", src.BitrateKbps/1000, budget)
+		plan.Reason = fmt.Sprintf("битрейт %.1f Мбит/с выше бюджета %d Мбит/с", float64(src.BitrateKbps)/1000, budget)
 	}
 
 	// 4. HDR10 не подтверждён (T-6): если файл HDR, а ТВ не подтверждён — транскод в SDR.

@@ -322,3 +322,19 @@ func TestStartOrphanKilledOnSegmentTimeout(t *testing.T) {
 	}
 	p.Stop(s.ID)
 }
+
+// TestFFmpegArgsCarryBudget — транскод несёт измеримые -maxrate/-bufsize из
+// бюджета канала (агент10 №12): раньше ограничение не попадало в аргументы.
+func TestFFmpegArgsCarryBudget(t *testing.T) {
+	cfg := config.Default()
+	p := &Proxy{cfg: cfg}
+	s := &playback.Session{ID: "s_bud", Mode: playback.ModeTranscode}
+	src := LocalSource{Path: filepath.Join(t.TempDir(), "in.mkv"), BudgetKbps: 63000, HDR: "hdr10"}
+	args := strings.Join(p.ffmpegArgs(s, src, t.TempDir()), " ")
+	if !strings.Contains(args, "-maxrate 63000k") {
+		t.Errorf("нет -maxrate 63000k: %s", args)
+	}
+	if !strings.Contains(args, "-bufsize 126000k") {
+		t.Errorf("нет -bufsize 126000k: %s", args)
+	}
+}

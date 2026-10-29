@@ -510,10 +510,14 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
+	// BudgetKbps — бюджет канала для -maxrate/-bufsize транскода (агент10 №12);
+	// HDR — значение из media_source для предупреждения о tonemap (T-6).
+	BudgetKbps int
+	HDR        string
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).
@@ -540,6 +544,20 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 			"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", seg),
 			"-sc_threshold", "0",
 			"-map", fmt.Sprintf("0:a:%d?", src.AudioIdx), "-c:a", "aac", "-ac", "2", "-b:a", "192k")
+		// Измеримое ограничение кодирования по бюджету канала: без -maxrate
+		// и -bufsize -crf 20 снова может превысить доступную сеть (агент10 №12).
+		if src.BudgetKbps > 0 {
+			args = append(args,
+				"-maxrate", strconv.Itoa(src.BudgetKbps)+"k",
+				"-bufsize", strconv.Itoa(src.BudgetKbps*2)+"k")
+		}
+		if src.HDR != "" && !strings.EqualFold(src.HDR, "sdr") && p.lg != nil {
+			/* HDR→SDR: только yuv420p без tonemap-цепочки может искажать цвет —
+			   полноценный tonemap требует ffmpeg с libzimg и проверки на живом
+			   ТВ (агент10 №12, тест T-6). Пока честно предупреждаем в лог. */
+			p.lg.Warn("HDR-файл идёт в транскод без подтверждённой tonemap-цепочки (T-6)",
+				"session", s.ID, "hdr", src.HDR)
+		}
 	}
 	args = append(args,
 		"-f", "hls",

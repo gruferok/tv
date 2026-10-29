@@ -463,7 +463,16 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
-		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec}); err != nil {
+		// Бюджет канала и HDR — в аргументы ffmpeg: иначе -maxrate/-bufsize не
+		// могут считаться (агент10 №12), а HDR не виден логу о tonemap.
+		budgetKbps := 0
+		if s.d.Resolver != nil {
+			budgetKbps = s.d.Resolver.Profile().Video.MaxBitrateMbps * 1000
+		}
+		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{
+			Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec,
+			BudgetKbps: budgetKbps, HDR: src.HDR,
+		}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
 			return
@@ -753,6 +762,7 @@ func sourceFromRequest(req PlayRequest) playback.Source {
 	return playback.Source{
 		Type: req.Source.Type, Hash: req.Source.Hash, FileID: req.Source.FileID, MediaID: req.Source.ID,
 		AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack, StartSec: req.StartPositionSec,
+		Quality: req.Quality, MinMode: req.MinMode,
 	}
 }
 

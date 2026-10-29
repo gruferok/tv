@@ -377,3 +377,38 @@ func TestPlanTorrentExplicitFileIDNotFound(t *testing.T) {
 		t.Errorf("fileID=1: выбран файл %d", plan.FileID)
 	}
 }
+
+// TestPlanFileQualityAndMinMode — качество «Экономия» ставит потолок 20 Мбит
+// (агент10 №29), minMode при ручном перестроении поднимает режим этого же
+// планирования (агент10 №15).
+func TestPlanFileQualityAndMinMode(t *testing.T) {
+	cfg := config.Default()
+	prof := config.DefaultTVProfile(cfg)
+	prof.Video.MaxBitrateMbps = 63
+	r := NewResolver(cfg, prof, nil, nil)
+	src := store.MediaSource{ID: "q1", Container: ".mkv", VCodec: "h264", ACodec: "aac", BitrateKbps: 30000}
+
+	plan, err := r.PlanFile(context.Background(), src, 0, Source{Quality: "auto"})
+	if err != nil {
+		t.Fatalf("PlanFile(auto): %v", err)
+	}
+	if plan.Mode != ModeDirect {
+		t.Errorf("30 Мбит при бюджете 63 (auto): режим %q, ожидался direct", plan.Mode)
+	}
+
+	plan, err = r.PlanFile(context.Background(), src, 0, Source{Quality: "save"})
+	if err != nil {
+		t.Fatalf("PlanFile(save): %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Errorf("30 Мбит при потолке «Экономия» 20: режим %q, ожидался transcode (агент10 №29)", plan.Mode)
+	}
+
+	plan, err = r.PlanFile(context.Background(), src, 0, Source{Quality: "auto", MinMode: "transcode"})
+	if err != nil {
+		t.Fatalf("PlanFile(minMode): %v", err)
+	}
+	if plan.Mode != ModeTranscode {
+		t.Errorf("minMode=transcode: режим %q, ожидался transcode (агент10 №15)", plan.Mode)
+	}
+}

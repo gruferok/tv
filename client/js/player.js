@@ -293,8 +293,12 @@
     };
     if (opts && opts.audioTrack !== undefined) { req.audioTrack = opts.audioTrack; }
     if (opts && opts.subsTrack) { req.subsTrack = opts.subsTrack; }
-    /* Профиль качества («До 1080p», «Экономия») сервер учитывает сам — в /play
-       передаётся только источник и стартовая позиция, как в docs/08 §5. */
+    /* Профиль качества («До 1080p», «Экономия») уходит в /play: раньше поле
+       отсутствовало и сервер о выборе в настройках не знал (агент10 №29). */
+    var settings = ORC.store.settings() || {};
+    req.quality = settings.quality || 'auto';
+    /* minMode — требуемый минимум режима при ручном перестроении (агент10 №15). */
+    if (opts && opts.minMode) { req.minMode = opts.minMode; }
     return ORC.api.play(req);
   }
 
@@ -432,7 +436,11 @@
         });
         try {
           prepared = true;
-          if (startPositionSec > 0) {
+          /* Двойной -ss: для HLS-режимов (remux/transcode) смещение уже применил
+             серверный ffmpeg, повторный setCurrentTime сдвигал позицию второй раз
+             (агент10 №13, аг.6 №12). На живом ТВ-поведении проверить (T-записка
+             в rev/7.md §8). */
+          if (startPositionSec > 0 && (!plan || !plan.mode || plan.mode === 'direct')) {
             webapis.avplay.setCurrentTime(Math.floor(startPositionSec * 1000));
           }
           webapis.avplay.play();
@@ -587,7 +595,14 @@
     setState('preparing', 'Перестраиваю поток…');
 
     /* Дорожку и субтитры сохраняем: раньше перестроение сбрасывало выбор
-       пользователя на первую дорожку. */
+       пользователя на первую дорожку. Плюс требуемый минимум режима в тот же
+       playOpts: сервер поднимет пол источника, и повторный /play не вернёт
+       тот же direct (агент10 №15). minMode живёт до следующего обычного
+       play — там playOpts пересобирается начисто (см. openStream). */
+    if (playOpts) {
+      playOpts.minMode = plan && plan.mode === 'direct' ? 'remux'
+        : (plan && plan.mode === 'remux' ? 'transcode' : '');
+    }
     return requestPlay(src, at, playOpts || {}).then(function (res) {
       plan = res;
       session = res.session;
