@@ -33,7 +33,11 @@ def run(root):
                                "Проверять IsPrivate/IsLoopback для RemoteAddr."))
 
     # Секреты: значения не должны попадать в логи.
+    # Тесты на маскирование обязаны содержать литеральные секреты (иначе нечего
+    # проверять), поэтому файлы *_test.go этот эвристический поиск пропускает.
     for rel, text in code.items():
+        if rel.endswith("_test.go"):
+            continue
         for no, line in enumerate(text.split("\n"), 1):
             if re.search(r"(?i)(token|password|apikey|api_key|secret)", line) and re.search(r"\.(Info|Warn|Error|Debug)\(", line):
                 if re.search(r'"(token|pass|password|apiKey|key|secret)"', line) and "***" not in line:
