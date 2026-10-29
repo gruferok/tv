@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -32,11 +33,11 @@ var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
-	cfg     *config.Config
-	engine  torrent.Engine
-	reg     *playback.Registry
-	lg      *log.Logger
-	sup     *execx.Supervisor
+	cfg      *config.Config
+	engine   torrent.Engine
+	reg      *playback.Registry
+	lg       *log.Logger
+	sup      *execx.Supervisor
 	cacheDir string
 	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
 	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
@@ -304,14 +305,38 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 	return "master.m3u8?index=" + strconv.Itoa(fileID), nil
 }
 
+// cleanRel проверяет относительный путь внутри каталога сессии.
+//
+// Раньше маршрут был `/hls/{session}/{file}`, поэтому «/» в имени отвергалось
+// целиком: TorrServer-плейлисты со ссылками `seg/0001.ts` и субтитрами
+// `subs/eng.m3u8` отдавали 404, и HLS торрента не работал (находки 5 агентов).
+// Теперь подкаталоги разрешены, но каждый сегмент проверяется: никаких «..»,
+// пустых сегментов, обратных слэшей и абсолютных путей.
+func cleanRel(name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "\\\x00") || strings.HasPrefix(name, "/") {
+		return "", errors.New("некорректное имя файла")
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", errors.New("некорректное имя файла")
+		}
+	}
+	clean := path.Clean(name)
+	if clean != name || strings.HasPrefix(clean, "../") {
+		return "", errors.New("некорректное имя файла")
+	}
+	return clean, nil
+}
+
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
 func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
 	dir, err := p.sessionDir(s.ID)
 	if err != nil {
 		return nil, "", err
 	}
-	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
-		return nil, "", errors.New("некорректное имя файла")
+	name, err = cleanRel(name)
+	if err != nil {
+		return nil, "", err
 	}
 	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) от TorrServer — переписываем на наши URL.
 	if strings.HasSuffix(name, ".m3u8") {
@@ -341,11 +366,42 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 		}
 		return raw, contentTypeFor(name), nil
 	}
-	raw, err := p.waitFile(ctx, filepath.Join(dir, filepath.Base(name)), 15*time.Second)
+	raw, err := p.waitFile(ctx, filepath.Join(dir, filepath.FromSlash(name)), 15*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
 	return raw, contentTypeFor(name), nil
+}
+
+// localURI превращает ссылку из плейлиста в путь относительно сессии.
+//
+// Раньше от абсолютного адреса оставался только последний сегмент пути
+// (strings.LastIndex(uri, "/")), и «…/gst/<hash>/seg/0001.ts» становился
+// «0001.ts»: TorrServer кладёт HLS в подкаталоги, поэтому такие сегменты
+// отдавали 404 и поток обрывался. Теперь сохраняется весь путь после
+// «/gst/<hash>/» (или после хоста), query не теряется.
+func localURI(uri string) string {
+	if i := strings.Index(uri, "/gst/"); i >= 0 {
+		rest := uri[i+len("/gst/"):]
+		if j := strings.Index(rest, "/"); j >= 0 {
+			return rest[j+1:]
+		}
+		return rest
+	}
+	if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
+		u, err := url.Parse(uri)
+		if err == nil && u.Path != "" {
+			rel := strings.TrimPrefix(u.Path, "/")
+			if u.RawQuery != "" {
+				rel += "?" + u.RawQuery
+			}
+			return rel
+		}
+		if j := strings.LastIndex(uri, "/"); j >= 0 {
+			return uri[j+1:]
+		}
+	}
+	return uri
 }
 
 // rewritePlaylist переписывает относительные ссылки плейлиста на наши URL.
@@ -379,18 +435,7 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 		}
 		// Строка-URI: убираем возможные абсолютные адреса TorrServer (127.0.0.1:8090) —
 		// ТВ не имеет права ходить куда-либо, кроме orc (docs/05 §2).
-		uri := trimmed
-		if i := strings.Index(uri, "/gst/"); i >= 0 {
-			uri = uri[i+len("/gst/"):]
-			if j := strings.Index(uri, "/"); j >= 0 {
-				uri = uri[j+1:]
-			}
-		} else if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
-			if j := strings.LastIndex(uri, "/"); j >= 0 {
-				uri = uri[j+1:]
-			}
-		}
-		out.WriteString(p.withAuth(uri))
+		out.WriteString(p.withAuth(localURI(trimmed)))
 		out.WriteByte('\n')
 		rewritten++
 	}
@@ -537,10 +582,10 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).

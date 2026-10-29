@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"orc/internal/config"
@@ -241,5 +242,70 @@ func TestFileRejectsForeignSession(t *testing.T) {
 	}
 	if dir, err := p.sessionDir("s_0123abcd"); err != nil || dir != filepath.Join(cache, "s_0123abcd") {
 		t.Fatalf("sessionDir валидной сессии = %q, %v", dir, err)
+	}
+}
+
+// TestCleanRel — маршрут /hls/{session}/{file...} пускает подкаталоги
+// (seg/0001.ts, subs/eng.m3u8), но не выпускает за каталог сессии.
+func TestCleanRel(t *testing.T) {
+	good := map[string]string{
+		"seg0.ts":         "seg0.ts",
+		"seg/0001.ts":     "seg/0001.ts",
+		"subs/eng.m3u8":   "subs/eng.m3u8",
+		"a/b/c/init.mp4":  "a/b/c/init.mp4",
+		"index.m3u8":      "index.m3u8",
+		"файл с пробелом": "файл с пробелом",
+	}
+	for in, want := range good {
+		if got, err := cleanRel(in); err != nil || got != want {
+			t.Errorf("cleanRel(%q) = (%q, %v), ожидалось %q", in, got, err, want)
+		}
+	}
+	bad := []string{
+		"", "/etc/passwd", "../data/library.db", "seg/../../data/x", "..", ".",
+		"seg//0001.ts", "seg/./0001.ts", `seg\0001.ts`, "seg/0001.ts/", "//x",
+	}
+	for _, in := range bad {
+		if got, err := cleanRel(in); err == nil {
+			t.Errorf("cleanRel(%q) = %q, ожидалась ошибка", in, got)
+		}
+	}
+}
+
+// TestLocalURI — ссылки из плейлиста TorrServer лежат в подкаталогах; раньше от
+// абсолютного адреса оставалось только последнее имя, и сегменты отдавали 404.
+func TestLocalURI(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"seg0.ts", "seg0.ts"},
+		{"seg/0001.ts", "seg/0001.ts"},
+		{"http://127.0.0.1:8090/gst/abc123/seg/0001.ts", "seg/0001.ts"},
+		{"http://127.0.0.1:8090/gst/abc123/master.m3u8?index=2", "master.m3u8?index=2"},
+		{"http://127.0.0.1:8090/static/seg/7.ts", "static/seg/7.ts"},
+		{"https://example.org/hls/subs/eng.m3u8?x=1", "hls/subs/eng.m3u8?x=1"},
+	}
+	for _, c := range cases {
+		if got := localURI(c.in); got != c.want {
+			t.Errorf("localURI(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestRewritePlaylistKeepsSubdirs — то же самое, но на уровне всего плейлиста:
+// подкаталог и query сохраняются, токен дописывается к каждому URI.
+func TestRewritePlaylistKeepsSubdirs(t *testing.T) {
+	cfg := &config.Config{Auth: config.Auth{Token: "t0k"}}
+	p := New(cfg, nil, nil, nil, nil, t.TempDir())
+	raw := []byte("#EXTM3U\n#EXT-X-MAP:URI=\"init/init.mp4\"\n" +
+		"http://127.0.0.1:8090/gst/abc/seg/0001.ts\n" +
+		"subs/eng.m3u8\n")
+	out := string(p.rewritePlaylist(nil, raw, &playback.Session{ID: "s_1"}, ""))
+	for _, want := range []string{
+		`URI="init/init.mp4?token=t0k"`,
+		"seg/0001.ts?token=t0k",
+		"subs/eng.m3u8?token=t0k",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("в плейлисте нет %q:\n%s", want, out)
+		}
 	}
 }

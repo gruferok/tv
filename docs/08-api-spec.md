@@ -238,8 +238,8 @@ Authorization: Bearer <token>
 ### `GET /api/v1/hls/{session}/master.m3u8`
 Плейлист, сгенерированный/переписанный orc; сегменты указывают на `seg-<n>.ts` на `:8001`. Заголовки: `Cache-Control: no-store`.
 
-### `GET /api/v1/hls/{session}/{file}`
-`seg-*.ts`, `init.mp4` (если fMP4), `index.m3u8`. Если сегмент ещё не готов (торрент не докачал) — сервер держит соединение до 15 с, затем `503 SOURCE_NOT_READY`.
+### `GET /api/v1/hls/{session}/{file…}`
+`seg-*.ts`, `init.mp4` (если fMP4), `index.m3u8`. `{file…}` — **путь**, а не одно имя: TorrServer отдаёт HLS в подкаталогах (`seg/0001.ts`, `subs/eng.m3u8`), поэтому шаблон маршрута многозвенный. Каждый сегмент пути проверяется (`..`, пустые звенья, `\`, абсолютный путь → `400`), файл берётся только из `data/cache/hls/<session>/` либо из `/gst/<hash>/` TorrServer. Если сегмент ещё не готов (торрент не докачал) — сервер держит соединение до 15 с, затем `503 SOURCE_NOT_READY`.
 
 ### `POST /api/v1/progress`
 Батч прогресса (клиент шлёт раз в 10 с, можно пачкой за оффлайн-период):
@@ -411,7 +411,7 @@ WebVTT (внешний файл, извлечённые из контейнер�
 |---|---|---|
 | `GET /api/v1/file/{id}` (на `:8002`) | `video/*`, `application/octet-stream` | `Range` обязателен; `Accept-Ranges: bytes`; отдаём чанками 1 МБ; поддержка `HEAD` |
 | `GET /api/v1/hls/{session}/master.m3u8` | `application/vnd.apple.mpegurl` | `no-store` |
-| `GET /api/v1/hls/{session}/seg-*.ts` | `video/mp2t` | кэшируем последние N сегментов на диск в `data/cache/hls/<session>/` |
+| `GET /api/v1/hls/{session}/{file…}` | по расширению (`video/mp2t`, `video/mp4`, `text/vtt`) | путь внутри сессии: `seg-*.ts`, `init.mp4`, `seg/0001.ts`, `subs/eng.m3u8`; кэш — `data/cache/hls/<session>/` |
 | `GET /api/v1/subs/{session}/{lang}.vtt` | `text/vtt` | UTF-8, BOM удалён; клиент рисует субтитры сам (свой оверлей) |
 | `GET /api/v1/art/{name}` | `image/jpeg` | из `data/posters`, `Cache-Control: max-age=86400` |
 

@@ -94,7 +94,7 @@ func (s *Server) routes() {
 	m := s.mux
 
 	// 2. Служебные
-	m.HandleFunc("GET /api/v1/health", s.handleHealth)        // без токена
+	m.HandleFunc("GET /api/v1/health", s.handleHealth) // без токена
 	m.HandleFunc("GET /api/v1/tv-profile", s.handleTVProfile)
 	m.HandleFunc("GET /api/v1/jobs/{id}", s.handleJob)
 	m.HandleFunc("GET /api/v1/meta/schema", s.handleMetaSchema)
@@ -175,8 +175,12 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/art/{name}", s.handleArt)
 
 	// 9. Потоковые эндпоинты (тех же сессий, но на портах :8001/:8002)
-	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID)         // :8002, Range
-	m.HandleFunc("GET /api/v1/hls/{session}/{file}", s.handleHLSFile) // :8001
+	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID) // :8002, Range
+	/* {file...} — путь, а не одно имя: TorrServer отдаёт HLS в подкаталогах
+	   (seg/0001.ts, subs/eng.m3u8), и с односегментным шаблоном такие запросы
+	   получали 404 (находки 5 агентов в ревью 29.10.2026). Проверку «не выйти за
+	   каталог сессии» делает hls.Proxy.File. */
+	m.HandleFunc("GET /api/v1/hls/{session}/{file...}", s.handleHLSFile) // :8001
 	m.HandleFunc("GET /api/v1/subs/{session}/{lang}", s.notImplemented("субтитры (Sprint 2)"))
 
 	// Веб-морда (статика) — на :8000
