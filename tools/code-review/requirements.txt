@@ -1,0 +1,6 @@
+# Зависимости ПРОВЕРКИ (не проекта): tree-sitter-парсеры нужны агентам C02/C03/C07/C15
+# и tools/check-gotests.py. Версии зафиксированы по фактически проверенному набору.
+# Установка: python3 -m pip install -r tools/code-review/requirements.txt
+tree_sitter==0.22.3
+tree_sitter_go==0.21.2
+esprima==4.0.1

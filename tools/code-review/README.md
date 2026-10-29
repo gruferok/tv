@@ -8,6 +8,10 @@
 ## Запуск
 
 ```bash
+# Агентам C02/C03/C07/C15 и tools/check-gotests.py нужны парсеры. Без них
+# агент падает, и runner обязан показать ❌ (а не ✅), код возврата 1.
+python3 -m pip install -r tools/code-review/requirements.txt
+
 python3 tools/code-review/runner.py                    # все агенты
 python3 tools/code-review/runner.py --jobs 8           # больше параллелизма
 python3 tools/code-review/runner.py --only c03,c04     # выборочно
@@ -15,6 +19,8 @@ python3 tools/code-review/runner.py --repo /tmp/copy    # проверить К�
 ```
 
 Результат: `docs/specs/code-review-report.md` (+ `.json`), логи — `tools/code-review/.last-run/`.
+Код возврата: 0 — нет блокеров/важных и ни один агент не упал; 1 — иначе (даже если
+отчёт сгенерирован). Статус `✅` в таблице означает именно это, а не «агент что-то напечатал».
 
 ## Агенты и мандаты
 
