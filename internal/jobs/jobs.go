@@ -59,13 +59,20 @@ type Manager struct {
 
 	queue chan *task
 
-	mu    sync.RWMutex
-	tasks map[string]*taskState
+	mu      sync.RWMutex
+	tasks   map[string]*taskState
+	stopped bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
+
+// maxFinishedTasks — сколько завершённых задач держим в памяти. Раньше m.tasks
+// рос монотонно: за неделю работы скан/постеры/прогрев оставляли тысячи записей,
+// и каждая тащила копию Job с Result (находка 6, 9). Историю всё равно отдаёт БД
+// (List), в памяти нужны только свежие.
+const maxFinishedTasks = 128
 
 // NewManager создаёт менеджер. workers — сколько задач выполняем одновременно.
 func NewManager(st *store.Store, lg *log.Logger, workers int) *Manager {
@@ -93,12 +100,24 @@ func (m *Manager) Start(parent context.Context) {
 	}
 }
 
-// Stop дожидается завершения воркеров.
+// Stop останавливает воркеров и дожидается их.
+//
+// Раньше здесь был close(m.queue): повторный Stop закрывал канал второй раз
+// («close of closed channel»), а Submit после Stop отправлял в закрытый канал
+// («send on closed channel») — оба случая роняли orc целиком. Теперь Stop
+// идемпотентен, очередь не закрывается, а воркеры выходят по отмене контекста.
 func (m *Manager) Stop() {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		m.wg.Wait()
+		return
+	}
+	m.stopped = true
+	m.mu.Unlock()
 	if m.cancel != nil {
 		m.cancel()
 	}
-	close(m.queue)
 	m.wg.Wait()
 }
 
@@ -107,8 +126,23 @@ func (m *Manager) Submit(kind string, fn Func) string {
 	id := store.NewID("j")
 	ts := &taskState{job: Job{ID: id, Kind: kind, State: "queued", Message: "в очереди", Progress: 0}}
 	m.mu.Lock()
-	m.tasks[id] = ts
+	stopped := m.stopped
+	m.tasks[id] = ts // даже отклонённую видно в GET /jobs/{id}: клиент узнаёт причину
 	m.mu.Unlock()
+	m.prune()
+	if stopped {
+		// orc выключается: задача не будет выполнена, но падать нельзя.
+		ts.mu.Lock()
+		ts.job.State = "failed"
+		ts.job.Message = "orc останавливается, задача не запущена"
+		ts.job.FinishedAt = time.Now().UTC()
+		ts.mu.Unlock()
+		m.persist(ts, true)
+		if m.lg != nil {
+			m.lg.Warn("задача отклонена: менеджер остановлен", "kind", kind)
+		}
+		return id
+	}
 	m.persist(ts, true)
 
 	select {
@@ -167,8 +201,56 @@ func (m *Manager) List(limit int) []Job {
 
 func (m *Manager) worker(n int) {
 	defer m.wg.Done()
-	for t := range m.queue {
-		m.run(t)
+	ctx := m.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case t := <-m.queue:
+			m.run(t)
+		}
+	}
+}
+
+// prune убирает самые старые завершённые задачи, когда их накопилось больше
+// maxFinishedTasks. Вызывается после завершения задачи, под m.mu.
+func (m *Manager) prune() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.tasks) <= maxFinishedTasks {
+		return
+	}
+	var finished []string
+	finishedAt := map[string]time.Time{}
+	for id, ts := range m.tasks {
+		ts.mu.Lock()
+		state, at := ts.job.State, ts.job.FinishedAt
+		ts.mu.Unlock()
+		if state == "done" || state == "failed" || state == "cancelled" {
+			finished = append(finished, id)
+			finishedAt[id] = at
+		}
+	}
+	overflow := len(m.tasks) - maxFinishedTasks
+	if overflow <= 0 {
+		return
+	}
+	// Простейшая сортировка вставками: список маленький (десятки), зато без sort.Strings
+	// по ключу-времени и без лишних зависимостей.
+	for i := 1; i < len(finished); i++ {
+		for j := i; j > 0 && finishedAt[finished[j]].Before(finishedAt[finished[j-1]]); j-- {
+			finished[j], finished[j-1] = finished[j-1], finished[j]
+		}
+	}
+	for _, id := range finished {
+		if overflow == 0 {
+			break
+		}
+		delete(m.tasks, id)
+		overflow--
 	}
 }
 
@@ -210,6 +292,7 @@ func (m *Manager) run(t *task) {
 	}
 	ts.mu.Unlock()
 	m.persist(ts, true)
+	m.prune()
 	if m.lg != nil {
 		attrs := []any{"kind", t.kind, "job", t.id}
 		if err != nil {

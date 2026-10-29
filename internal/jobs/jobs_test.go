@@ -97,3 +97,85 @@ type nullReporter struct{ calls []progressCall }
 func (n *nullReporter) Progress(p float64, msg string) {
 	n.calls = append(n.calls, progressCall{p: p, msg: msg})
 }
+
+// TestSubmitAfterStopDoesNotPanic — воспроизведённый баг: Stop закрывал очередь,
+// и любой Submit после него падал с «send on closed channel», унося весь orc
+// (менеджер живёт столько же, сколько процесс, а задачи ставят API и расписание).
+func TestSubmitAfterStopDoesNotPanic(t *testing.T) {
+	m := NewManager(nil, nil, 1)
+	m.Start(context.Background())
+	m.Stop()
+
+	id := m.Submit("scan", func(ctx context.Context, r Reporter) (any, error) { return nil, nil })
+	if id == "" {
+		t.Fatal("Submit после Stop вернул пустой id")
+	}
+	j, ok := m.Get(id)
+	if !ok {
+		t.Fatalf("задача %s не найдена", id)
+	}
+	if j.State != "failed" {
+		t.Errorf("состояние = %q, ожидалось failed", j.State)
+	}
+	if j.Message == "" {
+		t.Error("у отклонённой задачи нет сообщения — клиент не поймёт, почему пусто")
+	}
+}
+
+// TestStopIsIdempotent — повторный Stop раньше давал «close of closed channel»
+// (паника при выключении orc: сигнал приходит и от API, и от завершения процесса).
+func TestStopIsIdempotent(t *testing.T) {
+	m := NewManager(nil, nil, 2)
+	m.Start(context.Background())
+	m.Stop()
+	m.Stop()
+	m.Stop()
+}
+
+// TestStopWaitsForRunningTask — Stop не должен возвращаться раньше задач:
+// иначе orc закрывает БД и лог под работающим сканом.
+func TestStopWaitsForRunningTask(t *testing.T) {
+	m := NewManager(nil, nil, 1)
+	m.Start(context.Background())
+	done := make(chan struct{})
+	m.Submit("scan", func(ctx context.Context, r Reporter) (any, error) {
+		time.Sleep(50 * time.Millisecond)
+		close(done)
+		return nil, nil
+	})
+	// Дать воркеру забрать задачу.
+	time.Sleep(20 * time.Millisecond)
+	m.Stop()
+	select {
+	case <-done:
+	default:
+		t.Fatal("Stop вернулся раньше, чем задача завершилась")
+	}
+}
+
+// TestFinishedTasksArePruned — m.tasks раньше рос монотонно (5 задач → 5 записей
+// навсегда), а каждая тащит копию Job с Result.
+func TestFinishedTasksArePruned(t *testing.T) {
+	m := NewManager(nil, nil, 4)
+	m.Start(context.Background())
+	defer m.Stop()
+	for i := 0; i < maxFinishedTasks+40; i++ {
+		m.Submit("scan", func(ctx context.Context, r Reporter) (any, error) {
+			return map[string]any{"n": i}, nil
+		})
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.RLock()
+		n := len(m.tasks)
+		m.mu.RUnlock()
+		if n <= maxFinishedTasks {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	m.mu.RLock()
+	n := len(m.tasks)
+	m.mu.RUnlock()
+	t.Fatalf("в памяти %d задач, ожидалось ≤ %d", n, maxFinishedTasks)
+}
