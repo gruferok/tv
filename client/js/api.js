@@ -253,8 +253,14 @@
     /* ---- торренты ---- */
 
     torrents: function () { return api.get('/api/v1/torrents'); },
-    torrentAdd: function (magnet, savePath) {
-      return api.post('/api/v1/torrents', { magnet: magnet, savePath: savePath || '' }, { retries: 0 });
+    /* torrentAdd(magnet, saveToDb) — POST /api/v1/torrents {magnet, saveToDb}.
+       Раньше здесь отправлялся savePath, которого нет в AddTorrentRequest:
+       сервер отвечает DisallowUnknownFields → 400 unknown field "savePath",
+       то есть «Добавить раздачу» с телевизора не работала никогда
+       (ревью 29.10.2026, блокер B-2). Тело должно совпадать с DTO. */
+    torrentAdd: function (magnet, saveToDb) {
+      return api.post('/api/v1/torrents',
+        { magnet: magnet, saveToDb: saveToDb !== false }, { retries: 0 });
     },
     torrentGet: function (hash) { return api.get('/api/v1/torrents/' + enc(hash)); },
     torrentPreload: function (hash, fileId, seconds) {
