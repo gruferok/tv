@@ -267,6 +267,29 @@ ORC.app.register('probe', function () {
   };
 });
 
+/* Экраны для проверки replace(): считают монтирования и размонтирования.
+   Регрессия (ревью 6/10, rev/2.md X-13): replace размонтировал экрок ПОД
+   текущим, а сам текущий оставлял жить (таймеры, подписки). */
+var life = { mountA: 0, unmountA: 0, mountB: 0, unmountB: 0 };
+
+function lifeView(which) {
+  return {
+    title: which,
+    mount: function (lyr) {
+      lyr.appendChild(ORC.ui.el('div', 'life-' + which, 'LIFE-' + which));
+      if (which === 'a') { life.mountA += 1; } else { life.mountB += 1; }
+    },
+    unmount: function () {
+      if (which === 'a') { life.unmountA += 1; } else { life.unmountB += 1; }
+    },
+    refresh: function () {},
+    onKey: function () { return false; }
+  };
+}
+
+ORC.app.register('life-a', function () { return lifeView('a'); });
+ORC.app.register('life-b', function () { return lifeView('b'); });
+
 /* ---- сценарии ---- */
 
 var ok = 0;
@@ -404,6 +427,27 @@ Promise.resolve()
         ORC.app.go('probe');
       });
     });
+  })
+  .then(function () {
+    console.log('— replace: текущий экран размонтирован, нижний — нет —');
+    life.mountA = 0; life.unmountA = 0; life.mountB = 0; life.unmountB = 0;
+    ORC.app.go('life-a');
+    ORC.app.go('life-b');
+    check('replace: оба экрана смонтированы', life.mountA === 1 && life.mountB === 1,
+          'a=' + life.mountA + ' b=' + life.mountB);
+    /* Считаем размонтирования только от replace: переход go('life-b') по
+       правилам размонтирует предыдущий экран — это не дефект. */
+    life.unmountA = 0;
+    life.unmountB = 0;
+    ORC.app.replace('life-a');
+    check('replace: текущий экран размонтирован', life.unmountB === 1,
+          'unmountB=' + life.unmountB);
+    check('replace: экран под ним не тронут', life.unmountA === 0,
+          'unmountA=' + life.unmountA);
+    check('replace: новый экран смонтирован', life.mountA === 2,
+          'mountA=' + life.mountA);
+    check('replace: текущий экран — заменённый', ORC.app.currentView() === 'life-a',
+          String(ORC.app.currentView()));
   })
   .then(function () {
     console.log('— экран остаётся открытым: ответ рисуется —');

@@ -30,8 +30,10 @@ var avplay = {
   setCurrentTime: function () {},
   getState: function () { return avState; }
 };
+var playRequests = [];
 var api = {
   play: function (request) {
+    playRequests.push(request);
     return Promise.resolve({
       session: 's-test', mode: 'direct', reason: 'torrent source',
       fileId: request.source.type === 'torrent' ? (request.source.fileId || 1) : undefined,
@@ -50,9 +52,18 @@ var api = {
   },
   progress: function () { return Promise.resolve(null); }
 };
+var localResume = { pos: 120, dur: 3600 };
 var ORC = {
   api: api,
-  store: { resume: function () { return null; }, clearResume: function () {}, setResume: function () {} },
+  ui: {
+    toast: function () {},
+    formatTime: function (sec) { return String(sec); }
+  },
+  store: {
+    resume: function () { return localResume; },
+    clearResume: function () {},
+    setResume: function () {}
+  },
   boot: { report: function (stage, message, detail) {
     reports.push({ stage: stage, message: message, detail: detail });
   } }
@@ -106,6 +117,30 @@ function flush() {
 vm.runInNewContext(source, context, { filename: 'client/js/player.js' });
 assert.ok(/var PREPARE_TIMEOUT_MS = 20000;/.test(source), 'обычный таймаут остаётся 20 секунд');
 assert.ok(/var TORRENT_PREPARE_TIMEOUT_MS = 60000;/.test(source), 'торренту даём до 60 секунд на Range-данные');
+
+/* ---- «С начала»: явный 0 не путается с «не задано» ------------------------
+   Регрессия (ревью 6 §9, rev/2.md X-21): startPositionSec || 0 не различал
+   явный ноль и отсутствие значения, и кнопка «С начала» начинала со старой
+   сохранённой позиции. */
+function startFromBeginning() {
+  return Promise.resolve().then(function () {
+  playRequests.length = 0;
+  ORC.player.start({ type: 'file', id: 'f-zero' }, { startPositionSec: 0 });
+  return flush().then(function () {
+    assert.ok(playRequests.length > 0, 'запрос /play ушёл');
+    assert.strictEqual(playRequests[0].startPositionSec, 0,
+      'явный startPositionSec=0 — это «с начала», а не сохранённая позиция');
+    playRequests.length = 0;
+    ORC.player.start({ type: 'file', id: 'f-resume' }, {});
+    return flush().then(function () {
+      assert.ok(playRequests.length > 0, 'второй запрос /play ушёл');
+      assert.strictEqual(playRequests[0].startPositionSec, localResume.pos,
+        'без startPositionSec плеер продолжает с сохранённой позиции');
+      console.log('Плеер: стартовая позиция различает «с начала» и «продолжить»');
+    });
+  });
+  });
+}
 
 var start = ORC.player.start({ type: 'torrent', hash: 'hash-test', fileId: 0 }, {});
 flush().then(function () {
@@ -212,7 +247,7 @@ flush().then(function () {
       });
     });
   });
-}).catch(function (err) {
+}).then(function () { return startFromBeginning(); }).catch(function (err) {
   console.error(err && err.stack ? err.stack : err);
   process.exitCode = 1;
 });
