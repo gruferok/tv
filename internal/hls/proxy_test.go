@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"orc/internal/config"
@@ -182,5 +183,50 @@ func TestWithAuthFollowsTokenRotation(t *testing.T) {
 	}
 	if got := p.withAuthAttrs(`#EXT-X-MAP:URI="init.mp4"`); got != `#EXT-X-MAP:URI="init.mp4?token=new"` {
 		t.Fatalf("URI-атрибут после смены токена: %q", got)
+	}
+}
+
+// TestSafeSessionID — белый список идентификаторов: всё, что содержит
+// разделители или «..», отклоняется (защита Stop от выхода за кэш, R7-1).
+func TestSafeSessionID(t *testing.T) {
+	ok := []string{"s_0badc0de", "p_1234", "ABC-def_9"}
+	bad := []string{"", "..", "../../data", "a/b", "a\\b", "s 1", strings.Repeat("x", 65)}
+	for _, id := range ok {
+		if !SafeSessionID(id) {
+			t.Errorf("SafeSessionID(%q) = false, ожидалось true", id)
+		}
+	}
+	for _, id := range bad {
+		if SafeSessionID(id) {
+			t.Errorf("SafeSessionID(%q) = true, ожидалось false", id)
+		}
+	}
+}
+
+// TestStopRejectsTraversal — Stop не трогает ничего за пределами каталога
+// кэша: раньше PathValue «..%2f..» доходил до os.RemoveAll и стирал
+// соседние каталоги (ревью 25.10.2026, R7-1, аг.8 §3.1).
+func TestStopRejectsTraversal(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache", "hls")
+	victim := filepath.Join(root, "cache", "victim")
+	good := filepath.Join(cache, "s_good")
+	for _, d := range []string{victim, good} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("подготовка каталогов: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("файл жертвы: %v", err)
+	}
+
+	p := &Proxy{cacheDir: cache}
+	p.Stop("../victim")
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("Stop с «..» удалил чужой каталог: %v", err)
+	}
+	p.Stop("s_good")
+	if _, err := os.Stat(good); !os.IsNotExist(err) {
+		t.Fatalf("легитимная сессия не удалена: %v", err)
 	}
 }

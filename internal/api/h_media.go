@@ -508,6 +508,10 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := r.PathValue("session")
 	file := r.PathValue("file")
+	if !hls.SafeSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	session, ok := s.d.Registry.Get(sessionID)
 	if !ok {
 		s.writeError(w, r, errNotFound("сессия "+sessionID))
@@ -577,6 +581,10 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 // handleHeartbeat — POST /api/v1/play/{session}/heartbeat
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !hls.SafeSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req HeartbeatRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -645,6 +653,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 // handlePlayStop — POST /api/v1/play/{session}/stop
 func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	// Идентификатор уходит в os.RemoveAll (HLS.Stop): без проверки сегмент
+	// «..%2f..%2f» уводил стирание за пределы кэша (R7-1).
+	if !hls.SafeSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req StopRequest
 	if r.ContentLength > 0 {
 		if err := decodeBody(w, r, &req); err != nil {
@@ -673,6 +687,10 @@ func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 // handlePlayError — POST /api/v1/play/{session}/error
 func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !hls.SafeSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req PlayerErrorRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)

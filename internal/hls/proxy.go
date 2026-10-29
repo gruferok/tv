@@ -152,7 +152,34 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
+// SafeSessionID — допустимый идентификатор сессии в пути URL и в имени
+// каталога кэша: только буквы, цифры, «_», «-» (NewID даёт <префикс>_<hex>),
+// длина 1..64. Идентификатор приходит из URL (PathValue уже декодирован):
+// сегмент «..%2f..» превращался в «../..» и уводил os.RemoveAll за пределы
+// кэша сессии — вплоть до стирания data/ целиком (ревью 25.10.2026, R7-1,
+// аг.8 §3.1).
+func SafeSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Proxy) Stop(session string) {
+	if !SafeSessionID(session) {
+		if p.lg != nil {
+			p.lg.Warn("hls: остановка сессии с недопустимым идентификатором отклонена", "session", session)
+		}
+		return
+	}
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
