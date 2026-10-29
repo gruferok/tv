@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"orc/internal/config"
@@ -248,5 +249,49 @@ func TestWithinDir(t *testing.T) {
 		if got := withinDir(base, c.p); got != c.want {
 			t.Errorf("withinDir(%q, %q) = %v, ожидалось %v", base, c.p, got, c.want)
 		}
+	}
+}
+
+// TestWithAuthDoesNotLeakTokenToExternalURI — токен orc не должен уходить на
+// внешний хост: в абсолютный URI (например, ключ шифрования на CDN) он не
+// дописывается.
+//
+// Регрессия (ревью 6 §3 / 10 §10-05, rev/2.md X-5): withAuth дописывал
+// «?token=…» к любому URI, включая абсолютные.
+func TestWithAuthDoesNotLeakTokenToExternalURI(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Auth.Token = "secret-token"
+	p := &Proxy{cfg: cfg}
+
+	// Внешний ключ шифрования — токен уходить не должен.
+	got := p.withAuthAttrs(`#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.org/key.bin"`)
+	if strings.Contains(got, "token=") {
+		t.Fatalf("токен ушёл во внешний URI: %s", got)
+	}
+	if !strings.Contains(got, `URI="https://cdn.example.org/key.bin"`) {
+		t.Fatalf("внешний URI изменён: %s", got)
+	}
+	// Наш собственный абсолютный URI — тоже не трогаем (мы его не раздаём).
+	own := p.withAuthAttrs(`#EXT-X-MAP:URI="http://192.168.1.10:8001/api/v1/hls/s_1/init.mp4"`)
+	if strings.Contains(own, "token=") {
+		t.Fatalf("токен дописан к абсолютному URI: %s", own)
+	}
+	// Относительные ссылки — с токеном (иначе ТВ получит 401 на сегменты).
+	if got := p.withAuthAttrs(`#EXT-X-MAP:URI="init.mp4"`); got != `#EXT-X-MAP:URI="init.mp4?token=secret-token"` {
+		t.Fatalf("относительный URI без токена: %s", got)
+	}
+	if got := p.withAuth("seg1.ts"); !strings.Contains(got, "token=") {
+		t.Fatalf("относительная ссылка без токена: %s", got)
+	}
+	// Плейлист TorrServer: абсолютный адрес мотора превращается в относительный
+	// (ТВ ходит только к orc) — и токен там нужен.
+	raw := []byte("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example.org/key.bin\"\nseg0.ts\n")
+	s := &playback.Session{ID: "s_1"}
+	out := string(p.rewritePlaylist(context.Background(), raw, s, ""))
+	if strings.Contains(out, "cdn.example.org/key.bin?token=") {
+		t.Fatalf("токен ушёл во внешний ключ: %s", out)
+	}
+	if !strings.Contains(out, "seg0.ts?token=") {
+		t.Fatalf("сегмент без токена: %s", out)
 	}
 }

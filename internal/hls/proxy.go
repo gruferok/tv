@@ -87,10 +87,22 @@ func (p *Proxy) withAuth(uri string) string {
 	if q == "" {
 		return uri
 	}
+	// Токен добавляем только к относительным ссылкам. Абсолютный URI (например,
+	// #EXT-X-KEY на внешний CDN) остаётся как есть: иначе токен orc уходит
+	// третьему лицу (ревью 6 §3 / 10 §10-05 — сверено в rev/2.md, X-5).
+	if isAbsoluteURI(uri) {
+		return uri
+	}
 	if strings.Contains(uri, "?") {
 		return uri + "&" + strings.TrimPrefix(q, "?")
 	}
 	return uri + q
+}
+
+// isAbsoluteURI — ссылка на внешний ресурс (http:// или https://).
+func isAbsoluteURI(uri string) bool {
+	low := strings.ToLower(strings.TrimSpace(uri))
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")
 }
 
 // BaseURL собирает базовый адрес HLS для ТВ: http://<IP ПК>:8001/api/v1/hls/<session>/.
