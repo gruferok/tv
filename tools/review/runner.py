@@ -79,7 +79,24 @@ def run_agent(key, script, repo, cache, timeout):
                 "seconds": duration, "raw": raw[-4000:], "stderr": err[-2000:]}
     payload["seconds"] = duration
     payload["stderr"] = err[-2000:]
+    if proc.returncode != 0:
+        # JSON напечатан, но процесс завершился с ошибкой — это сбой, а не
+        # успех: находки сохраняем, но статус обязан быть ❌ (rev/consensus.md F26).
+        payload["error"] = "агент завершился с кодом %d" % proc.returncode
     return payload
+
+
+def agent_status(res):
+    """Статус агента: ✅ только если агент реально выполнился и не нашёл
+    блокеров/важных. Раньше ✅ ставился и при находках, и при падении внутри
+    проверки (такое падение приходило как finding «Агент упал»), поэтому отчёт
+    выглядел зелёным при красном прогоне (ревью 2026-10-29, R9-07)."""
+    if res.get("error"):
+        return "❌ " + str(res["error"])
+    serious = [f for f in res.get("findings", []) if f.get("severity") in ("blocker", "major")]
+    if serious:
+        return "❌ блокеров/важных: %d" % len(serious)
+    return "✅"
 
 
 def build_report(results, repo, started_at):
@@ -127,7 +144,7 @@ def build_report(results, repo, started_at):
     }
     for res in results:
         key = res["agent"].split("-")[0]
-        status = "❌ " + res["error"] if res.get("error") else "✅"
+        status = agent_status(res)
         lines.append("| %s | %s | %d | %s | %.1f |"
                      % (res["agent"], mandates.get(key, ""), len(res.get("findings", [])), status,
                         res.get("seconds", 0)))
@@ -213,6 +230,10 @@ def main():
             json.dump(res, fh, ensure_ascii=False, indent=1)
     print(report)
     print("Отчёт: docs/specs/review-report.md")
+    # Код возврата — часть контракта гейта: при блокерах/важных или сбое агента
+    # прогон не «зелёный», даже если отчёт сгенерирован.
+    if counts.get("blocker", 0) or counts.get("major", 0) or any(r.get("error") for r in results):
+        return 1
     return 0
 
 
