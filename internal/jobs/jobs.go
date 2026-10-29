@@ -61,6 +61,9 @@ type Manager struct {
 
 	mu    sync.RWMutex
 	tasks map[string]*taskState
+	// stopped — очередь закрыта (Stop): Submit отклоняет задачи, повторный
+	// Stop не закрывает канал второй раз (R7-8, агент2 L5).
+	stopped bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -93,12 +96,23 @@ func (m *Manager) Start(parent context.Context) {
 	}
 }
 
-// Stop дожидается завершения воркеров.
+// Stop дожидается завершения воркеров. Идемпотентен (агент2 L5): повторный
+// вызов не закрывает канал второй раз. Флаг stopped и close(queue) — под
+// той же блокировкой, что и отправка в Submit: иначе close при живой
+// отправке даёт панику «send on closed channel» (R7-8, агент1 H3,
+// агент2 H5, R9-15, агент6 №20).
 func (m *Manager) Stop() {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	m.stopped = true
 	if m.cancel != nil {
 		m.cancel()
 	}
 	close(m.queue)
+	m.mu.Unlock()
 	m.wg.Wait()
 }
 
@@ -106,14 +120,30 @@ func (m *Manager) Stop() {
 func (m *Manager) Submit(kind string, fn Func) string {
 	id := store.NewID("j")
 	ts := &taskState{job: Job{ID: id, Kind: kind, State: "queued", Message: "в очереди", Progress: 0}}
-	m.mu.Lock()
-	m.tasks[id] = ts
-	m.mu.Unlock()
-	m.persist(ts, true)
 
+	m.mu.Lock()
+	if m.stopped {
+		// Менеджер завершается — задача не принимается (без паники).
+		m.mu.Unlock()
+		ts.mu.Lock()
+		ts.job.State = "failed"
+		ts.job.Message = "orc завершается — задача не принята"
+		ts.job.FinishedAt = time.Now().UTC()
+		ts.mu.Unlock()
+		m.mu.Lock()
+		m.tasks[id] = ts
+		m.mu.Unlock()
+		m.persist(ts, true)
+		return id
+	}
+	m.tasks[id] = ts
+	// Отправка под мьютексом: Stop закрывает канал под той же блокировкой —
+	// гонки send-vs-close не существует.
 	select {
 	case m.queue <- &task{id: id, kind: kind, fn: fn}:
+		m.mu.Unlock()
 	default:
+		m.mu.Unlock()
 		// Очередь переполнена — честно говорим об этом, а не теряем задачу молча.
 		ts.mu.Lock()
 		ts.job.State = "failed"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,4 +97,44 @@ type nullReporter struct{ calls []progressCall }
 
 func (n *nullReporter) Progress(p float64, msg string) {
 	n.calls = append(n.calls, progressCall{p: p, msg: msg})
+}
+
+// TestSubmitAfterStopNoPanic — Stop идемпотентен, а Submit после Stop
+// честно отклоняет задачу вместо паники «send on closed channel»
+// (R7-8, агент1 H3, агент2 H5/L5, R9-15, агент6 №20).
+func TestSubmitAfterStopNoPanic(t *testing.T) {
+	m := NewManager(nil, nil, 1)
+	m.Start(context.Background())
+	m.Stop()
+	m.Stop() // повторный Stop не паникует (идемпотентность)
+
+	id := m.Submit("kind", func(context.Context, Reporter) (any, error) { return nil, nil })
+	job, ok := m.Get(id)
+	if !ok {
+		t.Fatalf("задача %s не зарегистрирована после Stop", id)
+	}
+	if job.State != "failed" {
+		t.Fatalf("state = %q, ожидался failed", job.State)
+	}
+}
+
+// TestSubmitConcurrentWithStop — параллельные Submit против Stop: до фикса
+// close(queue) при живой отправке паниковал (гонка воспроизведена агентом 1 H2).
+func TestSubmitConcurrentWithStop(t *testing.T) {
+	m := NewManager(nil, nil, 2)
+	m.Start(context.Background())
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.Submit("kind", func(context.Context, Reporter) (any, error) {
+				time.Sleep(2 * time.Millisecond)
+				return nil, nil
+			})
+		}()
+	}
+	time.Sleep(5 * time.Millisecond)
+	m.Stop()
+	wg.Wait()
 }
