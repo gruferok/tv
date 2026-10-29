@@ -187,13 +187,13 @@ PowerShell-поведение, реальный HLS-плейлист TorrServer 
 Порядок = «что раньше снимает риск данных и ломает меньше всего тестов». Каждый пункт —
 отдельный коммит с регрессионным тестом; гейты `AGENTS.md` §3 остаются зелёными.
 
-### Раунд 1 — блокеры (в одном PR, 3 коммита)
+### Раунд 1 — блокеры (**сделано**, см. §6)
 
-| № | Что | Файлы | Тест |
-|---|---|---|---|
-| 1 | **B-1** валидация `session` + защита `Proxy.Stop/File` от выхода из `cacheDir` | `internal/api/h_media.go`, `internal/hls/proxy.go` | `httptest` c `%2e%2e` → 400, дерево цело; `Stop("..")` не трогает `data/` |
-| 2 | **B-2** `torrentAdd` шлёт `saveToDb`, без `savePath` | `client/js/api.js` | новый пункт в `check-orc-api.py`: тела запросов сверяются с DTO |
-| 3 | **B-3** ключ процесса = сессия, удаление по указателю, семафор `maxConcurrent` | `internal/execx/execx.go`, `internal/hls/proxy.go` | 2 сессии живут, `maxConcurrent=1` отказывает, `StopAll` не оставляет сирот |
+| № | Что | Файлы | Тест | Статус |
+|---|---|---|---|---|
+| 1 | **B-1** валидация `session` + защита `Proxy.Stop/File` от выхода из `cacheDir` | `internal/api/h_media.go`, `internal/hls/proxy.go`, `internal/playback/playback.go` | `TestStopRejectsSessionIDOutsideCache`, `TestFileRejectsForeignSession`, `TestValidID` | ✅ `7352c1f` |
+| 2 | **B-2** `torrentAdd` шлёт `saveToDb`, без `savePath` | `client/js/api.js`, `client/tools/check-orc-api.py` | гейт №8 сверяет тела запросов с json-тегами DTO | ✅ `af8ebc9` |
+| 3 | **B-3** ключ процесса = сессия, удаление по указателю, семафор `maxConcurrent` | `internal/execx/execx.go`, `internal/hls/proxy.go` | `TestSupervisorAllowsSeveralSameBinary`, `TestSupervisorEmptyKeyFallsBackToName` | ✅ `24ffd85` |
 
 ### Раунд 2 — воспроизведение (P1)
 
@@ -298,3 +298,40 @@ go build ./... && go vet ./... && go test ./... && gofmt -l cmd internal web
 Ничего из проб в репозиторий не коммитил: правок кода в этом раунде нет, есть только протокол
 сверки. Гейты `AGENTS.md` §3 прогонялись повторно перед коммитом — зелёные, кроме `go test`,
 где 3 известных падения (см. §0) и которые закрываются пунктом 12 раунда 2.
+
+## 6. Раунд 1 выполнен (коммиты в `arena/dec90caf-tv`)
+
+Правки кода начаты сразу после сверки: три блокера закрыты, каждый — свой коммит с
+регрессионным тестом, плюс отдельный коммит на «зелёный `go test`» (без него гейт №13
+нельзя было прогонять вообще).
+
+| Коммит | Что |
+|---|---|
+| `3cbcf84` | `playback.extOf` считает расширение по имени файла; `fsmedia.normKey` нормализует `\` до `filepath.Clean`; `ParseName` режет и `\`, и `/`. `go test ./...`: было 3 падения → 0 |
+| `7352c1f` | **B-1**: `playback.ValidID` + `hls.sessionDir` (`filepath.Rel`), `Stop/File/MasterPlaylist` не выходят из `cacheDir`, API отвечает 400 на мусорный `session` |
+| `af8ebc9` | **B-2**: `torrentAdd` шлёт `{magnet, saveToDb}`; гейт №8 сверяет тела `api.post/api.put` с DTO сервера |
+| `24ffd85` | **B-3**: `execx.Cmd.Key`, удаление записи только владельцем, `reserve/unreserve` против гонки двух `Start`, семафор `ffmpeg.maxConcurrent` в `hls.Proxy`, добивание ffmpeg при неудачном прогреве |
+
+**Проверено на итоговом дереве** (офлайн-копия `/tmp/orc-verify` с заглушкой sqlite):
+`go build ./...` — ок, `go vet ./...` — чисто, `go test ./...` — 12 пакетов зелёные,
+`go test -race ./internal/execx ./internal/hls` — чисто (проверялась именно новая
+конкурентность). Гейты `AGENTS.md` §3: 1–2 — 0 блокеров (12 info в ревью документации,
+11 info в ревью кода), 3–12, 14 — зелёные, 13 — `go test` зелёный + статический гейт.
+
+**Чем доказано, что тесты ловят баги** (а не просто зелёные):
+
+* `TestStopRejectsSessionIDOutsideCache` на старом `proxy.go` падает: `Stop("")` удалял
+  весь каталог кэша, а `Stop("../..")` — `data/` вместе с `library.db`;
+* гейт `check-orc-api.py` с возвращённым `savePath` краснеет:
+  `api.js → /api/v1/torrents: поля "savePath" нет ни в одном DTO сервера`;
+* `TestSupervisorAllowsSeveralSameBinary` на старом `execx.go` падает на втором `Start`
+  с `execx: ffmpeg уже запущен (pid N)`.
+
+**Что осталось из раунда 1 по смыслу:** тест `maxConcurrent=1` (ожидание в очереди) не
+написан — семафор проверяется косвенно через `-race` и логику владения слотом; это
+добавим вместе с раундом 2, когда появится честный запуск ffmpeg (нужен бинарник).
+
+**Следующий шаг — раунд 2** (§3): маршрут `{file...}` для `seg/` и `subs/`, убийство
+ffmpeg на всех ветках ошибки, ротация токена без окна, ротация лога и redact до sink,
+`jobs` без паник, `PUT /config` с merge и `Validate`, `MarkMissing`, детерминированный
+`Continue`, `excludeGlobs`, `/health` → 503, снимки сессий и `-race` в CI.
