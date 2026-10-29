@@ -421,6 +421,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		// Файл отдаём только из разрешённых корней. Прямая раздача это проверяет
+		// (fsmedia.ServeBySourceID → ErrOutsideRoots), а HLS-ветка брала путь из БД
+		// и отдавала его ffmpeg без проверки: сменили files.roots — и старый файл
+		// всё ещё ремуксился и отдавался на ТВ (ревью 6 §2 / 10 §10-01).
+		if s.d.Files != nil && !s.d.Files.Allowed(src.Path) {
+			s.writeError(w, r, fsmedia.ErrOutsideRoots)
+			return
+		}
 		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
 		if err != nil {
 			s.writeError(w, r, err)
