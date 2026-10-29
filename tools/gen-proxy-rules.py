@@ -33,7 +33,7 @@ DEF = {
     'http.hlsPort': 8001,
     'http.filesPort': 8002,
     'dns.listen': '0.0.0.0:53',
-    'dns.allowCIDR': ['192.168.1.0/24'],
+    'dns.allowCidr': ['192.168.1.0/24'],
     'browser.binary': '',
     'core.binary': 'bin/sing-box.exe',
 }
@@ -98,7 +98,10 @@ def main():
     files = get(cfg, 'http.filesPort', DEF['http.filesPort'])
     dns_listen = get(cfg, 'dns.listen', DEF['dns.listen'])
     dns_port = dns_listen.rsplit(':', 1)[-1] if ':' in dns_listen else '53'
-    cidrs = get(cfg, 'dns.allowCIDR', DEF['dns.allowCIDR']) or []
+    # allowCidr — точное имя ключа из orc.config.json (json-тег AllowCIDR в
+    # internal/config: `json:"allowCidr"`); старое написание allowCIDR молча
+    # не находилось, и скрипт всегда брал запасную подсеть (rev/consensus.md F27, V43).
+    cidrs = get(cfg, 'dns.allowCidr', DEF['dns.allowCidr']) or []
     lan = cidrs[0] if cidrs else lan_of(tv_ip)
     pc_ip = a.pc or lan.rsplit('/', 1)[0].rsplit('.', 1)[0] + '.10'
     browser = a.browser or basename(get(cfg, 'browser.binary',
@@ -120,7 +123,7 @@ def _singbox(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser):
     # regex:/ruleset:/processName:/processPath:, поэтому приватные диапазоны
     # перечисляем явно, а ip_is_private оставляем для Advanced-правила.
     # Простые правила держим каноничными: берём подсеть из конфига
-    # (dns.allowCIDR) плюс стандартные приватные диапазоны, кроме 192.168/16 —
+    # (dns.allowCidr) плюс стандартные приватные диапазоны, кроме 192.168/16 —
     # иначе в документации появляются неканонические адреса. Полное покрытие
     # всех приватных сетей (и 192.168.0.0/16, и IPv6) даёт атрибут
     # ip_is_private = true в Advanced-правиле, которое печатается ниже.

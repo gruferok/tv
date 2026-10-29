@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   backup.ps1 — резервная копия конфигов и базы orc (docs/10 §7, Sprint 1).
 
@@ -103,20 +103,28 @@ if (Test-Path -LiteralPath $Logs) {
 
 $stamp = (Get-Date).ToString('yyyy-MM-dd')
 $zipPath = Join-Path $Destination ('tv-' + $stamp + '.zip')
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
+# Архив дня пишем во временный файл, проверяем и только потом подменяем
+# прежний: удалять старый ДО проверки нельзя — при сбое сжатия бэкап дня
+# пропадал бы вовсе (rev/consensus.md F27, V43).
+$tmpZip = Join-Path $Destination ('tv-' + $stamp + '.partial.zip')
+if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force }
+Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $tmpZip -CompressionLevel Optimal
 Remove-Item -LiteralPath $stageRoot -Recurse -Force
 
 # Проверка читаемости архива: битый бэкап хуже отсутствующего.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+$zip = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)
 $entries = $zip.Entries.Count
 $zip.Dispose()
 if ($entries -lt 1) {
+    Remove-Item -LiteralPath $tmpZip -Force
     throw 'Архив пустой — проверьте пути config/data.'
 }
+if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+Move-Item -LiteralPath $tmpZip -Destination $zipPath
 
 $old = Get-ChildItem -LiteralPath $Destination -Filter 'tv-*.zip' -File |
+    Where-Object { $_.Name -notlike '*.partial.zip' } |
     Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep
 foreach ($file in $old) { Remove-Item -LiteralPath $file.FullName -Force }
 

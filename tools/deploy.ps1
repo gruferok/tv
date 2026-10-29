@@ -127,12 +127,33 @@ if ($LASTEXITCODE -ne 0) {
     throw "sdb не подключился к $target. Проверьте: Dev Mode включён, ТВ и ПК в одной сети (docs\10 §12)."
 }
 $devs = & sdb devices
+# Цель tizen выбираем по НАШЕМУ адресу ($target), а не «первая строка из
+# sdb devices»: при двух ТВ (или эмуляторе) деплой уезжал не на тот аппарат
+# (rev/consensus.md F27, V43). Формат строки: <serial> <state> <имя...>.
 $devTarget = $target
+$foundOurs = $false
+$seen = @()
+$singleName = ''
 foreach ($line in $devs) {
-    if ($line -match 'device\s+(\w+)') {
-        $devTarget = $Matches[1]
-        break
+    if ($line -notmatch '^\s*(\S+)\s+device\b') { continue }
+    $serial = $Matches[1]
+    $name = ''
+    if ($line -match 'device\s+(\w+)') { $name = $Matches[1] }
+    $seen += $serial
+    $singleName = $name
+    if ($serial -eq $target) {
+        $foundOurs = $true
+        if ($name) { $devTarget = $name }
     }
+}
+if (-not $foundOurs) {
+    if ($seen.Count -eq 1) {
+        Write-Warning ("sdb видит только " + $seen[0] + ", а не $target — работаю с ним.")
+        if ($singleName) { $devTarget = $singleName } else { $devTarget = $seen[0] }
+    } elseif ($seen.Count -gt 1) {
+        throw ("sdb devices не содержит $target; подключены: " + ($seen -join ', ') + ". Проверьте TV_IP/SDB_PORT в tools\tv.env.")
+    }
+    # seen.Count == 0: devTarget остаётся $target — ошибка всплывёт в sdb/tizen ниже.
 }
 Write-Output "Цель sdb: $target, цель tizen: $devTarget"
 

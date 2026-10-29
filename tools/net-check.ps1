@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   net-check.ps1 — проверка сетевого контура «ТВ через ПК» (docs/09, docs/10 §6, Sprint 1).
 
@@ -182,7 +182,11 @@ if ($Json) {
     Write-Output ('Итог: проблем ' + $summary.failures + ', предупреждений ' + $summary.warnings)
     if ($summary.failures -gt 0) {
         Write-Output 'Что делать: docs\10 §12 «Диагностика типовых проблем»'
-        exit 1
     }
+}
+# Код выхода един для обоих режимов: -Json больше не «проглатывает» провалы —
+# иначе скрипт/CI видел exit 0 при сломанной проверке (rev/consensus.md F27, V43).
+if ($summary.failures -gt 0) {
+    exit 1
 }
 exit 0
