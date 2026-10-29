@@ -546,10 +546,10 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		err         error
 	)
 	if file == "master.m3u8" {
-		body, err = s.d.HLS.MasterPlaylist(r.Context(), session)
+		body, err = s.d.HLS.MasterPlaylist(r.Context(), &session)
 		contentType = "application/vnd.apple.mpegurl"
 	} else {
-		body, contentType, err = s.d.HLS.File(r.Context(), session, file, query)
+		body, contentType, err = s.d.HLS.File(r.Context(), &session, file, query)
 	}
 	if err != nil {
 		s.writeError(w, r, err)
@@ -644,13 +644,13 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errNotFound("сессия "+sessionID))
 		return
 	}
-	decision := playback.DecideHeartbeat(session, req.BufferedSec, droppedDelta)
+	decision := playback.DecideHeartbeat(&session, req.BufferedSec, droppedDelta)
 	if decision.Action == "switch_mode" {
 		/* Запоминаем поднятый режим для источника: иначе следующий POST /play
 		   снова выберет direct по тем же характеристикам файла, и клиент будет
 		   перестраивать поток по кругу. */
 		if s.d.Resolver != nil {
-			s.d.Resolver.Lift(playback.SourceKey(session), decision.Mode)
+			s.d.Resolver.Lift(playback.SourceKey(&session), decision.Mode)
 		}
 		// Старый HLS-процесс пересобираемого потока гасим сразу: без этого
 		// два ffmpeg крутятся до ~45 с (агент5 №21; клиент шлёт stop лишь

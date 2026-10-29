@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"orc/internal/config"
 	"orc/internal/execx"
+	"orc/internal/fsmedia"
 	"orc/internal/hls"
 	"orc/internal/playback"
 )
@@ -109,4 +111,42 @@ func TestHeartbeatSwitchModeStopsHLS(t *testing.T) {
 	if _, err := os.Stat(victim); !os.IsNotExist(err) {
 		t.Fatalf("kэш сессии не вычищен — HLS.Stop не сработал (err=%v)", err)
 	}
+}
+
+// TestConfigConcurrentReadersDuringPut — GET /config и GET /tv-profile
+// параллельно с PUT /config: до Begin/End на читателях падало на
+// `go test -race` (агент10 №26: maskedConfig/handleTVProfile vs handleConfigPut).
+func TestConfigConcurrentReadersDuringPut(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.AllowLanOnly = false
+	cfg.Path = filepath.Join(t.TempDir(), "config.json")
+	tmpRoot := t.TempDir()
+	s := New(&Deps{Cfg: cfg, Files: fsmedia.New(cfg.Files, nil, nil)})
+
+	body := `{"files":{"roots":["` + tmpRoot + `"]}}`
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				rec := httptest.NewRecorder()
+				s.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+				rec2 := httptest.NewRecorder()
+				s.handler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/tv-profile", nil))
+			}
+		}()
+	}
+	for i := 0; i < 30; i++ {
+		rec := httptest.NewRecorder()
+		s.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/config", strings.NewReader(body)))
+	}
+	close(stop)
+	wg.Wait()
 }

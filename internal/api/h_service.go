@@ -61,11 +61,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // handleTVProfile — GET /api/v1/tv-profile.
 func (s *Server) handleTVProfile(w http.ResponseWriter, r *http.Request) {
+	/* Чтение s.d.TV и бюджета под общей блокировкой конфига: handleConfigPut
+	   пишет и то, и другое внутри Begin/End (агент10 №26: гонка воспроизведена). */
+	s.d.Cfg.Begin()
 	p := s.d.TV
+	budget := s.d.Cfg.Playback.LinkBudgetPercent
+	s.d.Cfg.End()
 	writeJSON(w, http.StatusOK, TVProfileResponse{
 		TVProfile: p,
 		BudgetHint: "maxBitrateMbps = maxLinkMbps × playback.linkBudgetPercent / 100 = " +
-			"90 × " + itoa(s.d.Cfg.Playback.LinkBudgetPercent) + " % (менять только вместе с конфигом)",
+			"90 × " + itoa(budget) + " % (менять только вместе с конфигом)",
 	})
 }
 
@@ -186,7 +191,8 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		s.d.Log.Info("конфиг обновлён через API",
 			"files.roots", cfg.Files.Roots, "budgetMbps", s.d.TV.Video.MaxBitrateMbps)
 	}
-	writeJSON(w, http.StatusOK, s.maskedConfig())
+	// Begin/End ещё не завершены (defer) — берём вариант без второго захвата.
+	writeJSON(w, http.StatusOK, s.maskedConfigLocked())
 }
 
 // handleDebugMetrics — GET /api/v1/debug/metrics.
@@ -284,6 +290,18 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) maskedConfig() ConfigResponse {
+	/* Снимок под блокировкой записи конфига: handleConfigPut меняет поля под
+	   Begin/End, а голое построение ответа читало их параллельно — DATA RACE
+	   из go test -race (агент10 №26). Token()-вызовов внутри нет, дедлока нет. */
+	cfg := s.d.Cfg
+	cfg.Begin()
+	defer cfg.End()
+	return s.maskedConfigLocked()
+}
+
+// maskedConfigLocked — то же тело без захвата лока: используется в конце
+// handleConfigPut, где Begin/End уже взяты (иначе — дедлок на saveMu).
+func (s *Server) maskedConfigLocked() ConfigResponse {
 	cfg := s.d.Cfg
 	return ConfigResponse{
 		Version: cfg.Version,

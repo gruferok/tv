@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,12 +119,12 @@ func TestStarvingSignal(t *testing.T) {
 		state    string
 		want     bool
 	}{
-		{0, "playing", false},   // данных нет — не голодание
-		{0, "paused", false},    // пауза — не голодание
-		{0, "buffering", true},  // AVPlay сам сказал, что буферизует
-		{12, "playing", false},  // буфер есть
-		{0.5, "playing", true},  // клиент реально измерил «меньше 2 с»
-		{2, "playing", false},   // ровно два — уже не голодание
+		{0, "playing", false},  // данных нет — не голодание
+		{0, "paused", false},   // пауза — не голодание
+		{0, "buffering", true}, // AVPlay сам сказал, что буферизует
+		{12, "playing", false}, // буфер есть
+		{0.5, "playing", true}, // клиент реально измерил «меньше 2 с»
+		{2, "playing", false},  // ровно два — уже не голодание
 	}
 	for _, c := range cases {
 		if got := StarvingSignal(c.buffered, c.state); got != c.want {
@@ -411,4 +412,39 @@ func TestPlanFileQualityAndMinMode(t *testing.T) {
 	if plan.Mode != ModeTranscode {
 		t.Errorf("minMode=transcode: режим %q, ожидался transcode (агент10 №15)", plan.Mode)
 	}
+}
+
+// TestRegistryConcurrentSnapshot — Get/чтение против Update: раньше Get и
+// Update отдавали указатель после снятия лока — DATA RACE из go test -race
+// (агент10 №26, аг.5 №22).
+func TestRegistryConcurrentSnapshot(t *testing.T) {
+	reg := NewRegistry(nil)
+	reg.New(Session{ID: "s_r", Mode: ModeDirect})
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if s, ok := reg.Get("s_r"); ok {
+					_ = s.PositionSec
+					_ = s.State
+				}
+			}
+		}()
+	}
+	for i := 0; i < 200; i++ {
+		reg.Update("s_r", func(s *Session) {
+			s.PositionSec = float64(i)
+			s.State = "playing"
+		})
+	}
+	close(stop)
+	wg.Wait()
 }

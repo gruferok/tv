@@ -455,25 +455,32 @@ func (r *Registry) New(s Session) *Session {
 	return &s
 }
 
-// Get возвращает сессию.
-func (r *Registry) Get(id string) (*Session, bool) {
+// Get возвращает КОПИЮ сессии: раньше отдавался указатель на изменяемый
+// объект сразу после снятия блокировки — параллельные Update/чтения гонялись
+// между горутинами (агент10 №26, аг.5 №22: go test -race воспроизводил).
+func (r *Registry) Get(id string) (Session, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	s, ok := r.sessions[id]
-	return s, ok
+	if !ok {
+		return Session{}, false
+	}
+	return *s, true
 }
 
-// Update применяет изменения к сессии (позиция/буфер/дропы/состояние).
-func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
+// Update применяет изменения к сессии (позиция/буфер/дропы/состояние) и
+// отдаёт КОПИЮ результата: читать поля вне этого потока снаружи лока больше
+// нельзя (снимок берётся под той же блокировкой).
+func (r *Registry) Update(id string, fn func(*Session)) (Session, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.sessions[id]
 	if !ok {
-		return nil, false
+		return Session{}, false
 	}
 	fn(s)
 	s.LastSeen = time.Now().UTC()
-	return s, true
+	return *s, true
 }
 
 // Remove закрывает сессию.

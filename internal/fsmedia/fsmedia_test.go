@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"orc/internal/config"
+	"sync"
 )
 
 // contentType решает, с каким Content-Type отдаём файл ТВ. Ошибка здесь — это
@@ -164,4 +165,35 @@ func TestAllowedAcceptsRootThatIsSymlink(t *testing.T) {
 	if !srv.Allowed(viaLink) {
 		t.Fatalf("путь через корень-ссылку отклонён: %s", viaLink)
 	}
+}
+
+// TestSetRootsConcurrentReads — SetRoots (PUT /config) против чтений из
+// HTTP-горутин: до введения mu/filesCfg падал на `go test -race`
+// (агент10 №26, R7-9/аг.4 №3, аг.6 №2).
+func TestSetRootsConcurrentReads(t *testing.T) {
+	tmp := t.TempDir()
+	s := New(config.Files{Roots: []string{tmp}, Extensions: []string{".mkv"}}, nil, nil)
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				s.Allowed(filepath.Join(tmp, "x.mkv"))
+				s.IsMediaFile("a.mkv")
+				s.Roots()
+			}
+		}()
+	}
+	for i := 0; i < 50; i++ {
+		s.SetRoots([]string{tmp}, []string{"**/sample/**"}, []string{".mkv", ".mp4"})
+	}
+	close(stop)
+	wg.Wait()
 }
