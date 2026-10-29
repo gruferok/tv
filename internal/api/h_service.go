@@ -17,6 +17,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -77,7 +78,7 @@ func (s *Server) handleTVProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, TVProfileResponse{
 		TVProfile: p,
 		BudgetHint: "maxBitrateMbps = maxLinkMbps × playback.linkBudgetPercent / 100 = " +
-			"90 × " + itoa(s.d.Cfg.Playback.LinkBudgetPercent) + " % (менять только вместе с конфигом)",
+			itoa(p.MaxLinkMbps) + " × " + itoa(s.d.Cfg.Playback.LinkBudgetPercent) + " % (менять только вместе с конфигом)",
 	})
 }
 

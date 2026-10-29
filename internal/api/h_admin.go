@@ -65,6 +65,9 @@ func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
 			Message: "торрент-мотор не сконфигурирован"})
 		return
 	}
+	// Суммарный поток ограничен: ParseMultipartForm сам по себе не режет тело,
+	// и клиент мог заставить orc буферизировать сколько угодно (rev/consensus.md F28).
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		s.writeError(w, r, errBadRequest("не удалось разобрать multipart: %v", err))
 		return
@@ -146,6 +149,10 @@ func (s *Server) handleFavoritesSet(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("нужно поле mediaId"))
 		return
 	}
+	// Замок на read-modify-write: два параллельных POST иначе теряют обновления
+	// (каждый читает старый список и пишет свой) — rev/consensus.md F28.
+	s.favMu.Lock()
+	defer s.favMu.Unlock()
 	list, err := s.favorites(r)
 	if err != nil {
 		s.writeError(w, r, err)

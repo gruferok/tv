@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -77,6 +78,9 @@ type Server struct {
 
 	// clientLog — кольцевой буфер сообщений клиента ТВ (POST /api/v1/client-log).
 	clientLog *clientLogStore
+
+	// favMu сериализует read-modify-write избранного (POST /api/v1/favorites).
+	favMu sync.Mutex
 }
 
 // New собирает сервер и маршруты.
@@ -94,7 +98,7 @@ func (s *Server) routes() {
 	m := s.mux
 
 	// 2. Служебные
-	m.HandleFunc("GET /api/v1/health", s.handleHealth)        // без токена
+	m.HandleFunc("GET /api/v1/health", s.handleHealth) // без токена
 	m.HandleFunc("GET /api/v1/tv-profile", s.handleTVProfile)
 	m.HandleFunc("GET /api/v1/jobs/{id}", s.handleJob)
 	m.HandleFunc("GET /api/v1/meta/schema", s.handleMetaSchema)
@@ -175,7 +179,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/art/{name}", s.handleArt)
 
 	// 9. Потоковые эндпоинты (тех же сессий, но на портах :8001/:8002)
-	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID)         // :8002, Range
+	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID)           // :8002, Range
 	m.HandleFunc("GET /api/v1/hls/{session}/{file}", s.handleHLSFile) // :8001
 	m.HandleFunc("GET /api/v1/subs/{session}/{lang}", s.notImplemented("субтитры (Sprint 2)"))
 

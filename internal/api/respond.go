@@ -37,6 +37,9 @@ type apiError struct {
 	Code    string
 	Message string
 	Details map[string]any
+	// cause — техническая причина ТОЛЬКО для журнала ПК: в теле ответа её нет
+	// (сырой текст ошибки содержит пути и адреса) — rev/consensus.md F28.
+	cause error
 }
 
 func (e *apiError) Error() string { return e.Code + ": " + e.Message }
@@ -52,17 +55,13 @@ func errNotFound(what string) *apiError {
 
 // errInternal — 500 для человека, а не для разработчика.
 //
-// Раньше в Message уходил сырой текст ошибки, и на ТВ появлялось, например,
-// «dial tcp 127.0.0.1:8090: connectex: No connection could be made…» с кодом
-// INTERNAL. Теперь Message — одна понятная фраза, а техническая причина живёт
-// в details.reason и в журнале ПК (docs/08 §1.2: клиент показывает message).
+// Message — одна понятная фраза, техническая причина (err) живёт ТОЛЬКО в
+// журнале ПК (пишется в writeError через apiError.cause): сырой текст ошибки
+// содержит пути и адреса и не должен уезжать на ТВ в details (docs/08 §1.2,
+// rev/consensus.md F28).
 func errInternal(err error) *apiError {
 	msg := "внутренняя ошибка orc — подробности в журнале на ПК"
-	ae := &apiError{Status: http.StatusInternalServerError, Code: CodeInternal, Message: msg}
-	if err != nil {
-		ae.Details = map[string]any{"reason": err.Error()}
-	}
-	return ae
+	return &apiError{Status: http.StatusInternalServerError, Code: CodeInternal, Message: msg, cause: err}
 }
 
 func errNotImplemented(what string) *apiError {
@@ -102,7 +101,13 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	if ae.Status >= 500 {
 		s.bumpErrors()
 		if s.d.Log != nil {
-			s.d.Log.Error("ошибка обработчика", "path", r.URL.Path, "code", ae.Code, "err", err.Error())
+			// Техническая причина — в журнал, наружу не отдаётся (F28).
+			cause := err.Error()
+			var typed *apiError
+			if errors.As(err, &typed) && typed.cause != nil {
+				cause = typed.cause.Error()
+			}
+			s.d.Log.Error("ошибка обработчика", "path", r.URL.Path, "code", ae.Code, "err", cause)
 		}
 	}
 	writeJSON(w, ae.Status, errorResponse{Error: errorBody{Code: ae.Code, Message: ae.Message, Details: ae.Details}})
@@ -193,10 +198,15 @@ func parsePositiveInt(s string) (int, error) {
 		if r < '0' || r > '9' {
 			return 0, errors.New("не число")
 		}
-		n = n*10 + int(r-'0')
-		if n > 1_000_000 {
+		// Потолка в 1 000 000 больше нет: `since` (курсор long-poll) растёт со
+		// временем и уходил за лимит, после чего queryInt молча возвращал 0 и
+		// панель повторно доставляла уже исполненные команды (rev/3.md №20,
+		// rev/consensus.md F28). Ограничение — только переполнение; именованные
+		// параметры (tail/limit) по-прежнему зажимаются max в queryInt.
+		if n > (1<<62)/10 {
 			return 0, errors.New("слишком большое")
 		}
+		n = n*10 + int(r-'0')
 	}
 	return n, nil
 }

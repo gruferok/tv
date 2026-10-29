@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	logutil "orc/internal/log"
 )
@@ -260,24 +261,19 @@ func safeDiagnosticJSON(value any) string {
 }
 
 // cutText обрезает строку до n символов, не разрезая UTF-8 посередине.
+//
+// Раньше граница проверялась самодельным utf8ValidTail, чей признак был
+// инвертирован (концевой лид-байт считался «хвостом») — cutText("яяя", 3)
+// возвращал битые байты, и в журнале клиента появлялся «кракозябр»
+// (rev/3.md №15, rev/consensus.md F28). Теперь — unicode/utf8 из stdlib.
 func cutText(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if n <= 0 || len(s) <= n {
 		return s
 	}
 	cut := s[:n]
-	for len(cut) > 0 && !utf8ValidTail(cut) {
+	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return cut + "…"
-}
-
-// utf8ValidTail — вспомогательная проверка для cutText: последний байт не должен
-// быть началом многобайтовой последовательности (иначе строка станет битой).
-func utf8ValidTail(s string) bool {
-	if s == "" {
-		return true
-	}
-	b := s[len(s)-1]
-	return b < 0x80 || b >= 0xC0
 }

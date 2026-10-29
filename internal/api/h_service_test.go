@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,18 @@ func TestHealthStatuses(t *testing.T) {
 		if body.TorrServer != c.wantTS {
 			t.Errorf("%s: torrserver = %q, ожидалось %q", c.name, body.TorrServer, c.wantTS)
 		}
+	}
+}
+
+// TestTVProfileBudgetHint — подсказка считает бюджет от РЕАЛЬНОГО maxLinkMbps
+// профиля, а не от зашитой «90» (rev/consensus.md F28).
+func TestTVProfileBudgetHint(t *testing.T) {
+	cfg := config.Default()
+	s := &Server{d: &Deps{Cfg: cfg, TV: config.TVProfile{MaxLinkMbps: 100}}, startedAt: time.Now()}
+	rec := httptest.NewRecorder()
+	s.handleTVProfile(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tv-profile", nil))
+	if !strings.Contains(rec.Body.String(), "100 ×") {
+		t.Errorf("budgetHint не использует maxLinkMbps=100: %s", rec.Body.String())
 	}
 }
 

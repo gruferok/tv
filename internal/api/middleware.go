@@ -174,6 +174,11 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap отдаёт исходный ResponseWriter: без него http.ResponseController не
+// видит Flusher/Hijacker за обёрткой — ломаются long-poll и протоколы поверх
+// HTTP (rev/3.md №13, rev/consensus.md F28).
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // recoverMW не даёт панике обработчика уронить orc (ТВ получит 500 INTERNAL, служба выживет).
 func (s *Server) recoverMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
