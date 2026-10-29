@@ -18,7 +18,7 @@ import (
 func (s *Server) authMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/api/v1/health" || !strings.HasPrefix(path, "/api/") {
+		if !strings.HasPrefix(path, "/api/") {
 			// Статика веб-морды сама покажет форму ввода токена.
 			next.ServeHTTP(w, r)
 			return
@@ -26,6 +26,14 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 		if !s.clientAllowed(r) {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
 				Message: "доступ разрешён только из локальной сети (auth.allowLanOnly)"})
+			return
+		}
+		if path == "/api/v1/health" {
+			// GET /api/v1/health — без токена (нужен клиенту до ввода токена в
+			// настройках), но сетевой контур auth.allowLanOnly действует и на него:
+			// версия/uptime/состояние TorrServer не должны быть видны извне (rev/4
+			// P2.4, rev/consensus.md F12).
+			next.ServeHTTP(w, r)
 			return
 		}
 		// Журнал клиента ТВ принимается и без токена (docs/08 §1.1): сообщение о

@@ -2,9 +2,11 @@ package api
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"runtime"
 	"time"
 
@@ -18,9 +20,11 @@ var errNoJobs = errors.New("менеджер задач не инициализ�
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
-// handleHealth — GET /api/v1/health (без токена).
+// handleHealth — GET /api/v1/health (без токена; действует auth.allowLanOnly — см. authMW).
 //
-// Значения: "ok" | "degraded" | "down". ТВ показывает по ним светофор на экране «Диагностика».
+// Значения: "ok" | "degraded" | "down" | "unknown". ТВ показывает по ним светофор
+// на экране «Диагностика». «down» — мотор недоступен (порт не слушает/таймаут) —
+// тогда и HTTP 503, как обещает docs/08 §2; «degraded» — мотор отвечает, но с ошибкой.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	resp := HealthResponse{
@@ -35,15 +39,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			LanIf:      "",
 		},
 	}
-	resp.TorrServer = "down"
+	resp.TorrServer = "unknown"
 	if s.d.Torrent != nil {
 		if err := s.d.Torrent.Health(ctx); err == nil {
 			resp.TorrServer = "ok"
-		} else if err.Error() != "" {
+		} else if torrentUnreachable(err) {
+			resp.TorrServer = "down"
+		} else {
 			resp.TorrServer = "degraded"
 		}
-	} else {
-		resp.TorrServer = "unknown"
 	}
 	// Ядро и DNS-сервис ещё не реализованы (Sprint 6) — сообщаем как unknown, а не ok.
 	resp.Core = "unknown"
@@ -57,6 +61,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusServiceUnavailable
 	}
 	writeJSON(w, status, resp)
+}
+
+// torrentUnreachable — мотор не слушает свой порт или не ответил вовсе («down»).
+// Прочие ошибки (HTTP 4xx/5xx от TorrServer, сбой разбора) — «degraded».
+func torrentUnreachable(err error) bool {
+	return errors.Is(err, torrent.ErrNotRunning) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // handleTVProfile — GET /api/v1/tv-profile.
