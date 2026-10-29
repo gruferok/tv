@@ -3,10 +3,13 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"orc/internal/config"
+	"orc/internal/execx"
 	"orc/internal/hls"
 	"orc/internal/playback"
 )
@@ -66,5 +69,44 @@ func TestHLSFileRouteAllowsSubpath(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "сессия") {
 		t.Fatalf("ожидалась JSON-ошибка про сессию: %s", rec.Body.String())
+	}
+}
+
+// TestHeartbeatSwitchModeStopsHLS — решение switch_mode в heartbeat сразу
+// гасит старый HLS-процесс пересобираемого потока: без этого два ffmpeg
+// крутятся до ~45 с, пока клиент опционально не пришлёт stop (агент5 №21,
+// P1-6). Проверяем фактическую остановку: файл жертвы из кэша сессии исчезает.
+func TestHeartbeatSwitchModeStopsHLS(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.AllowLanOnly = false
+	reg := playback.NewRegistry(nil)
+	sess := reg.New(playback.Session{Mode: playback.ModeRemux, SourceType: "file"})
+	cache := t.TempDir()
+	victimDir := filepath.Join(cache, sess.ID)
+	if err := os.MkdirAll(victimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(victimDir, "keep.txt")
+	if err := os.WriteFile(victim, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(&Deps{
+		Cfg:      cfg,
+		Registry: reg,
+		HLS:      hls.New(cfg, nil, nil, execx.New(nil), nil, cache),
+	})
+
+	body := `{"positionSec":10,"bufferedSec":1,"droppedFrames":0,"state":"buffering"}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/play/"+sess.ID+"/heartbeat", strings.NewReader(body))
+	s.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("код %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"switch_mode"`) {
+		t.Fatalf("ожидался switch_mode: %s", rec.Body.String())
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatalf("kэш сессии не вычищен — HLS.Stop не сработал (err=%v)", err)
 	}
 }

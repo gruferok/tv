@@ -125,6 +125,9 @@ func main() {
 	jobMgr.Start(ctx)
 	defer jobMgr.Stop()
 	sup := execx.New(lg)
+	// Предел одновременных ffmpeg (R7-3/аг.2 D4): раньше поле читалось лишь
+	// в дефолтах, а фактическим лимитом был единственный ключ "ffmpeg".
+	sup.SetLimit("ffmpeg", cfg.FFmpeg.MaxConcurrent)
 
 	// 5. Раздатчик файлов («полка»).
 	files := fsmedia.New(cfg.Files, st, lg)

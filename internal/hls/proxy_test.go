@@ -3,11 +3,14 @@ package hls
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"orc/internal/config"
+	"orc/internal/execx"
 	"orc/internal/playback"
 	"orc/internal/torrent"
 )
@@ -271,4 +274,51 @@ func TestFileForwardsQueryToTorrent(t *testing.T) {
 	if _, _, err := p.File(context.Background(), s, "", ""); err == nil {
 		t.Fatal("File обязан отклонять пустое имя")
 	}
+}
+
+// TestStartOrphanKilledOnSegmentTimeout — неудачный старт (таймаут прогрева)
+// не оставляет сироту: процесс гасится, из p.procs и ключа супервизора уходит
+// (агент6 №4, аг.10 №06 — «повторный play падал уже запущен»).
+func TestStartOrphanKilledOnSegmentTimeout(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("нет sh — пропускаем")
+	}
+	tmp := t.TempDir()
+	fake := filepath.Join(tmp, "fake-ffmpeg")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.FFmpeg.Path = fake
+	cfg.Playback.PlayTimeoutSec = 1 // прогрев не случится — ждём 1 с
+	cfg.Log.Dir = filepath.Join(tmp, "logs")
+	cache := filepath.Join(tmp, "cache")
+	sup := execx.New(nil)
+	p := New(cfg, nil, nil, sup, nil, cache)
+	s := &playback.Session{ID: "s_orph", SourceType: "file", Mode: playback.ModeRemux}
+	src := LocalSource{Path: filepath.Join(tmp, "in.mkv")}
+
+	if err := p.Start(context.Background(), s, src); err == nil {
+		t.Fatal("таймаут прогрева ожидался")
+	}
+	p.mu.Lock()
+	n := len(p.procs)
+	p.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("procs = %d, ожидалась чистка (сирота осталась)", n)
+	}
+
+	// Ключ должен освободиться (Wait-горутина убирает запись не мгновенно).
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := p.Start(context.Background(), s, src)
+		if err == nil || !strings.Contains(err.Error(), "уже запущен") {
+			break // либо прошло, либо ошибка НЕ про занятый ключ — это норма
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ключ ffmpeg-сессии не освободился: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	p.Stop(s.ID)
 }

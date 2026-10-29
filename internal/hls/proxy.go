@@ -124,10 +124,11 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		Name:    "ffmpeg",
+		Key:     "ffmpeg-" + s.ID, // ключ на сессию: одновременно играют несколько роликов (R7-3)
+		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
@@ -140,15 +141,34 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		<-proc.Done()
 		if err := proc.ExitErr(); err != nil {
 			p.mu.Lock()
-			p.errs[s.ID] = err
+			// Писать ошибку только пока процесс привязан к сессии: после Stop
+			// или отката старта карта уже чиста — иначе остаётся мусор и
+			// ложная ошибка у следующей сессии.
+			attached := p.procs[s.ID] == proc
+			if attached {
+				p.errs[s.ID] = err
+			}
 			p.mu.Unlock()
-			if p.lg != nil {
+			if attached && p.lg != nil {
 				p.lg.Error("ffmpeg завершился с ошибкой", "session", s.ID, "err", err.Error())
 			}
 		}
 	}()
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
+		// Неудачный старт гасит процесс: иначе сирота держит ключ и кэш
+		// до конца работы сервера, а повторный play падает «уже запущен»
+		// (агент6 №4, аг.10 №06).
+		_ = proc.Stop(3 * time.Second)
+		p.mu.Lock()
+		if p.procs[s.ID] == proc {
+			delete(p.procs, s.ID)
+			delete(p.errs, s.ID)
+		}
+		p.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.

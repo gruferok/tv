@@ -609,6 +609,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	droppedDelta := 0.0
+	currMode := "" // снимок режима под блокировкой Update — без него чтение снаружи гоняется с Play (R7-10)
 	session, ok := s.d.Registry.Update(sessionID, func(sess *playback.Session) {
 		if req.PositionSec > 0 {
 			sess.PositionSec = req.PositionSec
@@ -619,6 +620,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		if req.State != "" {
 			sess.State = req.State
 		}
+		currMode = sess.Mode
 		/* Generation — сколько heartbeat ПОДРЯД сообщают о нехватке буфера.
 		   Без сброса счётчик копился за весь просмотр, и достаточно было трёх
 		   случайных «буферизаций» за два часа, чтобы получить транскод 4K-файла
@@ -640,6 +642,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		   перестраивать поток по кругу. */
 		if s.d.Resolver != nil {
 			s.d.Resolver.Lift(playback.SourceKey(session), decision.Mode)
+		}
+		// Старый HLS-процесс пересобираемого потока гасим сразу: без этого
+		// два ffmpeg крутятся до ~45 с (агент5 №21; клиент шлёт stop лишь
+		// опционально — P1-6). Любой switch_mode = пересборка клиентом.
+		if s.d.HLS != nil && currMode != "" {
+			s.d.HLS.Stop(sessionID)
 		}
 	}
 	if decision.Action == "stop" {

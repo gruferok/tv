@@ -25,8 +25,9 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Name    string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	Key     string // ключ в реестре (пусто = Name); уникален на сессию, см. Supervisor.Start
+	Path    string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
 	Env     []string // дополнительные переменные окружения
@@ -44,23 +45,42 @@ type Process struct {
 	exitErr  error
 	logPath  string
 	pid      int
+	bin      string // имя бинаря (c.Name) — для подсчёта лимитов
 	killFunc func()
 }
 
-// Supervisor ведёт реестр запущенных процессов по ключу (ffmpeg, torrserver, singbox).
+// Supervisor ведёт реестр запущенных процессов по ключу (ffmpeg-<сессия> и т.п.).
 type Supervisor struct {
-	lg    *log.Logger
-	mu    sync.Mutex
-	procs map[string]*Process
+	lg     *log.Logger
+	mu     sync.Mutex
+	procs  map[string]*Process
+	limits map[string]int // предел одновременных процессов по бинарю (нет записи — без лимита)
 }
 
 // New создаёт супервизор.
 func New(lg *log.Logger) *Supervisor {
-	return &Supervisor{lg: lg, procs: map[string]*Process{}}
+	return &Supervisor{lg: lg, procs: map[string]*Process{}, limits: map[string]int{}}
 }
 
-// Start запускает процесс и регистрирует его под ключом c.Name.
-// Если процесс с таким ключом уже запущен — возвращается ошибка (защита от дублей).
+// SetLimit — предел одновременных процессов одного бинаря (n ≤ 0 убирает лимит).
+// Например SetLimit("ffmpeg", cfg.FFmpeg.MaxConcurrent): раньше лимит был
+// мёртвым полем, а единственный ключ "ffmpeg" давал и одно процесс-имя,
+// и фактический предел в 1 (R7-3, аг.2 D4).
+func (s *Supervisor) SetLimit(bin string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n <= 0 {
+		delete(s.limits, bin)
+		return
+	}
+	s.limits[bin] = n
+}
+
+// Start запускает процесс и регистрирует его под ключом c.Key (или c.Name).
+// Проверка на дубль, лимит и регистрация проходят под одной блокировкой:
+// без этого две горутины проходили проверку одновременно и запускали один
+// ключ дважды, а Wait-горутина могла удалить чужую запись (агент1 H2,
+// аг.10 №07).
 func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if c.Path == "" {
 		path, err := LookPath(c.Name + extFor(runtime.GOOS))
@@ -72,12 +92,20 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if _, err := os.Stat(c.Path); err != nil {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
-	s.mu.Lock()
-	if p, ok := s.procs[c.Name]; ok && p.Running() {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
+	key := c.Key
+	if key == "" {
+		key = c.Name
 	}
-	s.mu.Unlock()
+
+	s.mu.Lock()
+	if p, ok := s.procs[key]; ok && p.Running() {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", key, p.PID())
+	}
+	if n, ok := s.limits[c.Name]; ok && n > 0 && s.countLocked(c.Name) >= n {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("execx: достигнут лимит одновременных %s (%d)", c.Name, n)
+	}
 
 	cmd := exec.Command(c.Path, c.Args...)
 	cmd.Dir = c.Dir
@@ -88,10 +116,12 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	var logFile *os.File
 	if c.LogPath != "" {
 		if err := os.MkdirAll(filepath.Dir(c.LogPath), 0o755); err != nil {
+			s.mu.Unlock()
 			return nil, err
 		}
 		f, err := os.OpenFile(c.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
+			s.mu.Unlock()
 			return nil, err
 		}
 		logFile = f
@@ -104,11 +134,12 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		if logFile != nil {
 			_ = logFile.Close()
 		}
+		s.mu.Unlock()
 		return nil, fmt.Errorf("execx: не удалось запустить %s: %w", c.Name, err)
 	}
 	p := &Process{
-		Key: c.Name, Cmd: cmd, Started: time.Now().UTC(),
-		done: make(chan struct{}), logPath: c.LogPath, pid: cmd.Process.Pid,
+		Key: key, Cmd: cmd, Started: time.Now().UTC(),
+		done: make(chan struct{}), logPath: c.LogPath, pid: cmd.Process.Pid, bin: c.Name,
 	}
 	go func() {
 		err := cmd.Wait()
@@ -120,24 +151,38 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		// Удаляем только СВОЮ запись: если ключ уже перезапущен (старый процесс
+		// завершился после стартовавшего заново) — чужую запись не трогаем.
+		if s.procs[key] == p {
+			delete(s.procs, key)
+		}
 		s.mu.Unlock()
 		if s.lg != nil {
 			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
 		}
 	}()
 
-	s.mu.Lock()
-	s.procs[c.Name] = p
+	s.procs[key] = p
 	s.mu.Unlock()
 	if s.lg != nil {
-		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
+		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "key", key, "pid", p.pid, "log", c.LogPath)
 	}
 	if ctx != nil && ctx.Err() != nil {
 		_ = p.Stop(2 * time.Second)
 		return p, ctx.Err()
 	}
 	return p, nil
+}
+
+// countLocked — сколько живых процессов бинаря сейчас в реестре (mu взят).
+func (s *Supervisor) countLocked(bin string) int {
+	n := 0
+	for _, p := range s.procs {
+		if p.bin == bin && p.Running() {
+			n++
+		}
+	}
+	return n
 }
 
 // Get возвращает процесс по ключу.
