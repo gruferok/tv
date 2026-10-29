@@ -192,6 +192,20 @@
 
 Доказательство на исходном коде: вторая сессия получает `execx: ffmpeg уже запущен`; после неуспешного старта процесс `ffmpeg` остаётся `running`; аргументы не содержат `-hls_list_size`/`delete_segments` и содержат `-hls_playlist_type event`.
 
+### C07 — GST/HLS-прокси: вложенные пути, query, безопасное переписывание ✅
+
+| Что | Файлы |
+|---|---|
+| Маршрут `GET /api/v1/hls/{session}/{file...}`: `seg/<n>.m4s`, `subs/<lang>.m3u8`, `init.mp4` больше не дают 404 | `internal/api/server.go`, `internal/api/h_media.go` |
+| `NormalizeFileName`: только относительный путь внутри сессии; `..`, `/…`, `\`, `\x00` и слишком длинные имена → `ErrInvalidFileName` (400) до файловой системы | `internal/hls/proxy.go`, `internal/api/respond.go` |
+| Query upstream сохраняется, собственный `token` вырезается, для плейлистов добавляется `index=<fileId>` | `internal/hls/proxy.go` (`FileRequest`, `withUpstreamQuery`) |
+| Переписывание плейлиста: относительные ссылки с учётом каталога плейлиста, `/gst/<hash>/…` → локальный путь, прочие абсолютные адреса без токена (+warn в лог) | `internal/hls/proxy.go` (`rewritePlaylist`, `playlistURI`, `gstTail`, `joinURI`, `rewriteAttrURIs`) |
+| Поведение зафиксировано в контрактах | `docs/08-api-spec.md` §5, `docs/06-server-spec.md` §6.2 |
+
+Тесты: `TestHLSRouteServesNestedSegment` (200 на `seg/1.m4s`, 400 на `..%2F..%2Fdata`), `TestFileRequestAllowsNestedSegment`, `TestFileRequestKeepsUpstreamQueryWithoutToken`, `TestNormalizeFileNameRejectsEscapes`, `TestRewritePlaylistURIs`, `TestFileRequestLocalNested`.
+
+Доказательство на исходном коде: маршрут с одним `{file}` отдаёт 404 на `seg/1.m4s`; `File` отклоняет вложенное имя; upstream-запрос теряет `<index>`; `#EXT-X-KEY:URI="https://example.invalid/key"` получает `?token=abc`.
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -207,4 +221,4 @@
 
 ### Что дальше
 
-Волна 1 в работе: C04, C05 и C06 закрыты (выше). Следующие по плану — C07 (GST/HLS-прокси), C08 (SQLite backup), C09 (скан и `MarkMissing`), C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 в работе: C04–C07 закрыты (выше). Следующие по плану — C08 (SQLite backup), C09 (скан и `MarkMissing`), C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.

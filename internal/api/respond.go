@@ -147,6 +147,8 @@ func classify(err error) *apiError {
 			Details: map[string]any{"hint": "лимит задаётся в config\\orc.config.json → ffmpeg.maxConcurrent"}}
 	case errors.Is(err, playback.ErrUnsupported):
 		return &apiError{Status: http.StatusConflict, Code: CodeTVUnsupported, Message: err.Error()}
+	case errors.Is(err, hls.ErrInvalidFileName):
+		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, fsmedia.ErrOutsideRoots):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):

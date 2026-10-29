@@ -526,7 +526,9 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		body, err = s.d.HLS.MasterPlaylist(r.Context(), session)
 		contentType = "application/vnd.apple.mpegurl"
 	} else {
-		body, contentType, err = s.d.HLS.File(r.Context(), session, file)
+		// Query upstream сохраняем (TorrServer: video.m3u8?audio=2), свой token
+		// прокси вырежет сам.
+		body, contentType, err = s.d.HLS.FileRequest(r.Context(), session, file, r.URL.RawQuery)
 	}
 	if err != nil {
 		s.writeError(w, r, err)

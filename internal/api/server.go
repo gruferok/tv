@@ -176,7 +176,9 @@ func (s *Server) routes() {
 
 	// 9. Потоковые эндпоинты (тех же сессий, но на портах :8001/:8002)
 	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID)         // :8002, Range
-	m.HandleFunc("GET /api/v1/hls/{session}/{file}", s.handleHLSFile) // :8001
+	// {file...} — вложенные пути TorrServer: seg/1.m4s, subs/ru.m3u8, init.mp4.
+	// Один {file} отдавал на них 404 (ревью 2026-10-29, C07).
+	m.HandleFunc("GET /api/v1/hls/{session}/{file...}", s.handleHLSFile) // :8001
 	m.HandleFunc("GET /api/v1/subs/{session}/{lang}", s.notImplemented("субтитры (Sprint 2)"))
 
 	// Веб-морда (статика) — на :8000

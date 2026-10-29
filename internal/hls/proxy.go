@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -41,6 +42,9 @@ var ErrSessionRunning = errors.New("ffmpeg для сессии уже запущ
 
 // ErrTooManyStreams — исчерпан лимит ffmpeg.maxConcurrent.
 var ErrTooManyStreams = errors.New("достигнут лимит одновременных потоков")
+
+// ErrInvalidFileName — имя файла сессии не является безопасным относительным путём.
+var ErrInvalidFileName = errors.New("некорректное имя файла сессии")
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
@@ -317,52 +321,116 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 }
 
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
+// Совместимая обёртка без query (тесты и внутренние вызовы).
 func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
-	if _, err := p.sessionDir(s.ID); err != nil {
+	return p.FileRequest(ctx, s, name, "")
+}
+
+// FileRequest отдаёт файл сессии с сохранением query upstream (TorrServer отдаёт
+// варианты как `video.m3u8?audio=2`). Имя может быть вложенным: `seg/1.m4s`,
+// `init.mp4`, `subs/ru.m3u8` — раньше маршрут принимал только один сегмент пути,
+// а File запрещал `/`, поэтому такие сегменты отдавали 404 (ревью 2026-10-29, C07).
+func (p *Proxy) FileRequest(ctx context.Context, s *playback.Session, name, rawQuery string) ([]byte, string, error) {
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
 		return nil, "", err
 	}
-	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
-		return nil, "", errors.New("некорректное имя файла")
+	clean, err := NormalizeFileName(name)
+	if err != nil {
+		return nil, "", err
 	}
 	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) от TorrServer — переписываем на наши URL.
-	if strings.HasSuffix(name, ".m3u8") {
+	if strings.HasSuffix(clean, ".m3u8") {
 		var raw []byte
-		var err error
 		if s.SourceType == "torrent" && p.engine != nil {
-			raw, err = p.fetchTorrServer(ctx, s.Hash, name)
+			raw, err = p.fetchTorrServer(ctx, s.Hash, p.withUpstreamQuery(clean, s.FileID, rawQuery))
 			if err != nil {
 				return nil, "", err
 			}
 		} else {
-			raw, err = p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, name), 15*time.Second)
+			raw, err = p.waitFile(ctx, filepath.Join(dir, filepath.FromSlash(clean)), 15*time.Second)
 			if err != nil {
 				return nil, "", err
 			}
 		}
-		return p.rewritePlaylist(ctx, raw, s, name), "application/vnd.apple.mpegurl", nil
+		return p.rewritePlaylist(ctx, raw, s, clean), "application/vnd.apple.mpegurl", nil
 	}
 
 	if s.SourceType == "torrent" && p.engine != nil {
-		raw, err := p.fetchTorrServer(ctx, s.Hash, name)
+		raw, err := p.fetchTorrServer(ctx, s.Hash, p.withUpstreamQuery(clean, 0, rawQuery))
 		if err != nil {
 			if errors.Is(err, torrent.ErrNotFound) {
 				return nil, "", ErrSegmentNotReady
 			}
 			return nil, "", err
 		}
-		return raw, contentTypeFor(name), nil
+		return raw, contentTypeFor(clean), nil
 	}
-	raw, err := p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.Base(name)), 15*time.Second)
+	// Локальный кэш: путь обязан остаться внутри каталога сессии даже после
+	// нормализации вложенного имени.
+	local := filepath.Join(dir, filepath.FromSlash(clean))
+	if rel, relErr := filepath.Rel(dir, local); relErr != nil || rel == "." || rel == ".." ||
+		filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return nil, "", ErrInvalidFileName
+	}
+	raw, err := p.waitFile(ctx, local, 15*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
-	return raw, contentTypeFor(name), nil
+	return raw, contentTypeFor(clean), nil
 }
 
-// rewritePlaylist переписывает относительные ссылки плейлиста на наши URL.
-func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Session, _ string) []byte {
-	// Плейлист TorrServer ссылается на сегменты относительными путями; мы отдаём их
-	// через тот же /api/v1/hls/<session>/<file> — значит, достаточно оставить имена.
+// NormalizeFileName проверяет, что имя файла сессии — безопасный относительный
+// POSIX-путь без `..`, абсолютных корней и обратных слэшей.
+func NormalizeFileName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 512 {
+		return "", ErrInvalidFileName
+	}
+	if strings.ContainsAny(name, "\\\x00") {
+		return "", ErrInvalidFileName
+	}
+	clean := path.Clean(name)
+	if clean == "." || clean == ".." || path.IsAbs(clean) || strings.HasPrefix(clean, "../") {
+		return "", ErrInvalidFileName
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", ErrInvalidFileName
+		}
+	}
+	return clean, nil
+}
+
+// withUpstreamQuery собирает путь для TorrServer: сохраняет query upstream, но
+// вырезает наш токен (TorrServer о нём не знает, а в логах он не нужен) и
+// добавляет index файла раздачи, если это плейлист, а index ещё не задан.
+func (p *Proxy) withUpstreamQuery(name string, fileID int, rawQuery string) string {
+	q, _ := url.ParseQuery(rawQuery)
+	q.Del("token")
+	if fileID > 0 && strings.HasSuffix(name, ".m3u8") &&
+		q.Get("index") == "" && q.Get("id") == "" && q.Get("fileID") == "" {
+		q.Set("index", strconv.Itoa(fileID))
+	}
+	if enc := q.Encode(); enc != "" {
+		return name + "?" + enc
+	}
+	return name
+}
+
+// rewritePlaylist переписывает ссылки плейлиста на наши URL.
+//
+// Правила (ревью 2026-10-29, C07):
+//   - относительная ссылка → путь внутри сессии с учётом каталога плейлиста
+//     (`subs/ru.m3u8` + `chunk.m4s` → `subs/chunk.m4s`);
+//   - абсолютный адрес TorrServer (`…/gst/<hash>/seg/1.m4s`) → локальный путь;
+//   - любой другой абсолютный адрес остаётся как есть и НЕ получает наш токен:
+//     раньше `#EXT-X-KEY:URI="https://чужой/ключ"` уезжал наружу с `?token=…`.
+func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Session, base string) []byte {
+	baseDir := path.Dir(base)
+	if baseDir == "." || baseDir == "/" {
+		baseDir = ""
+	}
 	var out bytes.Buffer
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
@@ -381,27 +449,25 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 			// AVPlay получит на них 401 — то есть чёрный экран на fMP4/шифрованных
 			// потоках, хотя TS-сегменты уже с токеном.
 			if strings.Contains(trimmed, "URI=") {
-				out.WriteString(p.withAuthAttrs(line))
+				out.WriteString(p.rewriteAttrURIs(line, s, baseDir))
 			} else {
 				out.WriteString(line)
 			}
 			out.WriteByte('\n')
 			continue
 		}
-		// Строка-URI: убираем возможные абсолютные адреса TorrServer (127.0.0.1:8090) —
-		// ТВ не имеет права ходить куда-либо, кроме orc (docs/05 §2).
-		uri := trimmed
-		if i := strings.Index(uri, "/gst/"); i >= 0 {
-			uri = uri[i+len("/gst/"):]
-			if j := strings.Index(uri, "/"); j >= 0 {
-				uri = uri[j+1:]
-			}
-		} else if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
-			if j := strings.LastIndex(uri, "/"); j >= 0 {
-				uri = uri[j+1:]
-			}
+		uri, local, ok := p.playlistURI(trimmed, s, baseDir)
+		if !ok {
+			// Строку не трогаем: подставлять свой токен в чужой адрес нельзя.
+			out.WriteString(trimmed)
+			out.WriteByte('\n')
+			rewritten++
+			continue
 		}
-		out.WriteString(p.withAuth(uri))
+		if local {
+			uri = p.withAuth(uri)
+		}
+		out.WriteString(uri)
 		out.WriteByte('\n')
 		rewritten++
 	}
@@ -415,8 +481,104 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 	return out.Bytes()
 }
 
-// withAuthAttrs дописывает токен в значения URI="…" внутри строки-тега плейлиста
-// (#EXT-X-MAP / #EXT-X-KEY / #EXT-X-MEDIA). Остальной текст строки не меняется.
+// playlistURI приводит строку-URI к нашему относительному пути.
+// local=false и ok=true — внешний адрес, отдаём как есть без токена.
+func (p *Proxy) playlistURI(uri string, s *playback.Session, baseDir string) (out string, local, ok bool) {
+	if rest, found := gstTail(uri, s.Hash); found {
+		// Абсолютный адрес TorrServer уже содержит полный путь — каталог
+		// плейлиста к нему не применяется.
+		return rest, true, true
+	}
+	if isAbsoluteURI(uri) {
+		if p.lg != nil {
+			p.lg.Warn("плейлист ссылается на внешний адрес — токен не добавляю", "session", s.ID, "uri", log.RedactText(uri))
+		}
+		return uri, false, true
+	}
+	if strings.HasPrefix(uri, "/") {
+		// Абсолютный путь на нашем хосте не относится к сессии — не подставляем.
+		return uri, false, true
+	}
+	return joinURI(baseDir, uri), true, true
+}
+
+// gstTail вырезает хвост после /gst/<hash>/ из абсолютного или корневого адреса
+// TorrServer. Возвращает found=false, если это не адрес этого hash.
+func gstTail(uri, hash string) (string, bool) {
+	marker := "/gst/"
+	i := strings.Index(uri, marker)
+	if i < 0 {
+		return "", false
+	}
+	rest := uri[i+len(marker):]
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return "", false
+	}
+	if hash != "" && rest[:slash] != hash {
+		return "", false
+	}
+	return rest[slash+1:], true
+}
+
+func isAbsoluteURI(uri string) bool {
+	return strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") ||
+		strings.HasPrefix(uri, "//") || strings.HasPrefix(uri, "rtmp://") ||
+		strings.HasPrefix(uri, "data:")
+}
+
+// joinURI склеивает относительную ссылку с каталогом плейлиста, сохраняя query.
+func joinURI(baseDir, uri string) string {
+	pathPart, query := uri, ""
+	if i := strings.IndexByte(uri, '?'); i >= 0 {
+		pathPart, query = uri[:i], uri[i:]
+	}
+	if baseDir == "" {
+		return pathPart + query
+	}
+	joined := path.Join(baseDir, pathPart)
+	if strings.HasPrefix(joined, "../") || joined == ".." {
+		// Ссылка выводит из сессии: отдадим как есть — наш обработчик ответит 400.
+		return pathPart + query
+	}
+	return joined + query
+}
+
+// rewriteAttrURIs переписывает URI="…" внутри строки-тега, не трогая остальной
+// текст. Внешние адреса остаются без токена.
+func (p *Proxy) rewriteAttrURIs(line string, s *playback.Session, baseDir string) string {
+	const marker = `URI="`
+	var b strings.Builder
+	rest := line
+	for {
+		i := strings.Index(rest, marker)
+		if i < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(rest[:i+len(marker)])
+		rest = rest[i+len(marker):]
+		j := strings.IndexByte(rest, '"')
+		if j < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		raw := rest[:j]
+		if uri, local, ok := p.playlistURI(raw, s, baseDir); ok {
+			if local && p.tokenQuery() != "" {
+				b.WriteString(p.withAuth(uri))
+			} else {
+				b.WriteString(uri)
+			}
+		} else {
+			b.WriteString(raw)
+		}
+		b.WriteByte('"')
+		rest = rest[j+1:]
+	}
+}
+
+// withAuthAttrs оставлен для совместимости: переписывает URI-атрибуты плейлиста.
 func (p *Proxy) withAuthAttrs(line string) string {
 	if p.tokenQuery() == "" {
 		return line
@@ -437,7 +599,13 @@ func (p *Proxy) withAuthAttrs(line string) string {
 			b.WriteString(rest)
 			return b.String()
 		}
-		b.WriteString(p.withAuth(rest[:j]))
+		raw := rest[:j]
+		// Внешние и корневые адреса токен не получают: он ушёл бы чужому хосту.
+		if isAbsoluteURI(raw) || strings.HasPrefix(raw, "/") {
+			b.WriteString(raw)
+		} else {
+			b.WriteString(p.withAuth(raw))
+		}
 		b.WriteByte('"')
 		rest = rest[j+1:]
 	}
