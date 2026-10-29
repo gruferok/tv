@@ -33,13 +33,13 @@ const (
 
 // Source — то, что просит клиент.
 type Source struct {
-	Type      string `json:"type"` // torrent | file
-	Hash      string `json:"hash,omitempty"`
-	FileID    int    `json:"fileId,omitempty"`
-	MediaID   string `json:"id,omitempty"`
-	AudioIdx  int    `json:"audioIdx,omitempty"`
-	SubsLang  string `json:"subsLang,omitempty"`
-	StartSec  float64 `json:"startPositionSec,omitempty"`
+	Type     string  `json:"type"` // torrent | file
+	Hash     string  `json:"hash,omitempty"`
+	FileID   int     `json:"fileId,omitempty"`
+	MediaID  string  `json:"id,omitempty"`
+	AudioIdx int     `json:"audioIdx,omitempty"`
+	SubsLang string  `json:"subsLang,omitempty"`
+	StartSec float64 `json:"startPositionSec,omitempty"`
 }
 
 // Plan — решение resolver'а.
@@ -344,25 +344,25 @@ func extOf(path string) string {
 
 // Session — активная сессия просмотра.
 type Session struct {
-	ID           string    `json:"session"`
-	Mode         string    `json:"mode"`
-	TVProfile    string    `json:"-"`
-	SourceType   string    `json:"sourceType"`
-	Hash         string    `json:"hash,omitempty"`
-	FileID       int       `json:"fileId,omitempty"`
-	MediaID      string    `json:"mediaItemId,omitempty"`
-	SourceID     string    `json:"mediaSourceId,omitempty"`
-	StartSec     float64   `json:"startPositionSec"`
-	PositionSec  float64   `json:"positionSec"`
-	BufferedSec  float64   `json:"bufferedSec"`
-	Dropped      int       `json:"droppedFrames"`
-	State        string    `json:"state"`
-	Generation   int       `json:"generation"`
-	CreatedAt    time.Time `json:"createdAt"`
-	LastSeen     time.Time `json:"lastSeen"`
-	StreamURL    string    `json:"stream"`
-	AudioIdx     int       `json:"audioIdx"`
-	SubsLang     string    `json:"subsLang,omitempty"`
+	ID          string    `json:"session"`
+	Mode        string    `json:"mode"`
+	TVProfile   string    `json:"-"`
+	SourceType  string    `json:"sourceType"`
+	Hash        string    `json:"hash,omitempty"`
+	FileID      int       `json:"fileId,omitempty"`
+	MediaID     string    `json:"mediaItemId,omitempty"`
+	SourceID    string    `json:"mediaSourceId,omitempty"`
+	StartSec    float64   `json:"startPositionSec"`
+	PositionSec float64   `json:"positionSec"`
+	BufferedSec float64   `json:"bufferedSec"`
+	Dropped     int       `json:"droppedFrames"`
+	State       string    `json:"state"`
+	Generation  int       `json:"generation"`
+	CreatedAt   time.Time `json:"createdAt"`
+	LastSeen    time.Time `json:"lastSeen"`
+	StreamURL   string    `json:"stream"`
+	AudioIdx    int       `json:"audioIdx"`
+	SubsLang    string    `json:"subsLang,omitempty"`
 }
 
 // ValidID сообщает, годится ли строка как идентификатор сессии.
@@ -401,6 +401,11 @@ func NewRegistry(lg *log.Logger) *Registry {
 }
 
 // New создаёт сессию и регистрирует её.
+//
+// Возвращает СНИМОК: поле сессии меняют только через Update под мьютексом.
+// Раньше наружу отдавался указатель на живой объект, и обработчики писали в него
+// (StreamURL, State) параллельно с heartbeat, который правил те же поля под
+// блокировкой, — гонка, которую -race ловит на первом же /play + heartbeat.
 func (r *Registry) New(s Session) *Session {
 	if s.ID == "" {
 		s.ID = store.NewID("s")
@@ -413,19 +418,26 @@ func (r *Registry) New(s Session) *Session {
 	s.Generation = 0
 	r.mu.Lock()
 	r.sessions[s.ID] = &s
+	snapshot := s
 	r.mu.Unlock()
-	return &s
+	return &snapshot
 }
 
-// Get возвращает сессию.
+// Get возвращает снимок сессии (менять её можно только через Update).
 func (r *Registry) Get(id string) (*Session, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	s, ok := r.sessions[id]
-	return s, ok
+	if !ok {
+		return nil, false
+	}
+	snapshot := *s
+	return &snapshot, true
 }
 
-// Update применяет изменения к сессии (позиция/буфер/дропы/состояние).
+// Update применяет изменения к сессии под блокировкой и возвращает снимок.
+//
+// fn НЕ должен сохранять переданный указатель: он живёт только внутри вызова.
 func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -435,7 +447,8 @@ func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	}
 	fn(s)
 	s.LastSeen = time.Now().UTC()
-	return s, true
+	snapshot := *s
+	return &snapshot, true
 }
 
 // Remove закрывает сессию.

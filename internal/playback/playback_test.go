@@ -117,12 +117,12 @@ func TestStarvingSignal(t *testing.T) {
 		state    string
 		want     bool
 	}{
-		{0, "playing", false},   // данных нет — не голодание
-		{0, "paused", false},    // пауза — не голодание
-		{0, "buffering", true},  // AVPlay сам сказал, что буферизует
-		{12, "playing", false},  // буфер есть
-		{0.5, "playing", true},  // клиент реально измерил «меньше 2 с»
-		{2, "playing", false},   // ровно два — уже не голодание
+		{0, "playing", false},  // данных нет — не голодание
+		{0, "paused", false},   // пауза — не голодание
+		{0, "buffering", true}, // AVPlay сам сказал, что буферизует
+		{12, "playing", false}, // буфер есть
+		{0.5, "playing", true}, // клиент реально измерил «меньше 2 с»
+		{2, "playing", false},  // ровно два — уже не голодание
 	}
 	for _, c := range cases {
 		if got := StarvingSignal(c.buffered, c.state); got != c.want {
@@ -271,5 +271,37 @@ func TestValidID(t *testing.T) {
 		if ValidID(id) {
 			t.Errorf("ValidID(%q) = true, ожидалось false", id)
 		}
+	}
+}
+
+// TestRegistryReturnsSnapshots — Get/New/Update отдают копию, а не живой объект:
+// иначе обработчик /play писал StreamURL параллельно с heartbeat, который правил
+// те же поля под блокировкой реестра (гонка из находок 6 агентов, ловится -race).
+func TestRegistryReturnsSnapshots(t *testing.T) {
+	r := NewRegistry(nil)
+	s := r.New(Session{SourceType: "file"})
+	if s.ID == "" {
+		t.Fatal("New не выдал идентификатор")
+	}
+	s.StreamURL = "подмена"
+	if got, ok := r.Get(s.ID); !ok || got.StreamURL == "подмена" {
+		t.Fatalf("запись в снимок изменила живую сессию: %+v", got)
+	}
+
+	upd, ok := r.Update(s.ID, func(sess *Session) { sess.PositionSec = 42 })
+	if !ok {
+		t.Fatal("Update по существующей сессии вернул false")
+	}
+	if upd.PositionSec != 42 {
+		t.Errorf("снимок Update: %.0f, ожидалось 42", upd.PositionSec)
+	}
+	again, _ := r.Get(s.ID)
+	if again.PositionSec != 42 {
+		t.Errorf("изменение не сохранилось: %.0f", again.PositionSec)
+	}
+	// Последующие записи в снимок не влияют на реестр.
+	again.PositionSec = 7
+	if cur, _ := r.Get(s.ID); cur.PositionSec != 42 {
+		t.Errorf("снимок Get связан с живой сессией: %.0f", cur.PositionSec)
 	}
 }

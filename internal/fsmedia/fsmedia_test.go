@@ -8,6 +8,7 @@ import (
 	"orc/internal/config"
 
 	"orc/internal/store"
+	"sync"
 )
 
 // contentType решает, с каким Content-Type отдаём файл ТВ. Ошибка здесь — это
@@ -224,4 +225,40 @@ func TestMissingSourceIDs(t *testing.T) {
 	if got := missingSourceIDs(existing, map[string]struct{}{"f_1": {}, "f_2": {}, "f_3": {}}); len(got) != 0 {
 		t.Errorf("все на месте → %v, ожидалось пусто", got)
 	}
+}
+
+// TestSetRootsConcurrentWithReaders — корни меняет PUT /api/v1/config, а читают
+// их листинг, раздача файлов и скан в других горутинах. Без блокировки это
+// гонка на срезе (тест значим под -race).
+func TestSetRootsConcurrentWithReaders(t *testing.T) {
+	root := t.TempDir()
+	fs := New(config.Files{Roots: []string{root}, Extensions: []string{".mkv"}}, nil, nil)
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			fs.SetRoots([]string{root, root + "-2"}, []string{"**/sample/**"}, []string{".mkv", ".mp4"})
+			fs.SetRoots([]string{root}, nil, nil)
+		}
+		close(stop)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = fs.Roots()
+			_ = fs.Allowed(filepath.Join(root, "a.mkv"))
+			_ = fs.IsMediaFile("a.mkv")
+			_, _ = fs.List("", "name")
+		}
+	}()
+	wg.Wait()
 }
