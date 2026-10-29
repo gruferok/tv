@@ -14,11 +14,11 @@ import (
 // Правила:
 //   - GET /api/v1/health — без токена (нужен клиенту до ввода токена в настройках);
 //   - остальное — Authorization: Bearer <token>, сравнение постоянным временем;
-//   - при allowLanOnly=true пускаем только приватные адреса (ТВ, телефон, ПК в своей LAN).
+//   - allowLanOnly применяется ко всем API-путям, включая health; health не требует Bearer-токена.
 func (s *Server) authMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/api/v1/health" || !strings.HasPrefix(path, "/api/") {
+		if !strings.HasPrefix(path, "/api/") {
 			// Статика веб-морды сама покажет форму ввода токена.
 			next.ServeHTTP(w, r)
 			return
@@ -26,6 +26,11 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 		if !s.clientAllowed(r) {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
 				Message: "доступ разрешён только из локальной сети (auth.allowLanOnly)"})
+			return
+		}
+		if path == "/api/v1/health" {
+			// Health доступен без токена, но всё равно obey allowLanOnly.
+			next.ServeHTTP(w, r)
 			return
 		}
 		// Журнал клиента ТВ принимается и без токена (docs/08 §1.1): сообщение о
@@ -37,11 +42,12 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		auth := s.d.Cfg.AuthSnapshot()
+		if auth.Disabled || auth.Token == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
+		want := auth.Token
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
@@ -81,7 +87,7 @@ func isMediaPath(p string) bool {
 
 // clientAllowed проверяет, что клиент — из локальной сети (когда включён allowLanOnly).
 func (s *Server) clientAllowed(r *http.Request) bool {
-	if !s.d.Cfg.Auth.AllowLanOnly {
+	if !s.d.Cfg.AuthSnapshot().AllowLanOnly {
 		return true
 	}
 	host := remoteHost(r)

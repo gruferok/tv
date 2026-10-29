@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // чистый Go-драйвер, без CGO (одиночный orc.exe на Windows)
@@ -111,22 +112,34 @@ func backup(path string, keep int) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	src, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = src.Close() }()
-	stamp := time.Now().Format("20060102-150405")
+	stamp := time.Now().Format("20060102-150405.000000000")
 	dstPath := filepath.Join(dir, fmt.Sprintf("%s.%s.bak", filepath.Base(path), stamp))
-	dst, err := os.Create(dstPath)
+
+	// Копирование только .db некорректно при WAL: подтверждённые записи могут
+	// оставаться в -wal. VACUUM INTO создаёт согласованный SQLite snapshot,
+	// включая committed WAL frames, при этом не копирует файлы БД по отдельности.
+	dsn := "file:" + filepath.ToSlash(path) + "?mode=rw&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return err
+		return fmt.Errorf("не открыть базу для snapshot: %w", err)
 	}
-	if _, err := dst.ReadFrom(src); err != nil {
-		_ = dst.Close()
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("база не отвечает при создании snapshot: %w", err)
 	}
-	if err := dst.Close(); err != nil {
+	into := "VACUUM INTO '" + strings.ReplaceAll(dstPath, "'", "''") + "'"
+	if _, err := db.ExecContext(ctx, into); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("VACUUM INTO snapshot: %w", err)
+	}
+	if err := db.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("закрыть соединение snapshot: %w", err)
+	}
+	if err := verifyBackup(dstPath); err != nil {
+		_ = os.Remove(dstPath)
 		return err
 	}
 	// Режем старые копии: держим keep последних.
@@ -157,6 +170,22 @@ func sortStrings(s []string) {
 			s[j], s[j-1] = s[j-1], s[j]
 		}
 	}
+}
+
+func verifyBackup(path string) error {
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		return fmt.Errorf("открыть созданный backup: %w", err)
+	}
+	defer db.Close()
+	var result string
+	if err := db.QueryRow("PRAGMA integrity_check").Scan(&result); err != nil {
+		return fmt.Errorf("проверить целостность backup: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("backup повреждён: integrity_check вернул %q", result)
+	}
+	return nil
 }
 
 // NewID генерирует идентификатор вида prefix_xxxxxxxx (m_101, f_55, s_7f3a, j_12).

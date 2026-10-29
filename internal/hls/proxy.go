@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -32,11 +33,11 @@ var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
-	cfg     *config.Config
-	engine  torrent.Engine
-	reg     *playback.Registry
-	lg      *log.Logger
-	sup     *execx.Supervisor
+	cfg      *config.Config
+	engine   torrent.Engine
+	reg      *playback.Registry
+	lg       *log.Logger
+	sup      *execx.Supervisor
 	cacheDir string
 	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
 	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
@@ -47,13 +48,19 @@ type Proxy struct {
 	mu    sync.Mutex
 	procs map[string]*execx.Process // session → процесс ffmpeg
 	errs  map[string]error
+	slots chan struct{} // ограничение одновременных локальных ffmpeg
 }
 
 // New создаёт прокси. cacheDir — data/cache/hls.
 func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup *execx.Supervisor, lg *log.Logger, cacheDir string) *Proxy {
+	maxConcurrent := 1
+	if cfg != nil && cfg.FFmpeg.MaxConcurrent > 0 {
+		maxConcurrent = cfg.FFmpeg.MaxConcurrent
+	}
 	return &Proxy{
 		cfg: cfg, engine: engine, reg: reg, lg: lg, sup: sup,
 		cacheDir: cacheDir, procs: map[string]*execx.Process{}, errs: map[string]error{},
+		slots: make(chan struct{}, maxConcurrent),
 	}
 }
 
@@ -61,10 +68,14 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 // когда авторизация выключена. Публичная, потому что тот же суффикс нужен API
 // (StreamURL в ответе /play) и веб-морде (постеры).
 func AuthQuery(cfg *config.Config) string {
-	if cfg == nil || cfg.Auth.Disabled || cfg.Auth.Token == "" {
+	if cfg == nil {
 		return ""
 	}
-	return "?token=" + url.QueryEscape(cfg.Auth.Token)
+	auth := cfg.AuthSnapshot()
+	if auth.Disabled || auth.Token == "" {
+		return ""
+	}
+	return "?token=" + url.QueryEscape(auth.Token)
 }
 
 // tokenQuery — актуальный «?token=…» (пусто, если авторизация выключена).
@@ -95,6 +106,9 @@ func (p *Proxy) BaseURL(host string, session string) string {
 // Start готовит сессию: для torrent+remux/transcode достаточно TorrServer,
 // для локального файла запускаем ffmpeg (ремукс или транскод).
 func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	dir := filepath.Join(p.cacheDir, s.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -114,17 +128,41 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		return errors.New("hls: не задан файл для конвертации")
 	}
 	args := p.ffmpegArgs(s, src, dir)
+	if p.slots != nil {
+		timeout := time.Duration(p.cfg.Snapshot().Playback.PlayTimeoutSec) * time.Second
+		if timeout <= 0 {
+			timeout = 20 * time.Second
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		select {
+		case p.slots <- struct{}{}:
+			cancel()
+		case <-waitCtx.Done():
+			cancel()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return ErrSegmentNotReady
+		}
+	}
+	releaseSlot := func() {
+		if p.slots != nil {
+			<-p.slots
+		}
+	}
 	if p.lg != nil {
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		Name:    "ffmpeg",
+		Key:     "ffmpeg:" + s.ID,
+		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
+		releaseSlot()
 		return fmt.Errorf("не удалось запустить ffmpeg: %w", err)
 	}
 	p.mu.Lock()
@@ -132,17 +170,27 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	p.mu.Unlock()
 	go func() {
 		<-proc.Done()
-		if err := proc.ExitErr(); err != nil {
-			p.mu.Lock()
-			p.errs[s.ID] = err
-			p.mu.Unlock()
-			if p.lg != nil {
-				p.lg.Error("ffmpeg завершился с ошибкой", "session", s.ID, "err", err.Error())
+		exitErr := proc.ExitErr()
+		p.mu.Lock()
+		owned := p.procs[s.ID] == proc
+		if owned {
+			delete(p.procs, s.ID)
+			if exitErr != nil {
+				p.errs[s.ID] = exitErr
 			}
+		}
+		p.mu.Unlock()
+		releaseSlot()
+		if owned && exitErr != nil && p.lg != nil {
+			p.lg.Error("ffmpeg завершился с ошибкой", "session", s.ID, "err", exitErr.Error())
 		}
 	}()
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Snapshot().Playback.PlayTimeoutSec)*time.Second); err != nil {
+		p.Stop(s.ID)
+		return err
+	}
+	return nil
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
@@ -189,7 +237,7 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 	}
 	// Локальный файл: ffmpeg пишет master.m3u8 прямо в кэш сессии.
 	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
-	b, err := p.waitFile(ctx, path, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	b, err := p.waitFile(ctx, path, time.Duration(p.cfg.Snapshot().Playback.PlayTimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -208,42 +256,49 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
 func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
-	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
-		return nil, "", errors.New("некорректное имя файла")
+	fileName, upstreamQuery, _ := strings.Cut(name, "?")
+	if fileName == "" || strings.Contains(fileName, "\\") || strings.Contains(fileName, ":") || strings.ContainsRune(fileName, '\x00') ||
+		strings.HasPrefix(fileName, "/") || path.Clean(fileName) != fileName ||
+		fileName == "." || fileName == ".." || strings.HasPrefix(fileName, "../") {
+		return nil, "", errors.New("некорректный путь файла")
+	}
+	upstreamName := fileName
+	if upstreamQuery != "" {
+		upstreamName += "?" + upstreamQuery
 	}
 	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) от TorrServer — переписываем на наши URL.
-	if strings.HasSuffix(name, ".m3u8") {
+	if strings.HasSuffix(fileName, ".m3u8") {
 		var raw []byte
 		var err error
 		if s.SourceType == "torrent" && p.engine != nil {
-			raw, err = p.fetchTorrServer(ctx, s.Hash, name)
+			raw, err = p.fetchTorrServer(ctx, s.Hash, upstreamName)
 			if err != nil {
 				return nil, "", err
 			}
 		} else {
-			raw, err = p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, name), 15*time.Second)
+			raw, err = p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.FromSlash(fileName)), 15*time.Second)
 			if err != nil {
 				return nil, "", err
 			}
 		}
-		return p.rewritePlaylist(ctx, raw, s, name), "application/vnd.apple.mpegurl", nil
+		return p.rewritePlaylist(ctx, raw, s, fileName), "application/vnd.apple.mpegurl", nil
 	}
 
 	if s.SourceType == "torrent" && p.engine != nil {
-		raw, err := p.fetchTorrServer(ctx, s.Hash, name)
+		raw, err := p.fetchTorrServer(ctx, s.Hash, upstreamName)
 		if err != nil {
 			if errors.Is(err, torrent.ErrNotFound) {
 				return nil, "", ErrSegmentNotReady
 			}
 			return nil, "", err
 		}
-		return raw, contentTypeFor(name), nil
+		return raw, contentTypeFor(fileName), nil
 	}
-	raw, err := p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.Base(name)), 15*time.Second)
+	raw, err := p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.FromSlash(fileName)), 15*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
-	return raw, contentTypeFor(name), nil
+	return raw, contentTypeFor(fileName), nil
 }
 
 // rewritePlaylist переписывает относительные ссылки плейлиста на наши URL.
@@ -268,27 +323,21 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 			// AVPlay получит на них 401 — то есть чёрный экран на fMP4/шифрованных
 			// потоках, хотя TS-сегменты уже с токеном.
 			if strings.Contains(trimmed, "URI=") {
-				out.WriteString(p.withAuthAttrs(line))
+				out.WriteString(p.withAuthAttrsForSession(line, s.Hash))
 			} else {
 				out.WriteString(line)
 			}
 			out.WriteByte('\n')
 			continue
 		}
-		// Строка-URI: убираем возможные абсолютные адреса TorrServer (127.0.0.1:8090) —
-		// ТВ не имеет права ходить куда-либо, кроме orc (docs/05 §2).
-		uri := trimmed
-		if i := strings.Index(uri, "/gst/"); i >= 0 {
-			uri = uri[i+len("/gst/"):]
-			if j := strings.Index(uri, "/"); j >= 0 {
-				uri = uri[j+1:]
-			}
-		} else if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
-			if j := strings.LastIndex(uri, "/"); j >= 0 {
-				uri = uri[j+1:]
-			}
+		// Проксируем только относительные URI и адреса, явно принадлежащие GST
+		// этой сессии. Посторонние absolute URI сохраняем без orc-токена.
+		uri, local := localGSTURI(trimmed, s.Hash)
+		if local {
+			out.WriteString(p.withAuth(uri))
+		} else {
+			out.WriteString(trimmed)
 		}
-		out.WriteString(p.withAuth(uri))
 		out.WriteByte('\n')
 		rewritten++
 	}
@@ -302,9 +351,60 @@ func (p *Proxy) rewritePlaylist(_ context.Context, raw []byte, s *playback.Sessi
 	return out.Bytes()
 }
 
-// withAuthAttrs дописывает токен в значения URI="…" внутри строки-тега плейлиста
-// (#EXT-X-MAP / #EXT-X-KEY / #EXT-X-MEDIA). Остальной текст строки не меняется.
+// localGSTURI преобразует только относительные URI и ссылки, явно адресующие GST
+// текущей раздачи. Абсолютные посторонние URI не должны получать токен orc.
+func localGSTURI(uri, hash string) (string, bool) {
+	u, err := url.Parse(uri)
+	if err != nil || strings.HasPrefix(uri, "//") {
+		return uri, false
+	}
+	if u.IsAbs() || u.Host != "" {
+		if hash == "" {
+			return uri, false
+		}
+		prefix := "/gst/" + hash + "/"
+		if !strings.HasPrefix(u.Path, prefix) {
+			return uri, false
+		}
+		rel := strings.TrimPrefix(u.Path, prefix)
+		if !safeRelativeURIPath(rel) {
+			return uri, false
+		}
+		if u.RawQuery != "" {
+			rel += "?" + u.RawQuery
+		}
+		return rel, true
+	}
+	if hash != "" {
+		prefix := "/gst/" + hash + "/"
+		if strings.HasPrefix(u.Path, prefix) {
+			rel := strings.TrimPrefix(u.Path, prefix)
+			if !safeRelativeURIPath(rel) {
+				return uri, false
+			}
+			if u.RawQuery != "" {
+				rel += "?" + u.RawQuery
+			}
+			return rel, true
+		}
+	}
+	if !safeRelativeURIPath(u.Path) {
+		return uri, false
+	}
+	return uri, true
+}
+
+func safeRelativeURIPath(p string) bool {
+	return p != "" && !strings.HasPrefix(p, "/") && !strings.Contains(p, `\`) &&
+		path.Clean(p) == p && p != "." && p != ".." && !strings.HasPrefix(p, "../")
+}
+
+// withAuthAttrs дописывает токен к относительным URI-атрибутам.
 func (p *Proxy) withAuthAttrs(line string) string {
+	return p.withAuthAttrsForSession(line, "")
+}
+
+func (p *Proxy) withAuthAttrsForSession(line, hash string) string {
 	if p.tokenQuery() == "" {
 		return line
 	}
@@ -324,7 +424,11 @@ func (p *Proxy) withAuthAttrs(line string) string {
 			b.WriteString(rest)
 			return b.String()
 		}
-		b.WriteString(p.withAuth(rest[:j]))
+		uri := rest[:j]
+		if localURI, ok := localGSTURI(uri, hash); ok {
+			uri = p.withAuth(localURI)
+		}
+		b.WriteString(uri)
 		b.WriteByte('"')
 		rest = rest[j+1:]
 	}
@@ -435,17 +539,17 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).
 // Важно: `-force_key_frames` имеет смысл ТОЛЬКО при перекодировании — при `-c copy`
 // флаги игнорируются, и границы сегментов берутся по существующим keyframe.
 func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []string {
-	seg := p.cfg.Playback.SegmentSec
+	seg := p.cfg.Snapshot().Playback.SegmentSec
 	args := []string{"-hide_banner", "-loglevel", "warning", "-y"}
 	if src.StartSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(src.StartSec, 'f', 3, 64))

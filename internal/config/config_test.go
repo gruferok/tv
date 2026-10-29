@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -115,4 +117,29 @@ func TestNormalizeCodec(t *testing.T) {
 			t.Errorf("normalizeCodec(%q) = %q, ожидалось %q", c.in, got, c.want)
 		}
 	}
+}
+
+func TestAuthSnapshotCanRaceWithRotationSafely(t *testing.T) {
+	cfg := Default()
+	cfg.Auth.Token = "initial"
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 500; n++ {
+				_ = cfg.AuthSnapshot()
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for n := 0; n < 100; n++ {
+			cfg.Begin()
+			cfg.Auth.Token = fmt.Sprintf("token-%d", n)
+			cfg.End()
+		}
+	}()
+	wg.Wait()
 }

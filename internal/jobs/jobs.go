@@ -62,6 +62,11 @@ type Manager struct {
 	mu    sync.RWMutex
 	tasks map[string]*taskState
 
+	queueMu  sync.RWMutex // сериализует Submit с закрытием очереди
+	started  bool
+	stopped  bool
+	stopOnce sync.Once
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -81,24 +86,36 @@ func NewManager(st *store.Store, lg *log.Logger, workers int) *Manager {
 
 // Start поднимает воркеров и помечает «зависшие» задачи прошлого запуска.
 func (m *Manager) Start(parent context.Context) {
+	m.queueMu.Lock()
+	if m.started || m.stopped {
+		m.queueMu.Unlock()
+		return
+	}
+	m.started = true
 	m.ctx, m.cancel = context.WithCancel(parent)
+	for i := 0; i < m.workers; i++ {
+		m.wg.Add(1)
+		go m.worker(i)
+	}
+	m.queueMu.Unlock()
 	if m.st != nil {
 		if n, err := m.st.Jobs.MarkRunningAsFailed(context.Background(), "orc был перезапущен во время выполнения"); err == nil && n > 0 && m.lg != nil {
 			m.lg.Warn("задачи прошлого запуска помечены failed", "count", n)
 		}
 	}
-	for i := 0; i < m.workers; i++ {
-		m.wg.Add(1)
-		go m.worker(i)
-	}
 }
 
-// Stop дожидается завершения воркеров.
+// Stop дожидается завершения воркеров. Повторный вызов безопасен.
 func (m *Manager) Stop() {
-	if m.cancel != nil {
-		m.cancel()
-	}
-	close(m.queue)
+	m.stopOnce.Do(func() {
+		m.queueMu.Lock()
+		m.stopped = true
+		if m.cancel != nil {
+			m.cancel()
+		}
+		close(m.queue)
+		m.queueMu.Unlock()
+	})
 	m.wg.Wait()
 }
 
@@ -111,21 +128,33 @@ func (m *Manager) Submit(kind string, fn Func) string {
 	m.mu.Unlock()
 	m.persist(ts, true)
 
+	m.queueMu.RLock()
+	if m.stopped {
+		m.queueMu.RUnlock()
+		m.failSubmit(ts, "менеджер задач остановлен")
+		return id
+	}
 	select {
 	case m.queue <- &task{id: id, kind: kind, fn: fn}:
+		m.queueMu.RUnlock()
 	default:
+		m.queueMu.RUnlock()
 		// Очередь переполнена — честно говорим об этом, а не теряем задачу молча.
-		ts.mu.Lock()
-		ts.job.State = "failed"
-		ts.job.Message = "очередь задач переполнена, попробуйте позже"
-		ts.job.FinishedAt = time.Now().UTC()
-		ts.mu.Unlock()
-		m.persist(ts, true)
-		if m.lg != nil {
-			m.lg.Warn("задача отклонена: очередь переполнена", "kind", kind)
-		}
+		m.failSubmit(ts, "очередь задач переполнена, попробуйте позже")
 	}
 	return id
+}
+
+func (m *Manager) failSubmit(ts *taskState, message string) {
+	ts.mu.Lock()
+	ts.job.State = "failed"
+	ts.job.Message = message
+	ts.job.FinishedAt = time.Now().UTC()
+	ts.mu.Unlock()
+	m.persist(ts, true)
+	if m.lg != nil {
+		m.lg.Warn("задача отклонена", "kind", ts.job.Kind, "reason", message)
+	}
 }
 
 // Get возвращает состояние задачи.

@@ -183,9 +183,10 @@ type teeHandler struct {
 func (h *teeHandler) Enabled(ctx context.Context, lv slog.Level) bool { return h.a.Enabled(ctx, lv) }
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
+	r = redactRecord(r)
 	attrs := map[string]any{}
 	r.Attrs(func(a slog.Attr) bool {
-		attrs[a.Key] = Redact(a.Key, a.Value.Any())
+		attrs[a.Key] = a.Value.Any()
 		return true
 	})
 	// Кольцо небольшое (500 записей) — храним всё, что прошло уровень логирования:
@@ -201,7 +202,36 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 }
 
 func (h *teeHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	as = append([]slog.Attr(nil), as...)
+	for i := range as {
+		as[i] = redactAttr(as[i])
+	}
 	return &teeHandler{a: h.a.WithAttrs(as), b: withAttrs(h.b, as), ring: h.ring}
+}
+
+func redactRecord(r slog.Record) slog.Record {
+	redacted := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	r.Attrs(func(a slog.Attr) bool {
+		redacted.AddAttrs(redactAttr(a))
+		return true
+	})
+	return redacted
+}
+
+func redactAttr(a slog.Attr) slog.Attr {
+	if Redact(a.Key, nil) == "***" {
+		a.Value = slog.StringValue("***")
+		return a
+	}
+	v := a.Value.Resolve()
+	if v.Kind() == slog.KindGroup {
+		children := v.Group()
+		for i := range children {
+			children[i] = redactAttr(children[i])
+		}
+		a.Value = slog.GroupValue(children...)
+	}
+	return a
 }
 
 func (h *teeHandler) WithGroup(name string) slog.Handler {

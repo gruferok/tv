@@ -73,7 +73,7 @@ func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
 // ходит только на наши адреса, а мотор качает куски по мере чтения.
 func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src store.MediaSource) {
 	started := time.Now()
-	connectionsLog := s.d.Cfg != nil && s.d.Cfg.Log.ConnectionsLog
+	connectionsLog := s.d.Cfg != nil && s.d.Cfg.Snapshot().Log.ConnectionsLog
 	if s.d.Log != nil && connectionsLog {
 		s.d.Log.Info("запрос Range к торрент-файлу",
 			"sourceId", src.ID, "hash", src.TorrentHash, "fileId", src.FileIndex,
@@ -416,9 +416,17 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
 		})
 	case "file":
+		if s.d.Store == nil || s.d.Files == nil {
+			s.writeError(w, r, errInternal(errors.New("файловый каталог не инициализирован")))
+			return
+		}
 		src, err := s.d.Store.Media.Source(ctx, req.Source.ID)
 		if err != nil {
 			s.writeError(w, r, err)
+			return
+		}
+		if !s.d.Files.Allowed(src.Path) {
+			s.writeError(w, r, fsmedia.ErrOutsideRoots)
 			return
 		}
 		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
@@ -507,10 +515,24 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := r.PathValue("session")
-	file := r.PathValue("file")
+	file := strings.TrimPrefix(r.PathValue("file"), "/")
+	// token — credential запроса к orc, а не параметр TorrServer. Остальной query
+	// нужен upstream (например, init.mp4?audio=2).
+	query := r.URL.Query()
+	query.Del("token")
+	if raw := query.Encode(); raw != "" {
+		file += "?" + raw
+	}
 	session, ok := s.d.Registry.Get(sessionID)
 	if !ok {
 		s.writeError(w, r, errNotFound("сессия "+sessionID))
+		return
+	}
+	if session.SourceType == "file" && !s.fileSourceAllowed(r.Context(), session.SourceID) {
+		// Смена config.files.roots отзывает и уже созданные HLS-сессии.
+		s.d.HLS.Stop(sessionID)
+		s.d.Registry.Remove(sessionID)
+		s.writeError(w, r, fsmedia.ErrOutsideRoots)
 		return
 	}
 	var (
@@ -533,6 +555,14 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+func (s *Server) fileSourceAllowed(ctx context.Context, sourceID string) bool {
+	if s.d.Store == nil || s.d.Files == nil || sourceID == "" {
+		return false
+	}
+	src, err := s.d.Store.Media.Source(ctx, sourceID)
+	return err == nil && src.Type == "file" && s.d.Files.Allowed(src.Path)
 }
 
 // handleProgress — POST /api/v1/progress (батч, можно пачкой за оффлайн-период).

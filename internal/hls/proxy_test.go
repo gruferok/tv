@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"orc/internal/config"
@@ -61,10 +62,14 @@ func TestCountSegmentsMissingDir(t *testing.T) {
 type rawFetchEngine struct {
 	torrent.Engine
 	path string
+	body []byte
 }
 
 func (e *rawFetchEngine) FetchRaw(_ context.Context, path string) ([]byte, error) {
 	e.path = path
+	if e.body != nil {
+		return e.body, nil
+	}
 	return []byte("#EXTM3U\nvideo.m3u8\n"), nil
 }
 
@@ -77,6 +82,48 @@ func TestMasterPlaylistPassesTorrentFileID(t *testing.T) {
 	}
 	if want := "/gst/abc123/master.m3u8?index=7"; engine.path != want {
 		t.Fatalf("GST master path = %q, ожидалось %q", engine.path, want)
+	}
+}
+
+func TestFileSupportsNestedGSTPathAndQuery(t *testing.T) {
+	engine := &rawFetchEngine{body: []byte("segment")}
+	p := &Proxy{engine: engine}
+	s := &playback.Session{ID: "s1", SourceType: "torrent", Hash: "abc123"}
+	body, contentType, err := p.File(context.Background(), s, "seg/000001.m4s?audio=2")
+	if err != nil {
+		t.Fatalf("File nested URI: %v", err)
+	}
+	if string(body) != "segment" || contentType != "video/mp4" {
+		t.Fatalf("unexpected body/content type: %q %q", body, contentType)
+	}
+	if want := "/gst/abc123/seg/000001.m4s?audio=2"; engine.path != want {
+		t.Fatalf("upstream path = %q, want %q", engine.path, want)
+	}
+}
+
+func TestFileRejectsTraversal(t *testing.T) {
+	p := &Proxy{}
+	s := &playback.Session{SourceType: "torrent", Hash: "abc123"}
+	for _, name := range []string{"../secret", "seg/../../secret", "/etc/passwd", `seg\\secret`} {
+		if _, _, err := p.File(context.Background(), s, name); err == nil {
+			t.Errorf("File(%q) accepted unsafe path", name)
+		}
+	}
+}
+
+func TestRewritePlaylistKeepsNestedPathsAndDoesNotLeakToken(t *testing.T) {
+	p := proxyWithToken("secret-token")
+	s := &playback.Session{ID: "s1", SourceType: "torrent", Hash: "abc123"}
+	input := []byte("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.invalid/key\"\nseg/1.m4s?audio=2\n")
+	got := string(p.rewritePlaylist(context.Background(), input, s, ""))
+	if strings.Contains(got, "example.invalid/key?token=") || strings.Contains(got, "example.invalid/key&token=") {
+		t.Fatalf("orc token leaked to foreign URI: %s", got)
+	}
+	if !strings.Contains(got, `URI="https://example.invalid/key"`) {
+		t.Fatalf("foreign URI unexpectedly changed: %s", got)
+	}
+	if !strings.Contains(got, "seg/1.m4s?audio=2&token=secret-token") {
+		t.Fatalf("nested path/query not preserved: %s", got)
 	}
 }
 

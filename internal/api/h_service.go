@@ -15,6 +15,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -23,12 +24,14 @@ var errNoTVLink = errors.New("канал управления ТВ не иниц
 // Значения: "ok" | "degraded" | "down". ТВ показывает по ним светофор на экране «Диагностика».
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	cfg := s.d.Cfg.Snapshot()
+	profile := s.tvProfile()
 	resp := HealthResponse{
 		ORC:       "ok",
 		Version:   version.String(),
 		UptimeSec: int64(time.Since(s.startedAt).Seconds()),
 		Net: HealthNet{
-			LinkMbps: s.d.TV.MaxLinkMbps,
+			LinkMbps: profile.MaxLinkMbps,
 			// Forwarding/kill-switch появятся вместе с сетевым контуром (Sprint 6):
 			// до тех пор честно сообщаем клиенту, что состояние неизвестно.
 			Forwarding: "unknown",
@@ -48,7 +51,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	// Ядро и DNS-сервис ещё не реализованы (Sprint 6) — сообщаем как unknown, а не ok.
 	resp.Core = "unknown"
 	resp.DNS = "unknown"
-	if !s.d.Cfg.DNS.Enabled {
+	if !cfg.DNS.Enabled {
 		resp.DNS = "disabled"
 	}
 
@@ -61,11 +64,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // handleTVProfile — GET /api/v1/tv-profile.
 func (s *Server) handleTVProfile(w http.ResponseWriter, r *http.Request) {
-	p := s.d.TV
+	p := s.tvProfile()
+	cfg := s.d.Cfg.Snapshot()
 	writeJSON(w, http.StatusOK, TVProfileResponse{
 		TVProfile: p,
 		BudgetHint: "maxBitrateMbps = maxLinkMbps × playback.linkBudgetPercent / 100 = " +
-			"90 × " + itoa(s.d.Cfg.Playback.LinkBudgetPercent) + " % (менять только вместе с конфигом)",
+			"90 × " + itoa(cfg.Playback.LinkBudgetPercent) + " % (менять только вместе с конфигом)",
 	})
 }
 
@@ -90,10 +94,12 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 
 // handleMetaSchema — GET /api/v1/meta/schema.
 func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
+	cfg := s.d.Cfg.Snapshot()
+	auth := s.d.Cfg.AuthSnapshot()
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
 		APIVersion:   "v1",
 		ORCVersion:   version.String(),
-		AuthDisabled: s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "",
+		AuthDisabled: auth.Disabled || auth.Token == "",
 		ErrorCodes: []string{
 			CodeBadRequest, CodeAuthFailed, CodeNotFound, CodeConflict, CodeTVUnsupported,
 			CodeBitrateTooHigh, CodeSourceNotReady, CodeTorrentNoPieces, CodeInternal,
@@ -102,9 +108,9 @@ func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 		Modes:  []string{"direct", "remux", "transcode"},
 		States: []string{"queued", "running", "done", "failed", "cancelled"},
 		Ports: map[string]int{
-			"api":   s.d.Cfg.HTTP.APIPort,
-			"hls":   s.d.Cfg.HTTP.HLSPort,
-			"files": s.d.Cfg.HTTP.FilesPort,
+			"api":   cfg.HTTP.APIPort,
+			"hls":   cfg.HTTP.HLSPort,
+			"files": cfg.HTTP.FilesPort,
 			"dns":   53,
 		},
 	})
@@ -128,9 +134,6 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.d.Cfg
-	/* Сначала проверяем ВСЁ, потом применяем: раньше files применялись до
-	   проверки playback, и ответ 400 «ничего не сохранено» оставлял изменённые
-	   в памяти корни (ревью 10 от 25.10.2026, п.7.1). */
 	if req.Files != nil && len(req.Files.Roots) == 0 {
 		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
 		return
@@ -139,52 +142,81 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
 		return
 	}
-	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
-	   фоновый колбэк токена паринга ТВ (cmd/orc). */
+
 	cfg.Begin()
-	defer cfg.End()
+	// Кандидат не публикуется в runtime до успешной записи на диск.
+	next := *cfg
 	if req.Files != nil {
-		// Частичное обновление: веб-морда присылает только roots, и раньше это
-		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
-		// означал «после перезапуска полка пустая»). Незаполненные поля
-		// сохраняем прежними — правка папок не должна ломать остальное.
 		merged := *req.Files
 		if len(merged.Extensions) == 0 {
-			merged.Extensions = cfg.Files.Extensions
+			merged.Extensions = append([]string(nil), cfg.Files.Extensions...)
 		}
 		if merged.ExcludeGlobs == nil {
-			merged.ExcludeGlobs = cfg.Files.ExcludeGlobs
+			merged.ExcludeGlobs = append([]string(nil), cfg.Files.ExcludeGlobs...)
 		}
-		cfg.Files = merged
-		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
-		if s.d.Files != nil {
-			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
-		}
+		merged.Roots = append([]string(nil), merged.Roots...)
+		merged.Extensions = append([]string(nil), merged.Extensions...)
+		merged.ExcludeGlobs = append([]string(nil), merged.ExcludeGlobs...)
+		next.Files = merged
 	}
 	if req.Playback != nil {
-		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
-		cfg.Playback = *req.Playback
-		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
-		/* Resolver держит свою копию профиля: без этого новый бюджет канала
-		   применялся к решениям о direct/remux/transcode только после перезапуска
-		   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
-		if s.d.Resolver != nil {
-			s.d.Resolver.SetProfile(s.d.TV)
-		}
+		playback := *req.Playback
+		playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
+		next.Playback = playback
 	}
 	if req.Log != nil {
-		if req.Log.Level == "" {
-			req.Log.Level = cfg.Log.Level
+		logCfg := *req.Log
+		if logCfg.Level == "" {
+			logCfg.Level = cfg.Log.Level
 		}
-		cfg.Log = *req.Log
+		next.Log = logCfg
 	}
-	if err := cfg.SaveLocked(cfg.Path); err != nil {
+	if err := next.Validate(); err != nil {
+		cfg.End()
+		s.writeError(w, r, errBadRequest("некорректный конфиг: %v", err))
+		return
+	}
+	if err := next.SaveLocked(cfg.Path); err != nil {
+		cfg.End()
 		s.writeError(w, r, errInternal(err))
 		return
 	}
+
+	// Сначала зафиксирована версия на диске; теперь публикуем соответствующие
+	// runtime-поля под тем же write-lock.
+	if req.Files != nil {
+		cfg.Files = next.Files
+	}
+	if req.Playback != nil {
+		cfg.Playback = next.Playback
+	}
+	if req.Log != nil {
+		cfg.Log = next.Log
+	}
+	if req.Files != nil && s.d.Files != nil {
+		s.d.Files.SetRoots(next.Files.Roots, next.Files.ExcludeGlobs, next.Files.Extensions)
+	}
+	if req.Playback != nil {
+		profile := s.tvProfile()
+		profile.Video.MaxBitrateMbps = config.TVProfileBudget(profile.MaxLinkMbps, next.Playback.LinkBudgetPercent)
+		s.setTVProfile(profile)
+		if s.d.Resolver != nil {
+			s.d.Resolver.SetProfile(profile)
+		}
+	}
+	budget := s.tvProfile().Video.MaxBitrateMbps
+	cfg.End()
+
+	if req.Files != nil && s.d.Registry != nil && s.d.HLS != nil {
+		for _, session := range s.d.Registry.List() {
+			if session.SourceType == "file" && !s.fileSourceAllowed(r.Context(), session.SourceID) {
+				s.d.HLS.Stop(session.ID)
+				s.d.Registry.Remove(session.ID)
+			}
+		}
+	}
 	if s.d.Log != nil {
-		s.d.Log.Info("конфиг обновлён через API",
-			"files.roots", cfg.Files.Roots, "budgetMbps", s.d.TV.Video.MaxBitrateMbps)
+		s.d.Log.Info("конфиг обновлён через API", "files.roots", next.Files.Roots, "budgetMbps", budget)
 	}
 	writeJSON(w, http.StatusOK, s.maskedConfig())
 }
@@ -203,6 +235,7 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 	if s.d.Registry != nil {
 		sessions = len(s.d.Registry.List())
 	}
+	profile := s.tvProfile()
 	writeJSON(w, http.StatusOK, DebugMetricsResponse{
 		UptimeSec:   int64(time.Since(s.startedAt).Seconds()),
 		Requests:    s.Requests(),
@@ -211,7 +244,7 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 		HeapAllocMb: float64(mem.HeapAlloc) / (1024 * 1024),
 		Jobs:        jobStates,
 		Sessions:    sessions,
-		BudgetMbps:  s.d.TV.Video.MaxBitrateMbps,
+		BudgetMbps:  profile.Video.MaxBitrateMbps,
 	})
 }
 
@@ -238,7 +271,9 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 	if s.d.Jobs != nil {
 		jobList = s.d.Jobs.List(20)
 	}
-	torr := map[string]any{"addr": s.d.Cfg.TorrServer.Addr, "fails": 0, "lastOK": ""}
+	cfg := s.d.Cfg.Snapshot()
+	profile := s.tvProfile()
+	torr := map[string]any{"addr": cfg.TorrServer.Addr, "fails": 0, "lastOK": ""}
 	if c, ok := s.d.Torrent.(*torrent.Client); ok {
 		torr["fails"] = c.Fails()
 		torr["lastOK"] = c.LastOK().Format(time.RFC3339)
@@ -257,8 +292,8 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 		"meta.json": map[string]any{
 			"generatedAt": time.Now().UTC().Format(time.RFC3339),
 			"orc":         version.String(),
-			"ports":       map[string]int{"api": s.d.Cfg.HTTP.APIPort, "hls": s.d.Cfg.HTTP.HLSPort, "files": s.d.Cfg.HTTP.FilesPort},
-			"tvProfile":   s.d.TV,
+			"ports":       map[string]int{"api": cfg.HTTP.APIPort, "hls": cfg.HTTP.HLSPort, "files": cfg.HTTP.FilesPort},
+			"tvProfile":   profile,
 		},
 	}
 
@@ -284,7 +319,8 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) maskedConfig() ConfigResponse {
-	cfg := s.d.Cfg
+	cfgSnapshot := s.d.Cfg.Snapshot()
+	cfg := &cfgSnapshot
 	return ConfigResponse{
 		Version: cfg.Version,
 		HTTP:    cfg.HTTP,

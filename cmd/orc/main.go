@@ -223,12 +223,15 @@ func bootstrapConfig(path string) error {
 		return err
 	}
 	cfg := config.Default()
-	cfg.Path = path
 	if _, err := cfg.EnsureToken(); err != nil {
 		return err
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
+	}
+	cfg.Path = path
+	if err := cfg.Save(path); err != nil {
+		return fmt.Errorf("не удалось сохранить новый конфиг: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "создан новый конфиг: %s\n", path)
 	fmt.Fprintf(os.Stderr, "токен доступа (введите на ТВ в «Настройки → Сервер»): %s\n", cfg.Auth.Token)

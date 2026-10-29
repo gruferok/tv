@@ -25,8 +25,9 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Name    string // отображаемое имя программы: "ffmpeg", "torrserver", "singbox"
+	Key     string // уникальный ключ учёта; пустой — использовать Name
+	Path    string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
 	Env     []string // дополнительные переменные окружения
@@ -47,7 +48,7 @@ type Process struct {
 	killFunc func()
 }
 
-// Supervisor ведёт реестр запущенных процессов по ключу (ffmpeg, torrserver, singbox).
+// Supervisor ведёт реестр процессов по Cmd.Key; если он пустой, ключом служит Cmd.Name.
 type Supervisor struct {
 	lg    *log.Logger
 	mu    sync.Mutex
@@ -59,9 +60,14 @@ func New(lg *log.Logger) *Supervisor {
 	return &Supervisor{lg: lg, procs: map[string]*Process{}}
 }
 
-// Start запускает процесс и регистрирует его под ключом c.Name.
-// Если процесс с таким ключом уже запущен — возвращается ошибка (защита от дублей).
+// Start запускает процесс и регистрирует его под Cmd.Key (или Cmd.Name, если Key пуст).
+// Проверка ключа, запуск и публикация записи выполняются атомарно относительно других Start.
 func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if c.Path == "" {
 		path, err := LookPath(c.Name + extFor(runtime.GOOS))
 		if err != nil {
@@ -72,18 +78,15 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if _, err := os.Stat(c.Path); err != nil {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
-	s.mu.Lock()
-	if p, ok := s.procs[c.Name]; ok && p.Running() {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
+	key := c.Key
+	if key == "" {
+		key = c.Name
 	}
-	s.mu.Unlock()
 
 	cmd := exec.Command(c.Path, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = append(os.Environ(), c.Env...)
 	cmd.Stdin = nil
-
 	writer := os.Stdout
 	var logFile *os.File
 	if c.LogPath != "" {
@@ -100,16 +103,33 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	cmd.Stdout, cmd.Stderr = writer, writer
 	setProcAttrs(cmd) // платформенные атрибуты (Windows: без окна консоли)
 
+	// Резервирование, cmd.Start и публикация записи атомарны относительно других
+	// Start-вызовов. Это не позволяет двум горутинам запустить один ключ.
+	s.mu.Lock()
+	if old, ok := s.procs[key]; ok {
+		if old.Running() {
+			s.mu.Unlock()
+			if logFile != nil {
+				_ = logFile.Close()
+			}
+			return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, old.PID())
+		}
+		delete(s.procs, key)
+	}
 	if err := cmd.Start(); err != nil {
+		s.mu.Unlock()
 		if logFile != nil {
 			_ = logFile.Close()
 		}
 		return nil, fmt.Errorf("execx: не удалось запустить %s: %w", c.Name, err)
 	}
 	p := &Process{
-		Key: c.Name, Cmd: cmd, Started: time.Now().UTC(),
+		Key: key, Cmd: cmd, Started: time.Now().UTC(),
 		done: make(chan struct{}), logPath: c.LogPath, pid: cmd.Process.Pid,
 	}
+	s.procs[key] = p
+	s.mu.Unlock()
+
 	go func() {
 		err := cmd.Wait()
 		p.mu.Lock()
@@ -120,22 +140,16 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		if s.procs[key] == p {
+			delete(s.procs, key)
+		}
 		s.mu.Unlock()
 		if s.lg != nil {
-			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
+			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "key", key, "pid", p.pid, "err", errString(err))
 		}
 	}()
-
-	s.mu.Lock()
-	s.procs[c.Name] = p
-	s.mu.Unlock()
 	if s.lg != nil {
-		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
-	}
-	if ctx != nil && ctx.Err() != nil {
-		_ = p.Stop(2 * time.Second)
-		return p, ctx.Err()
+		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "key", key, "pid", p.pid, "log", c.LogPath)
 	}
 	return p, nil
 }
