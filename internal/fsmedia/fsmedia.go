@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -231,21 +232,82 @@ func (s *Server) List(path, sortBy string) ([]Entry, error) {
 	return entries, nil
 }
 
-func (s *Server) excluded(path string) bool {
-	slash := filepath.ToSlash(strings.ToLower(path))
+func (s *Server) excluded(p string) bool {
 	for _, g := range s.cfg.ExcludeGlobs {
-		g = strings.ToLower(strings.TrimSpace(g))
-		if g == "" {
-			continue
-		}
-		// Поддерживаем простые шаблоны: **/sample/** и *.tmp
-		needle := strings.Trim(g, "*")
-		needle = strings.Trim(needle, "/")
-		if needle != "" && strings.Contains(slash, needle) {
+		if globMatch(g, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// globMatch — сопоставление пути с шаблоном files.excludeGlobs.
+//
+// Раньше здесь была подстрока (strings.Contains): «**/sample/**» исключал
+// «Sample Movie» и даже «Resample», а шаблон с путём Windows
+// («D:\Movies\Private\*») не работал вообще — обратный слэш оставался в пути,
+// и приватная папка попадала в «полку» (находки 6, 7, 9). Теперь шаблон и путь
+// нормализуются (разделитель «/», нижний регистр) и сравниваются по сегментам:
+// поддерживаются «*», «?», «**» и шаблон-хвост пути.
+func globMatch(pattern, p string) bool {
+	pat := normGlob(pattern)
+	if pat == "" {
+		return false
+	}
+	segments := strings.Split(normGlob(p), "/")
+	if !strings.Contains(pat, "/") {
+		// Шаблон без «/» — про имя: файла или любого каталога в пути.
+		for _, seg := range segments {
+			if ok, err := path.Match(pat, seg); err == nil && ok {
+				return true
+			}
+		}
+		return false
+	}
+	// Шаблон с «/» описывает хвост пути: «Movies/Private/**», «D:/Movies/Private/*».
+	patternParts := strings.Split(pat, "/")
+	for i := range segments {
+		if matchSegments(patternParts, segments[i:]) {
+			return true
+		}
+	}
+	return matchSegments(patternParts, segments)
+}
+
+// normGlob приводит шаблон или путь к виду «a/b/c» в нижнем регистре.
+func normGlob(s string) string {
+	s = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(s, "\\", "/")))
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	s = strings.TrimSuffix(s, "/")
+	return s
+}
+
+// matchSegments сравнивает шаблон и путь по сегментам; «**» — любое число сегментов.
+func matchSegments(pattern, segments []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			if len(pattern) == 1 {
+				return true
+			}
+			for i := 0; i <= len(segments); i++ {
+				if matchSegments(pattern[1:], segments[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(segments) == 0 {
+			return false
+		}
+		ok, err := path.Match(pattern[0], segments[0])
+		if err != nil || !ok {
+			return false
+		}
+		pattern, segments = pattern[1:], segments[1:]
+	}
+	return len(segments) == 0
 }
 
 func sortEntries(entries []Entry, sortBy string) {

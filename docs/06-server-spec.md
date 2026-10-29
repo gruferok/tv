@@ -271,7 +271,9 @@ get ещё отвечает статусом из БД, настоящие чи�
 ## 10. Каталог и сканер (`internal/catalog`, `internal/scan`)
 
 * **Сканер (сейчас — `internal/fsmedia/scan.go`):** обход `files.roots` (искл. `excludeGlobs`),
-  фильтр по расширениям, запись в `media_source`/`media_item` пачками по 200 в транзакции,
+  шаблоны — по правилам `path.Match` с поддержкой `**` и хвоста пути: `**/sample/**` исключает
+  каталог `sample`, но не файл `Dune.Sample.Movie.mkv`; `D:\Movies\Private\**` работает и с
+  путём Windows (разделители нормализуются); фильтр по расширениям, запись в `media_source`/`media_item` пачками по 200 в транзакции,
   детерминированные id (`f_`/`m_` + sha256 пути), режимы `incremental` (пропуск неизменённых по
   `size`+`mtime`) и `full`; пустые `roots` → честная ошибка, а не «найдено 0». Полноценный
   `internal/scan` с ffprobe и TMDB — Sprint 4.

@@ -165,3 +165,40 @@ func TestAllowedAcceptsRootThatIsSymlink(t *testing.T) {
 		t.Fatalf("путь через корень-ссылку отклонён: %s", viaLink)
 	}
 }
+
+// TestGlobMatch — files.excludeGlobs раньше сравнивался подстрокой: «**/sample/**»
+// исключал «Sample Movie» и «Resample», а шаблон с путём Windows не работал вовсе
+// (обратный слэш оставался в пути). Проверяем оба края и «**».
+func TestGlobMatch(t *testing.T) {
+	cases := []struct {
+		pattern, path string
+		want          bool
+	}{
+		// приватные каталоги с путём Windows в конфиге
+		{`D:\Movies\Private\*`, `D:\Movies\Private\film.mkv`, true},
+		{`D:\Movies\Private\*`, `D:\Movies\Private\Sub\film.mkv`, false},
+		{`D:/Movies/Private/**`, `D:/Movies/Private/Sub/film.mkv`, true},
+		{`D:\Movies\Private\**`, `d:/movies/private/film.mkv`, true},
+		{`D:\Movies\Private\**`, `D:\Movies\Public\film.mkv`, false},
+		// «**/sample/**» — только настоящий каталог sample, а не подстрока в имени
+		{`**/sample/**`, `D:/Movies/Sample/x.mkv`, true},
+		{`**/sample/**`, `D:/Movies/Dune.Sample.Movie.mkv`, false},
+		{`**/sample/**`, `D:/Movies/Resample/x.mkv`, false},
+		// одиночный шаблон — про имя файла в любом каталоге
+		{`*.tmp`, `D:/Movies/x.tmp`, true},
+		{`*.tmp`, `D:/Movies/x.mkv`, false},
+		{"*.nfo", "D:/Movies/Sub/readme.nfo", true},
+		// шаблон каталога без «**» — сегмент пути, а не подстрока
+		{`Private`, `D:/Movies/Private/film.mkv`, true},
+		{`Private`, `D:/Movies/MyPrivateFilms/film.mkv`, false},
+		// мусор и пустые строки не должны ничего исключать
+		{"", `D:/Movies/x.mkv`, false},
+		{"   ", `D:/Movies/x.mkv`, false},
+		{`[`, `D:/Movies/x.mkv`, false},
+	}
+	for _, c := range cases {
+		if got := globMatch(c.pattern, c.path); got != c.want {
+			t.Errorf("globMatch(%q, %q) = %v, ожидалось %v", c.pattern, c.path, got, c.want)
+		}
+	}
+}
