@@ -25,8 +25,14 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Name string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	/* Key — ключ процесса в реестре супервизора (по умолчанию Name). Нужен там,
+	   где один и тот же бинарник живёт во многих экземплярах: у HLS ключ — это
+	   идентификатор сессии. Пока ключом было имя, второй ffmpeg получал
+	   «ffmpeg уже запущен», а выход любого из них удалял запись по имени и мог
+	   осиротить чужой живой процесс (ревью 29.10.2026, блокер B-3). */
+	Key     string // ключ в реестре; пусто — берётся Name
+	Path    string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
 	Env     []string // дополнительные переменные окружения
@@ -52,16 +58,24 @@ type Supervisor struct {
 	lg    *log.Logger
 	mu    sync.Mutex
 	procs map[string]*Process
+	/* pending — ключи, по которым процесс уже стартует, но ещё не попал в procs.
+	   Без этого два одновременных Start с одним ключом проходили проверку на дубль
+	   оба: между проверкой и записью в реестр мьютекс не держится. */
+	pending map[string]struct{}
 }
 
 // New создаёт супервизор.
 func New(lg *log.Logger) *Supervisor {
-	return &Supervisor{lg: lg, procs: map[string]*Process{}}
+	return &Supervisor{lg: lg, procs: map[string]*Process{}, pending: map[string]struct{}{}}
 }
 
-// Start запускает процесс и регистрирует его под ключом c.Name.
+// Start запускает процесс и регистрирует его под ключом c.Key (пусто — c.Name).
 // Если процесс с таким ключом уже запущен — возвращается ошибка (защита от дублей).
 func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
+	key := c.Key
+	if key == "" {
+		key = c.Name
+	}
 	if c.Path == "" {
 		path, err := LookPath(c.Name + extFor(runtime.GOOS))
 		if err != nil {
@@ -72,12 +86,10 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if _, err := os.Stat(c.Path); err != nil {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
-	s.mu.Lock()
-	if p, ok := s.procs[c.Name]; ok && p.Running() {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
+	if err := s.reserve(key); err != nil {
+		return nil, err
 	}
-	s.mu.Unlock()
+	defer s.unreserve(key)
 
 	cmd := exec.Command(c.Path, c.Args...)
 	cmd.Dir = c.Dir
@@ -107,9 +119,14 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		return nil, fmt.Errorf("execx: не удалось запустить %s: %w", c.Name, err)
 	}
 	p := &Process{
-		Key: c.Name, Cmd: cmd, Started: time.Now().UTC(),
+		Key: key, Cmd: cmd, Started: time.Now().UTC(),
 		done: make(chan struct{}), logPath: c.LogPath, pid: cmd.Process.Pid,
 	}
+	// Регистрируем ДО старта горутины-наблюдателя: иначе быстрый выход успевал
+	// удалить запись раньше, чем мы её кладём, и в реестре оставался труп.
+	s.mu.Lock()
+	s.procs[key] = p
+	s.mu.Unlock()
 	go func() {
 		err := cmd.Wait()
 		p.mu.Lock()
@@ -120,24 +137,53 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		// Удаляем только СВОЮ запись: если ключ переиспользовали (сессию закрыли и
+		// открыли заново), в реестре уже другой процесс — его трогать нельзя.
+		if s.procs[key] == p {
+			delete(s.procs, key)
+		}
 		s.mu.Unlock()
 		if s.lg != nil {
-			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
+			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "key", key, "pid", p.pid, "err", errString(err))
 		}
 	}()
 
-	s.mu.Lock()
-	s.procs[c.Name] = p
-	s.mu.Unlock()
 	if s.lg != nil {
-		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
+		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "key", key, "pid", p.pid, "log", c.LogPath)
 	}
 	if ctx != nil && ctx.Err() != nil {
 		_ = p.Stop(2 * time.Second)
 		return p, ctx.Err()
 	}
 	return p, nil
+}
+
+// reserve занимает ключ под стартующий процесс (защита от двух одновременных Start).
+func (s *Supervisor) reserve(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.procs[key]; ok && p.Running() {
+		return fmt.Errorf("execx: %s уже запущен (pid %d)", key, p.PID())
+	}
+	if _, busy := s.pending[key]; busy {
+		return fmt.Errorf("execx: %s уже запускается", key)
+	}
+	s.pending[key] = struct{}{}
+	return nil
+}
+
+// unreserve снимает бронь ключа (идемпотентно).
+func (s *Supervisor) unreserve(key string) {
+	s.mu.Lock()
+	delete(s.pending, key)
+	s.mu.Unlock()
+}
+
+// Count возвращает число процессов в реестре (для диагностики и тестов).
+func (s *Supervisor) Count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.procs)
 }
 
 // Get возвращает процесс по ключу.

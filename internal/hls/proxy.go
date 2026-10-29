@@ -48,13 +48,23 @@ type Proxy struct {
 	procs map[string]*execx.Process // session → процесс ffmpeg
 	errs  map[string]error
 
+	/* sem ограничивает число одновременных ffmpeg значением ffmpeg.maxConcurrent.
+	   Раньше поле конфига не читал никто: вместо ограничения работала защита
+	   «один ffmpeg на весь orc» (реестр execx был с ключом-именем), из-за чего
+	   вторая сессия падала с «ffmpeg уже запущен» (ревью 29.10.2026, блокер B-3). */
+	sem chan struct{}
 }
 
 // New создаёт прокси. cacheDir — data/cache/hls.
 func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup *execx.Supervisor, lg *log.Logger, cacheDir string) *Proxy {
+	limit := 1
+	if cfg != nil && cfg.FFmpeg.MaxConcurrent > 0 {
+		limit = cfg.FFmpeg.MaxConcurrent
+	}
 	return &Proxy{
 		cfg: cfg, engine: engine, reg: reg, lg: lg, sup: sup,
 		cacheDir: cacheDir, procs: map[string]*execx.Process{}, errs: map[string]error{},
+		sem: make(chan struct{}, limit),
 	}
 }
 
@@ -74,6 +84,30 @@ func (p *Proxy) sessionDir(session string) (string, error) {
 		return "", errors.New("некорректный идентификатор сессии")
 	}
 	return dir, nil
+}
+
+// acquireSlot занимает слот ffmpeg (ждёт освобождения или отмены запроса).
+func (p *Proxy) acquireSlot(ctx context.Context) error {
+	if p.sem == nil {
+		return nil
+	}
+	select {
+	case p.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// releaseSlot возвращает слот ffmpeg.
+func (p *Proxy) releaseSlot() {
+	if p.sem == nil {
+		return
+	}
+	select {
+	case <-p.sem:
+	default:
+	}
 }
 
 // AuthQuery — «?token=<токен>» для URL, которые открывает AVPlay, либо пустая строка,
@@ -136,14 +170,31 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		return errors.New("hls: не задан файл для конвертации")
 	}
 	args := p.ffmpegArgs(s, src, dir)
+	/* Слот берём ДО запуска: ffmpeg.maxConcurrent — это про число одновременных
+	   кодировщиков, а не про «сколько сессий помнит память». Освобождает слот
+	   горутина ниже, когда процесс действительно закончился, — иначе неудачный
+	   старт (нет сегментов) навсегда съедал бы лимит. */
+	if err := p.acquireSlot(ctx); err != nil {
+		return err
+	}
+	slotHeld := true
+	defer func() {
+		if slotHeld {
+			p.releaseSlot()
+		}
+	}()
 	if p.lg != nil {
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		/* Key — сессия, а не «ffmpeg»: реестр супервизора раньше отказывал второму
+		   ffmpeg с «уже запущен» (B-3), а выход первого удалял запись по имени и мог
+		   потерять указатель на живой процесс. */
+		Name:    "ffmpeg",
+		Key:     s.ID,
+		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
@@ -154,6 +205,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	p.mu.Unlock()
 	go func() {
 		<-proc.Done()
+		p.releaseSlot()
 		if err := proc.ExitErr(); err != nil {
 			p.mu.Lock()
 			p.errs[s.ID] = err
@@ -163,8 +215,22 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 			}
 		}
 	}()
+	slotHeld = false // дальше слотом владеет горутина: она вернёт его по завершении процесса
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
+		/* Сессия не прогрелась — ffmpeg надо прибить здесь же. Раньше он оставался
+		   жить, занимал слот лимита и продолжал писать в кэш уже закрытой сессии
+		   (находка 6, 7, 9: «ffmpeg не убивается при неудачном старте»). */
+		p.mu.Lock()
+		live := p.procs[s.ID]
+		delete(p.procs, s.ID)
+		p.mu.Unlock()
+		if live != nil {
+			_ = live.Stop(3 * time.Second)
+		}
+		return err
+	}
+	return nil
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
