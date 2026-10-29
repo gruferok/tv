@@ -21,8 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -62,8 +62,9 @@ type Client struct {
 	onToken func(string)
 
 	mu       sync.Mutex
-	conn     *wsx.Conn // текущее соединение; переустанавливается при обрыве
-	token    string    // токен паринга (8002); приходит в ответе на первое подключение
+	dialMu   sync.Mutex // один dial за раз: параллельные вызовы не открывают два соединения (ревью 8, S7)
+	conn     *wsx.Conn  // текущее соединение; переустанавливается при обрыве
+	token    string     // токен паринга (8002); приходит в ответе на первое подключение
 	lastPing time.Time
 }
 
@@ -151,13 +152,15 @@ func (c *Client) wsURL() string {
 	token := c.token
 	c.mu.Unlock()
 	if c.cfg.Port == 8002 && token != "" {
-		u += "&token=" + token
+		u += "&token=" + url.QueryEscape(token) // токен от ТВ: экранируем, чтобы не добавить параметры (ревью 8, S8)
 	}
 	return u
 }
 
 // ensureConn держит одно живое соединение с ТВ (ТВ роняет его после простоя).
 func (c *Client) ensureConn(ctx context.Context) (*wsx.Conn, error) {
+	c.dialMu.Lock()
+	defer c.dialMu.Unlock()
 	c.mu.Lock()
 	if c.conn != nil {
 		select {

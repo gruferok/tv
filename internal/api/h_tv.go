@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"orc/internal/tvctl"
@@ -64,7 +67,11 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(errNoTVLink))
 		return
 	}
-	since := int64(queryInt(r, "since", 0, 0, 0))
+	since, sinceErr := parseSince(r)
+	if sinceErr != nil {
+		s.writeError(w, r, sinceErr)
+		return
+	}
 	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
 	if wait <= 0 {
 		wait = 30 * time.Second
@@ -152,6 +159,10 @@ func (s *Server) handleTVRemoteKey(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("не указан ключ ТВ (например KEY_VOLUP)"))
 		return
 	}
+	if req.Times < 0 || req.Times > maxKeyRepeat {
+		s.writeError(w, r, errBadRequest("times: от 0 до %d (ТВ теряет команды при флуде)", maxKeyRepeat))
+		return
+	}
 	hold := time.Duration(0)
 	if req.Hold {
 		hold = 700 * time.Millisecond
@@ -200,8 +211,8 @@ func (s *Server) handleTVRemoteBrowser(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
-	if req.URL == "" {
-		s.writeError(w, r, errBadRequest("не указан url"))
+	if err := checkBrowserURL(req.URL); err != nil {
+		s.writeError(w, r, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -308,4 +319,43 @@ func ageMs(t time.Time) int64 {
 		ms = 0
 	}
 	return ms
+}
+
+// maxKeyRepeat — верхняя граница повторов одной клавиши за запрос.
+const maxKeyRepeat = 20
+
+// parseSince разбирает ?since=<seq>. Неверное значение — 400, а не молчаливый
+// сброс в 0: иначе ТВ получит повтор всех ещё живых команд (ревью 8, S9).
+func parseSince(r *http.Request) (int64, *apiError) {
+	raw := strings.TrimSpace(r.URL.Query().Get("since"))
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0, errBadRequest("since: ожидается неотрицательное целое число")
+	}
+	return n, nil
+}
+
+// checkBrowserURL пропускает в браузер ТВ только http/https с хостом.
+// Иначе через панель открываются file:, javascript: и прочие схемы (ревью 8, S9).
+func checkBrowserURL(raw string) *apiError {
+	if raw == "" {
+		return errBadRequest("не указан url")
+	}
+	if len(raw) > 2048 {
+		return errBadRequest("url длиннее 2048 символов")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errBadRequest("url не разобран")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errBadRequest("разрешены только http и https")
+	}
+	if u.Host == "" {
+		return errBadRequest("в url нет хоста")
+	}
+	return nil
 }

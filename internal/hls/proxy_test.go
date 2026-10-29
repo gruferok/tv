@@ -71,7 +71,7 @@ func (e *rawFetchEngine) FetchRaw(_ context.Context, path string) ([]byte, error
 func TestMasterPlaylistPassesTorrentFileID(t *testing.T) {
 	engine := &rawFetchEngine{}
 	p := &Proxy{engine: engine}
-	s := &playback.Session{SourceType: "torrent", Hash: "abc123", FileID: 7}
+	s := &playback.Session{ID: "s_test01", SourceType: "torrent", Hash: "abc123", FileID: 7}
 	if _, err := p.MasterPlaylist(context.Background(), s); err != nil {
 		t.Fatalf("MasterPlaylist: %v", err)
 	}

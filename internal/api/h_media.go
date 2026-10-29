@@ -507,6 +507,9 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := r.PathValue("session")
+	if s.rejectBadSession(w, r, sessionID) {
+		return
+	}
 	file := r.PathValue("file")
 	session, ok := s.d.Registry.Get(sessionID)
 	if !ok {
@@ -577,6 +580,9 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 // handleHeartbeat — POST /api/v1/play/{session}/heartbeat
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if s.rejectBadSession(w, r, sessionID) {
+		return
+	}
 	var req HeartbeatRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -645,6 +651,9 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 // handlePlayStop — POST /api/v1/play/{session}/stop
 func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if s.rejectBadSession(w, r, sessionID) {
+		return
+	}
 	var req StopRequest
 	if r.ContentLength > 0 {
 		if err := decodeBody(w, r, &req); err != nil {
@@ -673,6 +682,9 @@ func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 // handlePlayError — POST /api/v1/play/{session}/error
 func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if s.rejectBadSession(w, r, sessionID) {
+		return
+	}
 	var req PlayerErrorRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -718,3 +730,14 @@ func sourceFromRequest(req PlayRequest) playback.Source {
 
 // гарантируем, что интерфейсы не разойдутся: io.Reader нужен для multipart-загрузки .torrent
 var _ = io.Discard
+
+// rejectBadSession отвечает 400, если идентификатор сессии из пути некорректен
+// (например «..%2F..», декодированный в «../..»). Такой id нельзя передавать
+// в HLS: по нему строится путь удаляемого каталога (ревью 8, S1).
+func (s *Server) rejectBadSession(w http.ResponseWriter, r *http.Request, id string) bool {
+	if hls.ValidSession(id) {
+		return false
+	}
+	s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+	return true
+}

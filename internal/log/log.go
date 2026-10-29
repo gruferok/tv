@@ -45,6 +45,11 @@ type Logger struct {
 
 	mu   sync.Mutex
 	ring []Entry
+
+	// fmu защищает файл и его дату. Запись идёт через dayWriter, поэтому
+	// суточная ротация происходит на любой записи, а не только при старте
+	// (ревью 8, S5; подтверждено агентами 1, 2, 9).
+	fmu  sync.Mutex
 	file *os.File
 	dir  string
 	day  string
@@ -68,10 +73,24 @@ func New(opts Options) (*Logger, error) {
 		return nil, err
 	}
 	l.cleanupOld()
+	l.Logger = slog.New(l.handler())
 	return l, nil
 }
 
-// rotate открывает файл на текущую дату (при смене суток — закрывает вчерашний).
+// dayWriter — io.Writer, который перед каждой записью проверяет смену суток.
+type dayWriter struct{ l *Logger }
+
+func (w dayWriter) Write(p []byte) (int, error) {
+	w.l.fmu.Lock()
+	defer w.l.fmu.Unlock()
+	if err := w.l.rotate(time.Now()); err != nil {
+		return 0, err
+	}
+	return w.l.file.Write(p)
+}
+
+// rotate открывает файл на текущую дату. Вызывать под fmu. При смене суток
+// закрывает вчерашний файл и удаляет файлы старше keepDays.
 func (l *Logger) rotate(now time.Time) error {
 	day := now.Format("2006-01-02")
 	if l.file != nil && l.day == day {
@@ -81,18 +100,21 @@ func (l *Logger) rotate(now time.Time) error {
 	if err != nil {
 		return err
 	}
+	changed := l.file != nil
 	if l.file != nil {
 		_ = l.file.Close()
 	}
 	l.file, l.day = f, day
-	l.Logger = slog.New(l.handler(f))
+	if changed {
+		l.cleanupOld()
+	}
 	return nil
 }
 
-// handler — slog.Handler: JSON в файл + кольцо + опционально stderr.
-func (l *Logger) handler(f *os.File) slog.Handler {
+// handler — slog.Handler: JSON в файл (через dayWriter) + кольцо + опционально stderr.
+func (l *Logger) handler() slog.Handler {
 	level := parseLevel(l.opts.Level)
-	base := slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level})
+	base := slog.NewJSONHandler(dayWriter{l: l}, &slog.HandlerOptions{Level: level})
 	if l.opts.ToStderr {
 		return &teeHandler{a: base, b: slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}), ring: l}
 	}
@@ -126,15 +148,15 @@ func (l *Logger) Recent(n int) []Entry {
 
 // FilePath — путь текущего файла лога (для диагностики).
 func (l *Logger) FilePath() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.fmu.Lock()
+	defer l.fmu.Unlock()
 	return filepath.Join(l.dir, "orc-"+l.day+".log")
 }
 
 // Close закрывает файл лога.
 func (l *Logger) Close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.fmu.Lock()
+	defer l.fmu.Unlock()
 	if l.file == nil {
 		return nil
 	}
@@ -183,25 +205,53 @@ type teeHandler struct {
 func (h *teeHandler) Enabled(ctx context.Context, lv slog.Level) bool { return h.a.Enabled(ctx, lv) }
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
-	attrs := map[string]any{}
+	// Маскируем ДО записи в любой приёмник: и файл, и stderr, и кольцо получают
+	// уже очищенную запись (ревью 8, S4).
+	rr := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
 	r.Attrs(func(a slog.Attr) bool {
-		attrs[a.Key] = Redact(a.Key, a.Value.Any())
+		rr.AddAttrs(redactAttr(a))
+		return true
+	})
+	attrs := map[string]any{}
+	rr.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.Any()
 		return true
 	})
 	// Кольцо небольшое (500 записей) — храним всё, что прошло уровень логирования:
 	// его читает GET /api/v1/debug/bundle и экран «Диагностика» на ТВ.
-	h.ring.push(Entry{Time: r.Time.UTC(), Level: r.Level.String(), Msg: r.Message, Attrs: attrs})
-	if err := h.a.Handle(ctx, r); err != nil {
+	h.ring.push(Entry{Time: rr.Time.UTC(), Level: rr.Level.String(), Msg: rr.Message, Attrs: attrs})
+	if err := h.a.Handle(ctx, rr); err != nil {
 		return err
 	}
 	if h.b != nil {
-		return h.b.Handle(ctx, r)
+		return h.b.Handle(ctx, rr)
 	}
 	return nil
 }
 
 func (h *teeHandler) WithAttrs(as []slog.Attr) slog.Handler {
-	return &teeHandler{a: h.a.WithAttrs(as), b: withAttrs(h.b, as), ring: h.ring}
+	masked := make([]slog.Attr, len(as))
+	for i, a := range as {
+		masked[i] = redactAttr(a)
+	}
+	return &teeHandler{a: h.a.WithAttrs(masked), b: withAttrs(h.b, masked), ring: h.ring}
+}
+
+// redactAttr маскирует атрибут с секретным ключом, рекурсивно обходя группы.
+func redactAttr(a slog.Attr) slog.Attr {
+	a.Value = a.Value.Resolve()
+	if a.Value.Kind() == slog.KindGroup {
+		inner := a.Value.Group()
+		out := make([]any, 0, len(inner))
+		for _, ga := range inner {
+			out = append(out, redactAttr(ga))
+		}
+		return slog.Group(a.Key, out...)
+	}
+	if isSensitive(a.Key) {
+		return slog.String(a.Key, "***")
+	}
+	return a
 }
 
 func (h *teeHandler) WithGroup(name string) slog.Handler {
@@ -227,13 +277,20 @@ var sensitive = []string{"token", "pass", "password", "apiKey", "apikey", "key",
 
 // Redact маскирует значение, если ключ похож на секрет.
 func Redact(key string, v any) any {
+	if isSensitive(key) {
+		return "***"
+	}
+	return v
+}
+
+func isSensitive(key string) bool {
 	lk := strings.ToLower(key)
 	for _, s := range sensitive {
 		if strings.Contains(lk, strings.ToLower(s)) {
-			return "***"
+			return true
 		}
 	}
-	return v
+	return false
 }
 
 // RedactJSON проходит по JSON-объекту и маскирует секретные поля (для debug/bundle).

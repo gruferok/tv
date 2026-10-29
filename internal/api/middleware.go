@@ -18,14 +18,19 @@ import (
 func (s *Server) authMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/api/v1/health" || !strings.HasPrefix(path, "/api/") {
+		if !strings.HasPrefix(path, "/api/") {
 			// Статика веб-морды сама покажет форму ввода токена.
 			next.ServeHTTP(w, r)
 			return
 		}
+		// LAN-ограничение действует и на /health: без токена, но не из интернета.
 		if !s.clientAllowed(r) {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
 				Message: "доступ разрешён только из локальной сети (auth.allowLanOnly)"})
+			return
+		}
+		if path == "/api/v1/health" {
+			next.ServeHTTP(w, r)
 			return
 		}
 		// Журнал клиента ТВ принимается и без токена (docs/08 §1.1): сообщение о
@@ -37,11 +42,11 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		disabled, want := s.d.Cfg.AuthState()
+		if disabled || want == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,

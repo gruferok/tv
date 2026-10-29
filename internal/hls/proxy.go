@@ -32,11 +32,11 @@ var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
-	cfg     *config.Config
-	engine  torrent.Engine
-	reg     *playback.Registry
-	lg      *log.Logger
-	sup     *execx.Supervisor
+	cfg      *config.Config
+	engine   torrent.Engine
+	reg      *playback.Registry
+	lg       *log.Logger
+	sup      *execx.Supervisor
 	cacheDir string
 	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
 	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
@@ -47,6 +47,24 @@ type Proxy struct {
 	mu    sync.Mutex
 	procs map[string]*execx.Process // session → процесс ffmpeg
 	errs  map[string]error
+}
+
+// ValidSession — допустимый идентификатор сессии: только буквы, цифры, «_» и «-»,
+// длина 1–64. Такой набор исключает «/», «\\» и точки, то есть обход каталогов.
+// Идентификаторы сервер генерирует сам (store.NewID: «prefix_hex»).
+func ValidSession(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // New создаёт прокси. cacheDir — data/cache/hls.
@@ -95,6 +113,9 @@ func (p *Proxy) BaseURL(host string, session string) string {
 // Start готовит сессию: для torrent+remux/transcode достаточно TorrServer,
 // для локального файла запускаем ffmpeg (ремукс или транскод).
 func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource) error {
+	if !ValidSession(s.ID) {
+		return errors.New("некорректный идентификатор сессии")
+	}
 	dir := filepath.Join(p.cacheDir, s.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -118,10 +139,10 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		Name:    "ffmpeg",
+		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
@@ -147,6 +168,10 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
 func (p *Proxy) Stop(session string) {
+	// Идентификатор приходит из URL: без проверки «..%2F» стёр бы чужой каталог (ревью 8, S1).
+	if !ValidSession(session) {
+		return
+	}
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
@@ -176,6 +201,9 @@ func (p *Proxy) StopAll() {
 
 // MasterPlaylist отдаёт мастер-плейлист сессии, переписанный на наши адреса.
 func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte, error) {
+	if !ValidSession(s.ID) {
+		return nil, errors.New("некорректный идентификатор сессии")
+	}
 	if s.SourceType == "torrent" && p.engine != nil {
 		name, err := torrentMasterPlaylistName(s.FileID)
 		if err != nil {
@@ -208,6 +236,9 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
 func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
+	if !ValidSession(s.ID) {
+		return nil, "", errors.New("некорректный идентификатор сессии")
+	}
 	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return nil, "", errors.New("некорректное имя файла")
 	}
@@ -435,10 +466,10 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).
