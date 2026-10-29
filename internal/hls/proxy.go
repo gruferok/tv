@@ -645,11 +645,21 @@ func (p *Proxy) waitFile(ctx context.Context, path string, timeout time.Duration
 
 func (p *Proxy) waitSegments(ctx context.Context, session string, want int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	dir := filepath.Join(p.cacheDir, session)
 	for {
 		if err := p.errForSession(session); err != nil {
 			return fmt.Errorf("ffmpeg: %w", err)
 		}
-		if n := countSegments(filepath.Join(p.cacheDir, session)); n >= want {
+		n := countSegments(dir)
+		if n >= want {
+			return nil
+		}
+		// Короткий файл (клип на несколько секунд) даёт один сегмент и
+		// завершённый плейлист: ffmpeg уже закончил, второго сегмента не будет
+		// никогда, и ожидание «2 сегментов» давало вечный 424 на клипе
+		// (ревью 2026-10-29, C15). ENDLIST отличает готовый поток от
+		// незавершённого старта.
+		if n > 0 && playlistComplete(filepath.Join(dir, "master.m3u8")) {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -667,6 +677,16 @@ func (p *Proxy) errForSession(session string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.errs[session]
+}
+
+// playlistComplete сообщает, что плейлист дописан до ENDLIST: ffmpeg закончил
+// сегментирование (нужно коротким файлам, где сегментов меньше ожидаемых).
+func playlistComplete(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return false
+	}
+	return bytes.Contains(b, []byte("#EXT-X-ENDLIST"))
 }
 
 func countSegments(dir string) int {

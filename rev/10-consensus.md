@@ -287,6 +287,18 @@
 
 Доказательство на исходном коде: `ErrNotRunning` → 200 `degraded`; внешний адрес → 200.
 
+### C15 — короткий HLS: завершённый плейлист с одним сегментом считается готовым ✅
+
+| Что | Файлы |
+|---|---|
+| `waitSegments` принимает `n > 0` + `#EXT-X-ENDLIST` в `master.m3u8` | `internal/hls/proxy.go` (`playlistComplete`) |
+| Незавершённый плейлист без ENDLIST и пустой каталог по-прежнему `ErrSegmentNotReady` | `internal/hls/proxy.go` |
+| Контракт обновлён | `docs/06-server-spec.md` §6.5 |
+
+Тесты: `TestWaitSegmentsAcceptsCompleteShortPlaylist`, `TestWaitSegmentsStillWaitsWithoutEndlist`, `TestWaitSegmentsEmptyDir`.
+
+Доказательство на исходном коде: клип с одним сегментом и ENDLIST даёт `ErrSegmentNotReady` по таймауту.
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -302,4 +314,4 @@
 
 ### Что дальше
 
-Волна 1 закрыта (C03–C10), в волне 2 закрыты C11 и C16. Дальше — C12 TVLink/сессии, C13 AVPlay, C14 resolver, C15 короткий HLS. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 закрыта (C03–C10), в волне 2 закрыты C11, C15 и C16. Дальше — C12 TVLink/сессии, C13 AVPlay, C14 resolver. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
