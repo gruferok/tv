@@ -130,21 +130,19 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.d.Cfg
-	/* Сначала проверяем ВСЁ, потом применяем: раньше files применялись до
-	   проверки playback, и ответ 400 «ничего не сохранено» оставлял изменённые
-	   в памяти корни (ревью 10 от 25.10.2026, п.7.1). */
 	if req.Files != nil && len(req.Files.Roots) == 0 {
 		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
 		return
 	}
-	if req.Playback != nil && (req.Playback.LinkBudgetPercent <= 0 || req.Playback.LinkBudgetPercent > 100) {
-		s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
-		return
-	}
-	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
-	   фоновый колбэк токена паринга ТВ (cmd/orc). */
+	/* Изменения применяются к памяти и к диску одним шагом: проверка → запись →
+	   публикация в runtime (roots, профиль ТВ). Раньше roots применялись до
+	   SaveLocked, и ответ 500 оставлял в памяти новые корни, которых нет на
+	   диске (ревью 2026-10-29, C11). */
 	cfg.Begin()
 	defer cfg.End()
+
+	oldFiles, oldPlayback, oldLog := cfg.Files, cfg.Playback, cfg.Log
+	changedFiles, changedPlayback := false, false
 	if req.Files != nil {
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
 		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
@@ -158,18 +156,55 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 			merged.ExcludeGlobs = cfg.Files.ExcludeGlobs
 		}
 		cfg.Files = merged
-		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
-		if s.d.Files != nil {
-			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
-			// Уже открытые сессии могли читать файлы, которые новыми корнями
-			// запрещены: останавливаем их, иначе ffmpeg продолжит отдавать поток
-			// из папки, которой больше нет в настройках (ревью 2026-10-29, C03).
-			s.revokeSessionsOutsideRoots()
-		}
+		changedFiles = true
 	}
 	if req.Playback != nil {
-		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
-		cfg.Playback = *req.Playback
+		// Тоже частичное обновление: PUT только с linkBudgetPercent раньше
+		// обнулял playTimeoutSec и hlsCacheSegments.
+		merged := *req.Playback
+		if merged.PlayTimeoutSec <= 0 {
+			merged.PlayTimeoutSec = cfg.Playback.PlayTimeoutSec
+		}
+		if merged.HLSCacheSegments <= 0 {
+			merged.HLSCacheSegments = cfg.Playback.HLSCacheSegments
+		}
+		merged.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
+		cfg.Playback = merged
+		changedPlayback = true
+	}
+	if req.Log != nil {
+		merged := *req.Log
+		if merged.Level == "" {
+			merged.Level = cfg.Log.Level
+		}
+		if merged.Dir == "" {
+			merged.Dir = cfg.Log.Dir
+		}
+		if merged.KeepDays <= 0 {
+			merged.KeepDays = cfg.Log.KeepDays
+		}
+		cfg.Log = merged
+	}
+	// Полная проверка конфига до записи: точечные проверки выше не покрывали
+	// диапазоны портов и прочие инварианты (ревью 2026-10-29, C11).
+	if err := cfg.Validate(); err != nil {
+		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
+		s.writeError(w, r, errBadRequest(err.Error()))
+		return
+	}
+	if err := cfg.SaveLocked(cfg.Path); err != nil {
+		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
+		s.writeError(w, r, errInternal(err))
+		return
+	}
+	if changedFiles && s.d.Files != nil {
+		s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
+		// Уже открытые сессии могли читать файлы, которые новыми корнями
+		// запрещены: останавливаем их, иначе ffmpeg продолжит отдавать поток
+		// из папки, которой больше нет в настройках (ревью 2026-10-29, C03).
+		s.revokeSessionsOutsideRoots()
+	}
+	if changedPlayback {
 		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
 		/* Resolver держит свою копию профиля: без этого новый бюджет канала
 		   применялся к решениям о direct/remux/transcode только после перезапуска
@@ -177,16 +212,6 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		if s.d.Resolver != nil {
 			s.d.Resolver.SetProfile(s.d.TV)
 		}
-	}
-	if req.Log != nil {
-		if req.Log.Level == "" {
-			req.Log.Level = cfg.Log.Level
-		}
-		cfg.Log = *req.Log
-	}
-	if err := cfg.SaveLocked(cfg.Path); err != nil {
-		s.writeError(w, r, errInternal(err))
-		return
 	}
 	if s.d.Log != nil {
 		s.d.Log.Info("конфиг обновлён через API",

@@ -261,6 +261,19 @@
 
 Доказательство на исходном коде: `/play` отвечает 200 `mode=direct` и создаёт сессию для файла вне текущих roots.
 
+### C11 — конфиг: частичный merge, валидация до записи, откат при ошибке ✅
+
+| Что | Файлы |
+|---|---|
+| Частичное обновление `playback` (`playTimeoutSec`, `hlsCacheSegments` не обнуляются) и `log` (`dir`, `keepDays`) | `internal/api/h_service.go` |
+| Полный `cfg.Validate()` до записи; при 400/500 — откат `Files/Playback/Log` в памяти | `internal/api/h_service.go` |
+| `SetRoots`, отзыв сессий и `Resolver.SetProfile` — только после успешной записи | `internal/api/h_service.go`, `cmd/orc` |
+| `Validate()` проверяет диапазоны `hlsPort` и `filesPort` (1..65535) | `internal/config/config.go` |
+
+Тесты: `TestConfigPutPlaybackPartialMerge`, `TestConfigPutSaveErrorKeepsRuntime`, `TestConfigPutValidatesBeforeSave`, `TestValidatePortRanges`.
+
+Доказательство на исходном коде: частичный PUT даёт `PlayTimeoutSec=0, HLSCacheSegments=0`; после 500 в памяти остаются новые корни; `hlsPort=0`/`filesPort=70000`/`hlsPort=-1` проходят `Validate()`.
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -276,4 +289,4 @@
 
 ### Что дальше
 
-Волна 1 закрыта: C03–C10 (выше). Дальше — волна 2 (C11 конфиг, C12 TVLink/сессии, C13 AVPlay, C14 resolver, C15 короткий HLS, C16 health) и волна 3. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 закрыта (C03–C10), волна 2 начата: C11 закрыт. Дальше — C12 TVLink/сессии, C13 AVPlay, C14 resolver, C15 короткий HLS, C16 health. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
