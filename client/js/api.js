@@ -253,8 +253,15 @@
     /* ---- торренты ---- */
 
     torrents: function () { return api.get('/api/v1/torrents'); },
-    torrentAdd: function (magnet, savePath) {
-      return api.post('/api/v1/torrents', { magnet: magnet, savePath: savePath || '' }, { retries: 0 });
+    torrentAdd: function (magnet, saveToDb) {
+      /* Контракт docs/08 §4: { "magnet": "magnet:?xt=…", "saveToDb": true }.
+         Раньше здесь отправлялось { magnet, savePath }, а сервер разбирает тело с
+         DisallowUnknownFields (internal/api/respond.go) → любой запрос с savePath
+         отбивался 400 «unknown field», и «Добавить раздачу» на ТВ не работала
+         вовсе (ревью 9, R9-01; подтверждено в rev/2.md, X-2). */
+      return api.post('/api/v1/torrents',
+        { magnet: magnet, saveToDb: saveToDb !== false },
+        { retries: 0 });
     },
     torrentGet: function (hash) { return api.get('/api/v1/torrents/' + enc(hash)); },
     torrentPreload: function (hash, fileId, seconds) {

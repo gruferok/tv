@@ -542,6 +542,42 @@ if (artOk) {
     withQuery.indexOf('?v=2&token=') > 0, 'получено: ' + withQuery);
 }
 
+/* ---- 1д. тело POST /api/v1/torrents обязано совпадать с контрактом ---- */
+
+console.log('== тело POST /api/v1/torrents по контракту ==');
+
+/* Сервер разбирает тело с DisallowUnknownFields (internal/api/respond.go), поэтому
+   лишнее поле — не «предупреждение», а 400. Раньше клиент слал { magnet, savePath },
+   поля savePath в AddTorrentRequest нет → «Добавить раздачу» на ТВ не работала
+   (ревью 9 R9-01, rev/2.md X-2). Проверяем реально отправленное тело. */
+var torrentBody = null;
+var torrentReq = null;
+if (W.api && typeof W.api.torrentAdd === 'function') {
+  var addPromise = W.api.torrentAdd('magnet:?xt=urn:btih:0123456789abcdef');
+  if (addPromise && addPromise.catch) { addPromise.catch(function () { /* ответ не нужен */ }); }
+  warm.flush();
+  for (var ti = 0; ti < warm.sent.length; ti += 1) {
+    if (warm.sent[ti].method === 'POST' && warm.sent[ti].url.indexOf('/api/v1/torrents') >= 0) {
+      torrentReq = warm.sent[ti];
+      break;
+    }
+  }
+  if (torrentReq && torrentReq.body) {
+    try { torrentBody = JSON.parse(torrentReq.body); } catch (e) { torrentBody = null; }
+  }
+}
+check('запрос добавления раздачи отправлен', torrentReq !== null,
+  'маршрут: ' + warm.sent.map(function (r) { return r.method + ' ' + r.url; }).join(' | '));
+check('тело запроса — JSON', torrentBody !== null,
+  torrentReq ? 'тело: ' + torrentReq.body : 'запроса не было');
+if (torrentBody) {
+  check('в теле есть magnet', torrentBody.magnet === 'magnet:?xt=urn:btih:0123456789abcdef',
+    JSON.stringify(torrentBody));
+  check('в теле НЕТ поля savePath (сервер отвечает 400 на неизвестные поля)',
+    !('savePath' in torrentBody), JSON.stringify(torrentBody));
+  check('в теле saveToDb (docs/08 §4)', torrentBody.saveToDb === true, JSON.stringify(torrentBody));
+}
+
 check('boot() выбрал «Главную»', (W.app && W.app.currentView()) === 'home',
   'текущий экран: ' + (W.app ? W.app.currentView() : 'нет ORC.app'));
 
