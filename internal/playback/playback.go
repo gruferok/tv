@@ -326,11 +326,18 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 }
 
 func extOf(path string) string {
-	i := strings.LastIndex(path, ".")
-	if i < 0 {
+	/* Считаем только по имени файла: LastIndex по всему пути возвращал "d/file"
+	   для "dir.d/file" и "hidden" для ".hidden", то есть маскировал файл без
+	   расширения под чужой контейнер и ломал выбор режима (TestExtOf был красным). */
+	base := path
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	i := strings.LastIndex(base, ".")
+	if i <= 0 || i == len(base)-1 {
 		return ""
 	}
-	return strings.ToLower(path[i+1:])
+	return strings.ToLower(base[i+1:])
 }
 
 // ---------- сессии ----------

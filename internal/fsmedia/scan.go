@@ -216,8 +216,30 @@ func ItemIDFor(path string) string { return hashID("m", filepath.Clean(path)+"|f
 func HashID(prefix, key string) string { return hashID(prefix, key) }
 
 func hashID(prefix, key string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(filepath.Clean(key)))))
+	sum := sha256.Sum256([]byte(normKey(key)))
 	return prefix + "_" + hex.EncodeToString(sum[:])[:12]
+}
+
+// normKey приводит путь к одному виду, на какой ОС его ни передали.
+//
+// На Windows filepath.ToSlash+Clean и так сводили «D:\Movies\Дюна.mkv» и
+// «d:/movies/Дюна.mkv» к одному ключу, а на Linux обратный слэш оставался обычным
+// символом: «D:\Movies» и «d:/movies» получали разные id источника — то есть один
+// и тот же файл дублировался в каталоге, а TestIDsAreStableAndCaseInsensitive был
+// красным. Сначала меняем обратный слэш на «/» — дальше filepath решает по правилам ОС.
+func normKey(key string) string {
+	p := strings.ReplaceAll(key, "\\", "/")
+	return strings.ToLower(filepath.ToSlash(filepath.Clean(filepath.FromSlash(p))))
+}
+
+// baseName — имя файла без зависимости от того, какой разделитель в строке:
+// пути из раздачи и из конфига приходят и с «/», и с «\\» (filepath.Base на Linux
+// считает «\\» обычным символом и возвращал весь путь целиком).
+func baseName(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }
 
 var (
@@ -232,7 +254,7 @@ var (
 // год — первое отдельное число 1900..2099, название — всё до него. Полноценное
 // распознавание сезонов/эпизодов — задача каталога (Sprint 4, docs/06 §5).
 func ParseName(name string) (string, int) {
-	base := filepath.Base(name)
+	base := baseName(name)
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	if base == "" {
 		return name, 0
