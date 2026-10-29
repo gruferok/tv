@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -22,15 +23,16 @@ var ErrNoRoots = errors.New("не заданы папки для сканиро�
 
 // ScanResult — итог сканирования корней.
 type ScanResult struct {
-	Files     int      `json:"files"`               // найдено медиа-файлов
-	Dirs      int      `json:"dirs"`                // просмотрено каталогов
-	Skipped   int      `json:"skipped"`             // файлов с неподдерживаемым расширением
-	Unchanged int      `json:"unchanged"`           // уже в каталоге и не менялись (incremental)
-	Items     int      `json:"items"`               // записей каталога записано/обновлено
-	Sources   int      `json:"sources"`             // источников записано/обновлено
-	Roots     []string `json:"roots"`               // какие корни обошли
-	Warnings  []string `json:"warnings,omitempty"`  // что пропущено и почему
-	DryRun    bool     `json:"dryRun,omitempty"`    // без записи в БД (s.st == nil)
+	Files     int      `json:"files"`              // найдено медиа-файлов
+	Dirs      int      `json:"dirs"`               // просмотрено каталогов
+	Skipped   int      `json:"skipped"`            // файлов с неподдерживаемым расширением
+	Unchanged int      `json:"unchanged"`          // уже в каталоге и не менялись (incremental)
+	Missing   int      `json:"missing"`            // помечено «файла больше нет на диске»
+	Items     int      `json:"items"`              // записей каталога записано/обновлено
+	Sources   int      `json:"sources"`            // источников записано/обновлено
+	Roots     []string `json:"roots"`              // какие корни обошли
+	Warnings  []string `json:"warnings,omitempty"` // что пропущено и почему
+	DryRun    bool     `json:"dryRun,omitempty"`   // без записи в БД (s.st == nil)
 }
 
 // Progress — обратный вызов о ходе сканирования (для задач jobs.Manager).
@@ -54,8 +56,9 @@ const batchSize = 200
 //   - mode: "incremental" (по умолчанию) пропускает файлы, у которых в каталоге
 //     уже есть источник с теми же size и mtime; "full" перезаписывает всё.
 //
-// Что НЕ делает: не удаляет из каталога записи о файлах, которых больше нет на
-// диске (для этого нужен проход по всем источникам — отдельная задача, docs/06 §4).
+// Пропавшие файлы: после обхода помечает в каталоге файлы, которых больше нет
+// на диске (missing=1, docs/06 §4). Сами записи не удаляются — это история
+// просмотра.
 func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress Progress) (ScanResult, error) {
 	if mode == "" {
 		mode = "incremental"
@@ -70,7 +73,8 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 	res := ScanResult{Roots: make([]string, 0, len(roots)), DryRun: s.st == nil}
 	var items []store.MediaItem
 	var sources []store.MediaSource
-	var fatal error // ошибка записи в БД: обход прекращаем, а не «успешно» теряем пачку
+	var fatal error                 // ошибка записи в БД: обход прекращаем, а не «успешно» теряем пачку
+	walked := make(map[string]bool) // каталоги, в которые мы реально зашли
 
 	flush := func() error {
 		if len(sources) == 0 {
@@ -130,6 +134,7 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 				if s.excluded(path) {
 					return fs.SkipDir
 				}
+				walked[dirKey(path)] = true
 				res.Dirs++
 				return nil
 			}
@@ -191,11 +196,59 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 	if err := flush(); err != nil {
 		return res, err
 	}
+	if err := s.markMissing(ctx, &res, walked); err != nil {
+		return res, err
+	}
 	if s.lg != nil && len(res.Warnings) > 0 {
 		s.lg.Warn("скан каталога завершён с предупреждениями",
 			"files", res.Files, "warnings", len(res.Warnings))
 	}
 	return res, nil
+}
+
+// markMissing сверяет каталог с диском и помечает файлы, которых больше нет.
+//
+// Проверяем наличие самим os.Stat, а не тем, что файла не оказалось в обходе:
+// в обход попадают не все файлы (исключения, неподдерживаемые расширения), и
+// каталог не должен терять записи из-за настроек. И наоборот — отключённый диск
+// или папка без прав не должны выглядеть как «всё пропало»: файлы помечаются
+// только если их родительский каталог мы действительно обошли (docs/06 §4).
+func (s *Server) markMissing(ctx context.Context, res *ScanResult, walked map[string]bool) error {
+	if s.st == nil || len(walked) == 0 {
+		return nil
+	}
+	sources, err := s.st.Media.FileSources(ctx)
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for _, src := range sources {
+		if src.Missing || src.Path == "" {
+			continue
+		}
+		if !walked[dirKey(filepath.Dir(src.Path))] {
+			continue // этот каталог мы не обходили — вывода делать нельзя
+		}
+		if _, err := os.Stat(src.Path); err == nil {
+			continue // файл на месте
+		} else if !os.IsNotExist(err) {
+			continue // нет доступа или ошибка — не считаем пропавшим
+		}
+		gone = append(gone, src.ID)
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	if err := s.st.Media.MarkMissing(ctx, gone); err != nil {
+		return err
+	}
+	res.Missing += len(gone)
+	return nil
+}
+
+// dirKey — нормализованный ключ каталога (регистр и разделители приводим к одному виду).
+func dirKey(path string) string {
+	return strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 }
 
 // SourceIDFor — стабильный идентификатор источника по пути.

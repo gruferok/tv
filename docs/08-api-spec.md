@@ -159,11 +159,14 @@ Authorization: Bearer <token>
 
 Результат задачи (`GET /api/v1/jobs/{id}` → `result`):
 ```json
-{ "files":128,"dirs":41,"skipped":7,"unchanged":120,"items":8,"sources":8,
+{ "files":128,"dirs":41,"skipped":7,"unchanged":120,"missing":2,"items":8,"sources":8,
   "roots":["D:\\Movies"],"mode":"incremental","warnings":["пропущено: D:\\Movies\\old (нет доступа)"] }
 ```
 Идентификаторы источников детерминированы (`f_` + sha256 от пути), поэтому повторный скан
 обновляет те же строки, а не плодит дубликаты.
+`missing` — сколько файлов помечено как «больше нет на диске» (`media_source.missing=1`):
+файлы пропадают с «полки», но остаются в истории просмотра; вернувшийся файл снова
+попадает на «Главную» при следующем скане.
 
 ---
 

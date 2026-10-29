@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -45,10 +46,17 @@ INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,po
                        duration_sec,rating,genres_json,created_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
-  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
-  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
-  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
-  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  kind=excluded.kind, title=excluded.title,
+  orig_title=CASE WHEN excluded.orig_title='' THEN media_item.orig_title ELSE excluded.orig_title END,
+  year=CASE WHEN excluded.year=0 THEN media_item.year ELSE excluded.year END,
+  tmdb_id=CASE WHEN COALESCE(excluded.tmdb_id,0)=0 THEN media_item.tmdb_id ELSE excluded.tmdb_id END,
+  imdb_id=CASE WHEN excluded.imdb_id='' THEN media_item.imdb_id ELSE excluded.imdb_id END,
+  overview=CASE WHEN excluded.overview='' THEN media_item.overview ELSE excluded.overview END,
+  poster_local=CASE WHEN excluded.poster_local='' THEN media_item.poster_local ELSE excluded.poster_local END,
+  backdrop_local=CASE WHEN excluded.backdrop_local='' THEN media_item.backdrop_local ELSE excluded.backdrop_local END,
+  duration_sec=CASE WHEN COALESCE(excluded.duration_sec,0)=0 THEN media_item.duration_sec ELSE excluded.duration_sec END,
+  rating=CASE WHEN COALESCE(excluded.rating,0)=0 THEN media_item.rating ELSE excluded.rating END,
+  genres_json=CASE WHEN excluded.genres_json='' THEN media_item.genres_json ELSE excluded.genres_json END,
   updated_at=excluded.updated_at`,
 		m.ID, m.Kind, m.Title, m.OrigTitle, m.Year, nullInt(m.TMDBID), m.IMDBID, m.Overview,
 		m.PosterLocal, m.BackdropLocal, m.DurationSec, m.Rating, m.GenresJSON,
@@ -107,19 +115,33 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   media_item_id=excluded.media_item_id, type=excluded.type, path=excluded.path, size=excluded.size,
   mtime=excluded.mtime, torrent_hash=excluded.torrent_hash, file_index=excluded.file_index,
-  container=excluded.container, vcodec=excluded.vcodec, acodec=excluded.acodec, width=excluded.width,
-  height=excluded.height, bitrate_kbps=excluded.bitrate_kbps, audio_tracks_json=excluded.audio_tracks_json,
-  sub_tracks_json=excluded.sub_tracks_json, hdr=excluded.hdr, missing=excluded.missing`
+  container=excluded.container,
+  vcodec=CASE WHEN excluded.vcodec='' THEN media_source.vcodec ELSE excluded.vcodec END,
+  acodec=CASE WHEN excluded.acodec='' THEN media_source.acodec ELSE excluded.acodec END,
+  width=CASE WHEN excluded.width=0 THEN media_source.width ELSE excluded.width END,
+  height=CASE WHEN excluded.height=0 THEN media_source.height ELSE excluded.height END,
+  bitrate_kbps=CASE WHEN excluded.bitrate_kbps=0 THEN media_source.bitrate_kbps ELSE excluded.bitrate_kbps END,
+  audio_tracks_json=CASE WHEN excluded.audio_tracks_json='' THEN media_source.audio_tracks_json ELSE excluded.audio_tracks_json END,
+  sub_tracks_json=CASE WHEN excluded.sub_tracks_json='' THEN media_source.sub_tracks_json ELSE excluded.sub_tracks_json END,
+  hdr=CASE WHEN excluded.hdr='' THEN media_source.hdr ELSE excluded.hdr END,
+  missing=excluded.missing`
 
 const upsertItemSQL = `
 INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,poster_local,backdrop_local,
                        duration_sec,rating,genres_json,created_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
-  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
-  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
-  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
-  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  kind=excluded.kind, title=excluded.title,
+  orig_title=CASE WHEN excluded.orig_title='' THEN media_item.orig_title ELSE excluded.orig_title END,
+  year=CASE WHEN excluded.year=0 THEN media_item.year ELSE excluded.year END,
+  tmdb_id=CASE WHEN COALESCE(excluded.tmdb_id,0)=0 THEN media_item.tmdb_id ELSE excluded.tmdb_id END,
+  imdb_id=CASE WHEN excluded.imdb_id='' THEN media_item.imdb_id ELSE excluded.imdb_id END,
+  overview=CASE WHEN excluded.overview='' THEN media_item.overview ELSE excluded.overview END,
+  poster_local=CASE WHEN excluded.poster_local='' THEN media_item.poster_local ELSE excluded.poster_local END,
+  backdrop_local=CASE WHEN excluded.backdrop_local='' THEN media_item.backdrop_local ELSE excluded.backdrop_local END,
+  duration_sec=CASE WHEN COALESCE(excluded.duration_sec,0)=0 THEN media_item.duration_sec ELSE excluded.duration_sec END,
+  rating=CASE WHEN COALESCE(excluded.rating,0)=0 THEN media_item.rating ELSE excluded.rating END,
+  genres_json=CASE WHEN excluded.genres_json='' THEN media_item.genres_json ELSE excluded.genres_json END,
   updated_at=excluded.updated_at`
 
 // AddSource добавляет источник к записи каталога (или обновляет существующий).
@@ -286,13 +308,57 @@ FROM media_source WHERE media_item_id=? ORDER BY size DESC`, mediaItemID)
 }
 
 // MarkMissing помечает источники, которых больше нет на диске (не удаляем — это история).
+//
+// Пишем пачкой одним UPDATE: на большой библиотеке поштучные UPDATE в автокоммите
+// занимали секунды, а сверка каталога с диском идёт в фоне.
 func (r *MediaRepo) MarkMissing(ctx context.Context, ids []string) error {
-	for _, id := range ids {
-		if _, err := r.s.DB.ExecContext(ctx, `UPDATE media_source SET missing=1 WHERE id=?`, id); err != nil {
+	if len(ids) == 0 {
+		return nil
+	}
+	const chunk = 400 // SQLite: не больше 999 переменных в одном запросе
+	for start := 0; start < len(ids); start += chunk {
+		end := start + chunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		part := ids[start:end]
+		marks := make([]string, 0, len(part))
+		args := make([]any, 0, len(part))
+		for _, id := range part {
+			marks = append(marks, "?")
+			args = append(args, id)
+		}
+		q := `UPDATE media_source SET missing=1 WHERE id IN (` + strings.Join(marks, ",") + `)`
+		if _, err := r.s.DB.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// FileSources возвращает все файловые источники каталога — включая помеченные
+// как отсутствующие. Нужно сканеру: он сверяет каталог с диском и помечает
+// пропавшие файлы (docs/06 §4).
+func (r *MediaRepo) FileSources(ctx context.Context) ([]MediaSource, error) {
+	rows, err := r.s.DB.QueryContext(ctx, `
+SELECT id,COALESCE(media_item_id,''),type,COALESCE(path,''),COALESCE(size,0),COALESCE(mtime,''),
+       COALESCE(torrent_hash,''),COALESCE(file_index,0),COALESCE(container,''),COALESCE(vcodec,''),
+       COALESCE(acodec,''),COALESCE(width,0),COALESCE(height,0),COALESCE(bitrate_kbps,0),
+       COALESCE(audio_tracks_json,''),COALESCE(sub_tracks_json,''),COALESCE(hdr,''),COALESCE(missing,0)
+FROM media_source WHERE type='file'`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MediaSource
+	for rows.Next() {
+		src, err := scanSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	return out, rows.Err()
 }
 
 // Count возвращает число записей каталога.
