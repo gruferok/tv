@@ -15,14 +15,18 @@ func iso(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.UTC().Format(time.RFC3339)
+	// RFC3339Nano, а не RFC3339: без долей секунды mtime из БД никогда не
+	// совпадал с файловым временем, и каждый скан заново обрабатывал весь
+	// каталог (ревью 2026-10-29, C09).
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 func parseISO(s string) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
-	t, err := time.Parse(time.RFC3339, s)
+	// RFC3339Nano разбирает и старые записи без долей секунды.
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
 		return time.Time{}
 	}
@@ -45,10 +49,21 @@ INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,po
                        duration_sec,rating,genres_json,created_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
-  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
-  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
-  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
-  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  kind=excluded.kind,
+  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE title END,
+  year=excluded.year,
+  -- Обогащённые поля (TMDb/ffprobe) сканер не знает и передаёт NULL: COALESCE
+  -- сохраняет ранее заполненные значения, иначе повторный скан стирал описание,
+  -- постеры и длительность (ревью 2026-10-29, C09).
+  orig_title=CASE WHEN excluded.orig_title<>'' THEN excluded.orig_title ELSE orig_title END,
+  tmdb_id=CASE WHEN excluded.tmdb_id<>0 THEN excluded.tmdb_id ELSE tmdb_id END,
+  imdb_id=CASE WHEN excluded.imdb_id<>'' THEN excluded.imdb_id ELSE imdb_id END,
+  overview=CASE WHEN excluded.overview<>'' THEN excluded.overview ELSE overview END,
+  poster_local=CASE WHEN excluded.poster_local<>'' THEN excluded.poster_local ELSE poster_local END,
+  backdrop_local=CASE WHEN excluded.backdrop_local<>'' THEN excluded.backdrop_local ELSE backdrop_local END,
+  duration_sec=CASE WHEN excluded.duration_sec<>0 THEN excluded.duration_sec ELSE duration_sec END,
+  rating=CASE WHEN excluded.rating<>0 THEN excluded.rating ELSE rating END,
+  genres_json=CASE WHEN excluded.genres_json<>'' THEN excluded.genres_json ELSE genres_json END,
   updated_at=excluded.updated_at`,
 		m.ID, m.Kind, m.Title, m.OrigTitle, m.Year, nullInt(m.TMDBID), m.IMDBID, m.Overview,
 		m.PosterLocal, m.BackdropLocal, m.DurationSec, m.Rating, m.GenresJSON,
@@ -107,19 +122,38 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   media_item_id=excluded.media_item_id, type=excluded.type, path=excluded.path, size=excluded.size,
   mtime=excluded.mtime, torrent_hash=excluded.torrent_hash, file_index=excluded.file_index,
-  container=excluded.container, vcodec=excluded.vcodec, acodec=excluded.acodec, width=excluded.width,
-  height=excluded.height, bitrate_kbps=excluded.bitrate_kbps, audio_tracks_json=excluded.audio_tracks_json,
-  sub_tracks_json=excluded.sub_tracks_json, hdr=excluded.hdr, missing=excluded.missing`
+  container=excluded.container, missing=excluded.missing,
+  -- Технические поля заполняет ffprobe, сканер передаёт пустые: не затираем их
+  -- повторным сканом (ревью 2026-10-29, C09).
+  vcodec=CASE WHEN excluded.vcodec<>'' THEN excluded.vcodec ELSE vcodec END,
+  acodec=CASE WHEN excluded.acodec<>'' THEN excluded.acodec ELSE acodec END,
+  width=CASE WHEN excluded.width<>0 THEN excluded.width ELSE width END,
+  height=CASE WHEN excluded.height<>0 THEN excluded.height ELSE height END,
+  bitrate_kbps=CASE WHEN excluded.bitrate_kbps<>0 THEN excluded.bitrate_kbps ELSE bitrate_kbps END,
+  audio_tracks_json=CASE WHEN excluded.audio_tracks_json<>'' THEN excluded.audio_tracks_json ELSE audio_tracks_json END,
+  sub_tracks_json=CASE WHEN excluded.sub_tracks_json<>'' THEN excluded.sub_tracks_json ELSE sub_tracks_json END,
+  hdr=CASE WHEN excluded.hdr<>'' THEN excluded.hdr ELSE hdr END`
 
 const upsertItemSQL = `
 INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,poster_local,backdrop_local,
                        duration_sec,rating,genres_json,created_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
-  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
-  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
-  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
-  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  kind=excluded.kind,
+  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE title END,
+  year=excluded.year,
+  -- Обогащённые поля (TMDb/ffprobe) сканер не знает и передаёт NULL: COALESCE
+  -- сохраняет ранее заполненные значения, иначе повторный скан стирал описание,
+  -- постеры и длительность (ревью 2026-10-29, C09).
+  orig_title=CASE WHEN excluded.orig_title<>'' THEN excluded.orig_title ELSE orig_title END,
+  tmdb_id=CASE WHEN excluded.tmdb_id<>0 THEN excluded.tmdb_id ELSE tmdb_id END,
+  imdb_id=CASE WHEN excluded.imdb_id<>'' THEN excluded.imdb_id ELSE imdb_id END,
+  overview=CASE WHEN excluded.overview<>'' THEN excluded.overview ELSE overview END,
+  poster_local=CASE WHEN excluded.poster_local<>'' THEN excluded.poster_local ELSE poster_local END,
+  backdrop_local=CASE WHEN excluded.backdrop_local<>'' THEN excluded.backdrop_local ELSE backdrop_local END,
+  duration_sec=CASE WHEN excluded.duration_sec<>0 THEN excluded.duration_sec ELSE duration_sec END,
+  rating=CASE WHEN excluded.rating<>0 THEN excluded.rating ELSE rating END,
+  genres_json=CASE WHEN excluded.genres_json<>'' THEN excluded.genres_json ELSE genres_json END,
   updated_at=excluded.updated_at`
 
 // AddSource добавляет источник к записи каталога (или обновляет существующий).
@@ -281,6 +315,32 @@ FROM media_source WHERE media_item_id=? ORDER BY size DESC`, mediaItemID)
 			return nil, err
 		}
 		out = append(out, src)
+	}
+	return out, rows.Err()
+}
+
+// FileSource — минимальная запись источника для проверки «файл ещё на диске».
+type FileSource struct {
+	ID   string
+	Path string
+}
+
+// FileSources перечисляет файловые источники, которые ещё не помечены missing.
+// Нужен сканеру, чтобы после успешного прохода пометить исчезнувшие файлы.
+func (r *MediaRepo) FileSources(ctx context.Context) ([]FileSource, error) {
+	rows, err := r.s.DB.QueryContext(ctx,
+		`SELECT id, COALESCE(path,'') FROM media_source WHERE type='file' AND missing=0 AND COALESCE(path,'')<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []FileSource
+	for rows.Next() {
+		var f FileSource
+		if err := rows.Scan(&f.ID, &f.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }

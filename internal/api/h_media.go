@@ -179,6 +179,7 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 		return map[string]any{
 			"files": res.Files, "dirs": res.Dirs, "skipped": res.Skipped,
 			"unchanged": res.Unchanged, "items": res.Items, "sources": res.Sources,
+			"missing": res.Missing,
 			"roots": res.Roots, "warnings": res.Warnings, "mode": mode,
 		}, nil
 	})

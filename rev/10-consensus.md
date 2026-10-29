@@ -222,6 +222,19 @@
 
 Доказательство на исходном коде: в `.bak` нет даже таблицы (`no such table: setting` — схема была в WAL); на обычном старте создаётся новая копия.
 
+### C09 — скан: mtime с долями, обогащение не затирается, MarkMissing ✅
+
+| Что | Файлы |
+|---|---|
+| `mtime` хранится и сравнивается с наносекундами (`RFC3339Nano`), старые записи читаются | `internal/store/repos.go` (`iso`, `parseISO`) |
+| Upsert `media_item` не затирает `orig_title`, `tmdb_id`, `imdb_id`, `overview`, `poster_local`, `backdrop_local`, `duration_sec`, `rating`, `genres_json` пустыми значениями | `internal/store/repos.go` (`upsertItemSQL`) |
+| Upsert `media_source` не затирает `vcodec`, `acodec`, `width`, `height`, `bitrate_kbps`, `audio_tracks_json`, `sub_tracks_json`, `hdr` | `internal/store/repos.go` (`upsertSourceSQL`) |
+| После успешного прохода по корню вызывается `MarkMissing`; файлы вне обойдённых корней и исключённые глобами не трогаются; результат содержит `missing` | `internal/fsmedia/scan.go` (`seen`, `okRoots`, `markMissing`, `underAnyRoot`), `internal/api/h_media.go`, `docs/06`, `docs/08` |
+
+Тесты: `TestScanIncrementalUsesFullMtime`, `TestScanKeepsEnrichedFields` (поля item и источника), `TestScanMarksMissingFiles`, `TestScanDoesNotMarkOutsideRoots`; прогон с настоящим SQLite (во временной копии `mattn/go-sqlite3`), в песочнице без драйвера — skip.
+
+Доказательство на исходном коде: неизменённый файл с долями секунды даёт `unchanged=0, sources=1`; `full`-скан обнуляет `overview`/`duration_sec` и `vcodec`/`width`; удалённый файл остаётся в «Главной».
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -237,4 +250,4 @@
 
 ### Что дальше
 
-Волна 1 в работе: C04–C08 закрыты (выше). Следующие по плану — C09 (скан и `MarkMissing`), C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 в работе: C04–C09 закрыты (выше). Следующие по плану — C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.

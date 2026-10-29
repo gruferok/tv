@@ -69,6 +69,8 @@ Authorization: Bearer <token>
 * `GET`/`DELETE` — идемпотентны; `POST /play` можно вызывать повторно при сбое (orc вернёт ту же/новую сессию по `Retry-After`).
 * Таймауты клиента: JSON-запросы — 10 с; `/play` — 30 с (сервер может ждать первых кусков); плейлисты — 15 с.
 * Долгие операции (`library/scan`, `torrents/{hash}/preload`) возвращают `jobId` и опрашиваются `GET /api/v1/jobs/{id}`.
+* Результат `library/scan` содержит `files`, `dirs`, `skipped`, `unchanged`, `items`, `sources`, `missing`
+  (сколько источников помечено отсутствующими), `roots`, `warnings`, `mode`.
 
 ---
 
