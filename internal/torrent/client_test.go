@@ -85,6 +85,9 @@ type fakeTorrServer struct {
 	ffps    int32
 	streams int32
 	plays   int32
+	gstRemoves int32
+	// lastGstRemoveQuery — с каким хешем клиент закрывал GStreamer-сессию.
+	lastGstRemoveQuery atomic.Value // string
 	// lastStreamQuery/lastPlayRange — что клиент реально прислал в
 	// preload-запросе и в прямой отдаче (проверяют тесты preload/StreamFile).
 	lastStreamQuery atomic.Value // string
@@ -117,7 +120,19 @@ func (f *fakeTorrServer) handler(t *testing.T) http.Handler {
 			_, _ = io.WriteString(w, "0123456789")
 			return
 		}
-		if r.URL.Path != "/torrents" && !strings.HasPrefix(r.URL.Path, "/ffp/") {
+		if r.URL.Path == "/gst/remove" {
+		// Настоящий TorrServer: без хеша — 400 ErrInvalidIdentifier,
+		// с хешем — 200 и снимает сессию только этой раздачи.
+		atomic.AddInt32(&f.gstRemoves, 1)
+		f.lastGstRemoveQuery.Store(r.URL.RawQuery)
+		if r.URL.Query().Get("hash") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"success":true}`)
+		return
+	}
+	if r.URL.Path != "/torrents" && !strings.HasPrefix(r.URL.Path, "/ffp/") {
 			// Служебные пути форка (/gst/remove и т.п.) штатный TorrServer не
 			// знает — 404 без тела, клиент обязан это переживать молча.
 			w.WriteHeader(http.StatusNotFound)
@@ -487,6 +502,27 @@ func TestRemoveUsesRem(t *testing.T) {
 	if atomic.LoadInt32(&f.rems) != 1 || atomic.LoadInt32(&f.drops) != 0 {
 		t.Errorf("Remove: rem=%d drop=%d, ожидалось rem=1 drop=0",
 			atomic.LoadInt32(&f.rems), atomic.LoadInt32(&f.drops))
+	}
+}
+
+// TestRemoveClosesOnlyItsOwnGstSession — удаление раздачи закрывает
+// GStreamer-сессию ИМЕННО этой раздачи.
+//
+// Регрессия (ревью 5 #13, rev/2.md X-17): orc звал GET /gst/remove без хеша,
+// а мотор (YouROK/TorrServer, server/gstreamer/handlers.go) без хеша отвечает
+// 400 ErrInvalidIdentifier — запрос был бесполезным, а сессия оставалась жить.
+func TestRemoveClosesOnlyItsOwnGstSession(t *testing.T) {
+	f := &fakeTorrServer{}
+	c := newFakeClient(t, f)
+	if err := c.Remove(context.Background(), "abc123", true); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if atomic.LoadInt32(&f.gstRemoves) != 1 {
+		t.Fatalf("gst/remove вызван %d раз, ожидался 1", atomic.LoadInt32(&f.gstRemoves))
+	}
+	q, _ := f.lastGstRemoveQuery.Load().(string)
+	if !strings.Contains(q, "hash=abc123") {
+		t.Fatalf("gst/remove без хеша раздачи: query=%q, ожидался hash=abc123", q)
 	}
 }
 
