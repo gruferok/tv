@@ -274,6 +274,19 @@
 
 Доказательство на исходном коде: частичный PUT даёт `PlayTimeoutSec=0, HLSCacheSegments=0`; после 500 в памяти остаются новые корни; `hlsPort=0`/`filesPort=70000`/`hlsPort=-1` проходят `Validate()`.
 
+### C16 — health: down/503 для остановленного мотора, degraded для остальных, LAN-only ✅
+
+| Что | Файлы |
+|---|---|
+| `errors.Is(err, torrent.ErrNotRunning)` → `down` + **503**; прочие ошибки → `degraded` + 200 | `internal/api/h_service.go` |
+| Текст ошибки мотора в `torrserverError` (без секретов) | `internal/api/dto.go` |
+| `auth.allowLanOnly` распространён на `/health`: внешний адрес → 401 до обращения к мотору | `internal/api/middleware.go` |
+| Контракт обновлён | `docs/08-api-spec.md` §1.2 |
+
+Тесты: `TestHealthDownWhenTorrServerStopped`, `TestHealthDegradedOnOtherError`, `TestHealthRejectsExternalAddressWithLanOnly` (через полную цепочку мидлварей).
+
+Доказательство на исходном коде: `ErrNotRunning` → 200 `degraded`; внешний адрес → 200.
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -289,4 +302,4 @@
 
 ### Что дальше
 
-Волна 1 закрыта (C03–C10), волна 2 начата: C11 закрыт. Дальше — C12 TVLink/сессии, C13 AVPlay, C14 resolver, C15 короткий HLS, C16 health. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 закрыта (C03–C10), в волне 2 закрыты C11 и C16. Дальше — C12 TVLink/сессии, C13 AVPlay, C14 resolver, C15 короткий HLS. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.

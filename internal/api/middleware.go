@@ -18,7 +18,19 @@ import (
 func (s *Server) authMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/api/v1/health" || !strings.HasPrefix(path, "/api/") {
+		if path == "/api/v1/health" {
+			// Health доступен без токена, но не из внешней сети: снаружи он
+			// превращался в бесплатный пробник «есть ли orc» и дергал TorrServer
+			// на каждый запрос (ревью 2026-10-29, C16).
+			if !s.clientAllowed(r) {
+				s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
+					Message: "доступ разрешён только из локальной сети (auth.allowLanOnly)"})
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !strings.HasPrefix(path, "/api/") {
 			// Статика веб-морды сама покажет форму ввода токена.
 			next.ServeHTTP(w, r)
 			return

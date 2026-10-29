@@ -39,10 +39,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.TorrServer = "down"
 	if s.d.Torrent != nil {
-		if err := s.d.Torrent.Health(ctx); err == nil {
+		// «down» — TorrServer не слушает порт (ErrNotRunning), это 503;
+		// любая другая ошибка (таймаут, 500 мотора) — «degraded», orc работает
+		// и остальное доступно (ревью 2026-10-29, C16).
+		switch err := s.d.Torrent.Health(ctx); {
+		case err == nil:
 			resp.TorrServer = "ok"
-		} else if err.Error() != "" {
+		case errors.Is(err, torrent.ErrNotRunning):
+			resp.TorrServer = "down"
+			resp.TorrServerError = err.Error()
+		default:
 			resp.TorrServer = "degraded"
+			resp.TorrServerError = err.Error()
 		}
 	} else {
 		resp.TorrServer = "unknown"
