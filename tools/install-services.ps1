@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   install-services.ps1 — установка orc и TorrServer службами Windows + сетевые правила (docs/09, docs/10 §3, Sprint 1).
 
@@ -216,6 +216,6 @@ if ($SkipForwarding) {
 Write-Output ''
 Write-Output 'Дальше:'
 Write-Output '  1. config\orc.config.json — адрес ПК, корни файлов, токен при первом запуске создастся сам.'
-Write-Output '  2. На телевизоре выставьте шлюз и DNS = адрес ПК из tools\tv.env.'
+Write-Output '  2. На телевизоре выставьте шлюз = адрес ПК из tools\tv.env; DNS = ПК - только если /health показывает dns: ok (иначе оставьте роутер).'
 Write-Output '  3. Проверка: .\tools\net-check.ps1'
 Write-Output '  4. Клиент: .\tools\deploy.ps1'
