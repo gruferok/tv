@@ -32,6 +32,7 @@
   };
 
   var memory = {}; /* резерв, если localStorage недоступен (приватный режим/ошибка квоты) */
+  var memoryDirty = {}; /* запись из памяти приоритетнее устаревшего localStorage */
   var clientVersionCache = ''; /* версия из version.json (packaged в .wgt) */
   var clientHostCache = ''; /* хост orc из version.json */
   var clientApiPortCache = 0; /* порт API orc из version.json (0 — не записан сборкой) */
@@ -92,9 +93,10 @@
   }
 
   function readRaw(key) {
+    if (memoryDirty[key]) { return memory[key] === undefined ? null : memory[key]; }
     try {
       var v = window.localStorage.getItem(key);
-      return v === null ? null : v;
+      return v === null ? (memory[key] === undefined ? null : memory[key]) : v;
     } catch (e) {
       return memory[key] === undefined ? null : memory[key];
     }
@@ -103,8 +105,13 @@
   function writeRaw(key, value) {
     try {
       window.localStorage.setItem(key, value);
+      delete memory[key];
+      delete memoryDirty[key];
+      return true;
     } catch (e) {
       memory[key] = value;
+      memoryDirty[key] = true;
+      return false;
     }
   }
 
@@ -121,8 +128,7 @@
 
   function writeJSON(key, value) {
     try {
-      writeRaw(key, JSON.stringify(value));
-      return true;
+      return writeRaw(key, JSON.stringify(value));
     } catch (e) {
       if (window.console && console.warn) { console.warn('store: не сохранилось ' + key); }
       return false;
@@ -155,7 +161,18 @@
 
     get: function (key, fallback) { return readJSON(key, fallback); },
     set: function (key, value) { return writeJSON(key, value); },
-    del: function (key) { try { window.localStorage.removeItem(key); } catch (e) { memory[key] = null; } },
+    del: function (key) {
+      try {
+        window.localStorage.removeItem(key);
+        delete memory[key];
+        delete memoryDirty[key];
+        return true;
+      } catch (e) {
+        memory[key] = null;
+        memoryDirty[key] = true;
+        return false;
+      }
+    },
 
     /* ---- сервер ---- */
 
@@ -269,7 +286,16 @@
       return writeJSON(KEYS.RESUME, all);
     },
 
-    clearResume: function () { ORC.store.del(KEYS.RESUME); },
+    clearResume: function (mediaId) {
+      if (!mediaId) { return false; }
+      var all = readJSON(KEYS.RESUME, {});
+      if (all && Object.prototype.hasOwnProperty.call(all, mediaId)) {
+        delete all[mediaId];
+      }
+      return writeJSON(KEYS.RESUME, all);
+    },
+
+    clearAllResume: function () { return ORC.store.del(KEYS.RESUME); },
 
     /* ---- кэш постеров ---- */
 

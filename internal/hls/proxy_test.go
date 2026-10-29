@@ -14,6 +14,48 @@ import (
 
 // contentTypeFor решает, с каким типом отдаём сегмент ТВ. Не тот тип — и плеер
 // откажется играть поток, хотя сегменты на месте.
+func TestFFmpegArgsBoundHLSCache(t *testing.T) {
+	cfg := config.Default()
+	cfg.Playback.HLSCacheSegments = 7
+	p := New(cfg, nil, nil, nil, nil, t.TempDir())
+	args := p.ffmpegArgs(&playback.Session{Mode: playback.ModeRemux}, LocalSource{Path: "movie.mkv"}, t.TempDir())
+
+	wantPairs := map[string]string{
+		"-hls_list_size":        "7",
+		"-hls_delete_threshold": "1",
+		"-hls_flags":            "delete_segments+independent_segments",
+	}
+	for flag, value := range wantPairs {
+		found := false
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag && args[i+1] == value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("ffmpeg args missing %s %s: %v", flag, value, args)
+		}
+	}
+	if containsArg(args, "-hls_playlist_type") {
+		t.Errorf("bounded rolling playlist must not use event playlist: %v", args)
+	}
+	if !containsArg(args, "-re") || indexArg(args, "-re") > indexArg(args, "-i") {
+		t.Errorf("ffmpeg input must be paced in real time to keep the rolling cache usable: %v", args)
+	}
+}
+
+func containsArg(args []string, want string) bool { return indexArg(args, want) >= 0 }
+
+func indexArg(args []string, want string) int {
+	for i, arg := range args {
+		if arg == want {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestContentTypeFor(t *testing.T) {
 	cases := []struct{ name, want string }{
 		{"seg0.ts", "video/mp2t"},

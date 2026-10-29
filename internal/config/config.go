@@ -306,6 +306,9 @@ func (c *Config) Validate() error {
 		// 4 с — значение, под которое настроены keyframe-выравнивание и preload (docs/06 §6).
 		errs = append(errs, "playback.segmentSec: поддерживается только 4 (значение согласовано с HLS-прокси)")
 	}
+	if c.Playback.HLSCacheSegments < 2 || c.Playback.HLSCacheSegments > 3600 {
+		errs = append(errs, "playback.hlsCacheSegments: должно быть в диапазоне 2..3600")
+	}
 	if c.FFmpeg.MaxConcurrent <= 0 {
 		errs = append(errs, "ffmpeg.maxConcurrent: должен быть больше нуля")
 	}

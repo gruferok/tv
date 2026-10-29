@@ -546,11 +546,14 @@ type LocalSource struct {
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).
+// Вход читается в реальном времени, а sliding playlist и delete_segments удерживают
+// на диске только настроенное окно HLSCacheSegments. Без -re ffmpeg мог бы
+// обработать файл быстрее плеера, удалить начало rolling-окна и сорвать старт.
 // Важно: `-force_key_frames` имеет смысл ТОЛЬКО при перекодировании — при `-c copy`
 // флаги игнорируются, и границы сегментов берутся по существующим keyframe.
 func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []string {
 	seg := p.cfg.Snapshot().Playback.SegmentSec
-	args := []string{"-hide_banner", "-loglevel", "warning", "-y"}
+	args := []string{"-hide_banner", "-loglevel", "warning", "-y", "-re"}
 	if src.StartSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(src.StartSec, 'f', 3, 64))
 	}
@@ -570,11 +573,16 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 			"-sc_threshold", "0",
 			"-map", fmt.Sprintf("0:a:%d?", src.AudioIdx), "-c:a", "aac", "-ac", "2", "-b:a", "192k")
 	}
+	cacheSegments := p.cfg.Snapshot().Playback.HLSCacheSegments
+	if cacheSegments < 2 || cacheSegments > 3600 {
+		cacheSegments = config.Default().Playback.HLSCacheSegments
+	}
 	args = append(args,
 		"-f", "hls",
 		"-hls_time", strconv.Itoa(seg),
-		"-hls_playlist_type", "event",
-		"-hls_flags", "independent_segments",
+		"-hls_list_size", strconv.Itoa(cacheSegments),
+		"-hls_delete_threshold", "1",
+		"-hls_flags", "delete_segments+independent_segments",
 		"-hls_segment_type", "mpegts", // TS-сегменты: у Tizen 3.0 fMP4-HLS проблемный (T-5)
 		"-hls_segment_filename", filepath.Join(dir, "seg-%06d.ts"),
 		filepath.Join(dir, "master.m3u8"))

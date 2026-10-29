@@ -101,6 +101,21 @@ func TestValidatePortCollision(t *testing.T) {
 	}
 }
 
+func TestValidateHLSCacheSegmentsIsBounded(t *testing.T) {
+	for _, n := range []int{0, 1, 3601} {
+		c := Default()
+		c.Playback.HLSCacheSegments = n
+		if err := c.Validate(); err == nil {
+			t.Errorf("Validate принят hlsCacheSegments=%d вне диапазона", n)
+		}
+	}
+	c := Default()
+	c.Playback.HLSCacheSegments = 3600
+	if err := c.Validate(); err != nil {
+		t.Errorf("максимальная допустимая квота отклонена: %v", err)
+	}
+}
+
 func TestNormalizeCodec(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"h264", "h264"},
