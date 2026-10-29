@@ -35,13 +35,20 @@ var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 // а Stop удаляет каталог через os.RemoveAll.
 var ErrInvalidSession = errors.New("некорректный идентификатор сессии")
 
+// ErrSessionRunning — ffmpeg этой сессии уже работает: второй процесс писал бы
+// в тот же каталог кэша и первый оставался бы без владельца.
+var ErrSessionRunning = errors.New("ffmpeg для сессии уже запущен")
+
+// ErrTooManyStreams — исчерпан лимит ffmpeg.maxConcurrent.
+var ErrTooManyStreams = errors.New("достигнут лимит одновременных потоков")
+
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
-	cfg     *config.Config
-	engine  torrent.Engine
-	reg     *playback.Registry
-	lg      *log.Logger
-	sup     *execx.Supervisor
+	cfg      *config.Config
+	engine   torrent.Engine
+	reg      *playback.Registry
+	lg       *log.Logger
+	sup      *execx.Supervisor
 	cacheDir string
 	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
 	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
@@ -52,6 +59,9 @@ type Proxy struct {
 	mu    sync.Mutex
 	procs map[string]*execx.Process // session → процесс ffmpeg
 	errs  map[string]error
+	// starting — сессии, для которых уже идёт запуск ffmpeg. Нужен, чтобы проверка
+	// «сессия уже работает»/лимит и регистрация процесса были атомарны.
+	starting map[string]bool
 }
 
 // New создаёт прокси. cacheDir — data/cache/hls.
@@ -59,6 +69,7 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 	return &Proxy{
 		cfg: cfg, engine: engine, reg: reg, lg: lg, sup: sup,
 		cacheDir: cacheDir, procs: map[string]*execx.Process{}, errs: map[string]error{},
+		starting: map[string]bool{},
 	}
 }
 
@@ -146,32 +157,92 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	if p.lg != nil {
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
+	// Резервируем сессию ДО запуска: одна сессия — один ffmpeg, и не больше
+	// ffmpeg.maxConcurrent одновременно. Раньше здесь была только перезапись
+	// p.procs[s.ID], лимит не применялся, а процесс запускался с ключом "ffmpeg"
+	// (второй параллельный поток получал «ffmpeg уже запущен»).
+	p.mu.Lock()
+	if old := p.procs[s.ID]; old != nil && old.Running() {
+		p.mu.Unlock()
+		return ErrSessionRunning
+	}
+	if max := p.cfg.FFmpeg.MaxConcurrent; max > 0 && p.runningLocked() >= max {
+		p.mu.Unlock()
+		return ErrTooManyStreams
+	}
+	p.starting[s.ID] = true
+	p.mu.Unlock()
+
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		Name:    "ffmpeg-" + s.ID,
+		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
+		p.mu.Lock()
+		delete(p.starting, s.ID)
+		p.mu.Unlock()
 		return fmt.Errorf("не удалось запустить ffmpeg: %w", err)
 	}
 	p.mu.Lock()
 	p.procs[s.ID] = proc
+	delete(p.starting, s.ID)
+	delete(p.errs, s.ID)
 	p.mu.Unlock()
-	go func() {
-		<-proc.Done()
-		if err := proc.ExitErr(); err != nil {
-			p.mu.Lock()
-			p.errs[s.ID] = err
-			p.mu.Unlock()
-			if p.lg != nil {
-				p.lg.Error("ffmpeg завершился с ошибкой", "session", s.ID, "err", err.Error())
-			}
-		}
-	}()
+	go p.watchProc(s.ID, proc)
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
+		// Неуспешный старт не должен оставлять работающий процесс и запись в картах.
+		p.stopProc(s.ID, proc)
+		return err
+	}
+	return nil
+}
+
+// watchProc снимает запись о процессе после его завершения и запоминает ошибку
+// только своего процесса (перезапуск сессии не должен её затирать).
+func (p *Proxy) watchProc(session string, proc *execx.Process) {
+	<-proc.Done()
+	err := proc.ExitErr()
+	p.mu.Lock()
+	if cur := p.procs[session]; cur == proc {
+		delete(p.procs, session)
+	}
+	if err != nil {
+		p.errs[session] = err
+	} else {
+		delete(p.errs, session)
+	}
+	p.mu.Unlock()
+	if err != nil && p.lg != nil {
+		p.lg.Error("ffmpeg завершился с ошибкой", "session", session, "err", err.Error())
+	}
+}
+
+// stopProc останавливает конкретный процесс сессии и убирает записи о нём.
+func (p *Proxy) stopProc(session string, proc *execx.Process) {
+	p.mu.Lock()
+	if cur := p.procs[session]; cur == proc {
+		delete(p.procs, session)
+	}
+	delete(p.starting, session)
+	p.mu.Unlock()
+	if proc != nil && proc.Running() {
+		_ = proc.Stop(3 * time.Second)
+	}
+}
+
+// runningLocked считает живые процессы ffmpeg; вызывать под p.mu.
+func (p *Proxy) runningLocked() int {
+	n := 0
+	for _, proc := range p.procs {
+		if proc.Running() {
+			n++
+		}
+	}
+	return n
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
@@ -187,6 +258,7 @@ func (p *Proxy) Stop(session string) {
 	proc := p.procs[session]
 	delete(p.procs, session)
 	delete(p.errs, session)
+	delete(p.starting, session)
 	p.mu.Unlock()
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
@@ -476,10 +548,10 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).
@@ -491,7 +563,10 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 	if src.StartSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(src.StartSec, 'f', 3, 64))
 	}
-	args = append(args, "-i", src.Path)
+	// -re: читаем вход со скоростью воспроизведения. Без него ffmpeg кодирует
+	// быстрее реального времени, окно из hlsCacheSegments проскакивает раньше,
+	// чем ТВ успевает скачать сегменты, и delete_segments удаляет ещё нужное.
+	args = append(args, "-re", "-i", src.Path)
 
 	switch s.Mode {
 	case playback.ModeRemux:
@@ -507,11 +582,19 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 			"-sc_threshold", "0",
 			"-map", fmt.Sprintf("0:a:%d?", src.AudioIdx), "-c:a", "aac", "-ac", "2", "-b:a", "192k")
 	}
+	// Храним только последние hlsCacheSegments сегментов (docs/06 §6.3):
+	// раньше параметр не использовался, жил EVENT-плейлист, и кэш рос без границы.
+	// Сегменты старше окна удаляет сам ffmpeg; плейлист скользящий (MEDIA-SEQUENCE
+	// растёт), поэтому ссылок на удалённые файлы в нём нет.
+	cacheSegments := p.cfg.Playback.HLSCacheSegments
+	if cacheSegments <= 0 {
+		cacheSegments = 12
+	}
 	args = append(args,
 		"-f", "hls",
 		"-hls_time", strconv.Itoa(seg),
-		"-hls_playlist_type", "event",
-		"-hls_flags", "independent_segments",
+		"-hls_list_size", strconv.Itoa(cacheSegments),
+		"-hls_flags", "delete_segments+independent_segments",
 		"-hls_segment_type", "mpegts", // TS-сегменты: у Tizen 3.0 fMP4-HLS проблемный (T-5)
 		"-hls_segment_filename", filepath.Join(dir, "seg-%06d.ts"),
 		filepath.Join(dir, "master.m3u8"))

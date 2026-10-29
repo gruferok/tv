@@ -57,11 +57,13 @@ Authorization: Bearer <token>
 | 409 | `CONFLICT` | раздача уже добавлена; файл занят |
 | 409 | `TV_UNSUPPORTED_CODEC` | кодек/контейнер не поддержан ТВ и не подлежит ремуксу |
 | 409 | `BITRATE_TOO_HIGH` | битрейт выше бюджета канала и транскод недоступен |
+| 409 | `SESSION_RUNNING` | ffmpeg этой сессии уже запущен (повторный `/play` до `/stop`) |
 | 424 | `SOURCE_NOT_READY` | нет пиров/первых секунд у торрента (UI: «подготовка…») |
 | 424 | `TORRENT_NO_PIECES` | куски недоступны (нет сидов) |
 | 500 | `INTERNAL` | ошибка сервера (см. логи). `message` — одна понятная фраза, техническая причина — в `details.reason` |
 | 503 | `NET_RULE_BLOCKED` | правило сети заблокировало запрос |
 | 503 | `UPSTREAM_DOWN` | TorrServer/ядро/ffmpeg не запущены. `message` — «TorrServer не запущен на ПК…», `details.hint` — что нажать |
+| 503 | `TOO_MANY_STREAMS` | достигнут `ffmpeg.maxConcurrent` (по умолчанию 2); освободить слот — `/play/{session}/stop` |
 
 ### 1.3 Идемпотентность и таймауты
 * `GET`/`DELETE` — идемпотентны; `POST /play` можно вызывать повторно при сбое (orc вернёт ту же/новую сессию по `Retry-After`).

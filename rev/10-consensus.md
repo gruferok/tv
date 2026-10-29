@@ -178,6 +178,20 @@
 
 Доказательство на исходном коде: в файл `logs/orc-*.log` попадают и `token`, и `?token=…` дословно; созданный после старта файл `orc-2000-01-01.log` не удаляется.
 
+### C06 — ffmpeg: сессии, лимит, откат старта, ограниченный кэш ✅
+
+| Что | Файлы |
+|---|---|
+| Ключ процесса — на сессию (`ffmpeg-<session>`): две сессии больше не упираются в «ffmpeg уже запущен» | `internal/hls/proxy.go` |
+| Проверка ключа и регистрация процесса атомарны (резерв `starting` до `cmd.Start`); завершение удаляет только собственную запись | `internal/execx/execx.go` |
+| Реальный лимит `ffmpeg.maxConcurrent`; повторный старт той же сессии — `ErrSessionRunning` (409 `SESSION_RUNNING`), превышение лимита — `ErrTooManyStreams` (503 `TOO_MANY_STREAMS`) | `internal/hls/proxy.go`, `internal/api/respond.go`, `docs/08-api-spec.md` §1.2 |
+| Неуспешный старт останавливает процесс и чистит `procs/errs/starting`; завершившийся процесс снимает запись сам | `internal/hls/proxy.go` (`stopProc`, `watchProc`, `runningLocked`) |
+| Кэш сегментов ограничен `hlsCacheSegments`: `-hls_list_size N` + `delete_segments`, вход читается с `-re`, EVENT-плейлист убран | `internal/hls/proxy.go` (`ffmpegArgs`), `docs/06-server-spec.md` §6.3, §6.6 |
+
+Тесты: `TestStartIsAtomicPerKey` (30 параллельных `Start` — ровно один процесс), `TestFinishedProcessRemoved`, `TestTwoSessionsRunInParallel`, `TestSecondStartSameSessionRejected`, `TestMaxConcurrentIsEnforced`, `TestFailedStartStopsProcess`, `TestFFmpegArgsLimitSegmentCache`, `TestFinishedProcessIsForgotten`.
+
+Доказательство на исходном коде: вторая сессия получает `execx: ffmpeg уже запущен`; после неуспешного старта процесс `ffmpeg` остаётся `running`; аргументы не содержат `-hls_list_size`/`delete_segments` и содержат `-hls_playlist_type event`.
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -193,4 +207,4 @@
 
 ### Что дальше
 
-Волна 1 в работе: C04 и C05 закрыты (выше). Следующие по плану — C06 (ffmpeg/сессии), C07 (GST/HLS-прокси), C08 (SQLite backup), C09 (скан и `MarkMissing`), C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 в работе: C04, C05 и C06 закрыты (выше). Следующие по плану — C07 (GST/HLS-прокси), C08 (SQLite backup), C09 (скан и `MarkMissing`), C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
