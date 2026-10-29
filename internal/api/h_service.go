@@ -129,6 +129,11 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 
 // handleConfigPut — PUT /api/v1/config: правка «живых» настроек из веб-морды.
 // Секреты (токен, пароль TorrServer, ключи) через этот эндпоинт не меняются.
+//
+// Порядок жёсткий: собрать кандидата (merge с текущим конфигом) → проверить его
+// целиком (Validate) → применить в память → записать файл. Если запись не удалась,
+// память откатывается: раньше половина правок уже была применена, файл оставался
+// старым, и orc жил с конфигом, которого нет на диске до перезапуска.
 func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Files    *config.Files    `json:"files,omitempty"`
@@ -140,57 +145,80 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.d.Cfg
-	/* Сначала проверяем ВСЁ, потом применяем: раньше files применялись до
-	   проверки playback, и ответ 400 «ничего не сохранено» оставлял изменённые
-	   в памяти корни (ревью 10 от 25.10.2026, п.7.1). */
-	if req.Files != nil && len(req.Files.Roots) == 0 {
-		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
-		return
-	}
-	if req.Playback != nil && (req.Playback.LinkBudgetPercent <= 0 || req.Playback.LinkBudgetPercent > 100) {
-		s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
-		return
-	}
-	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
-	   фоновый колбэк токена паринга ТВ (cmd/orc). */
-	cfg.Begin()
-	defer cfg.End()
+	cand := *cfg // кандидат: массивы общие, но поля заменяем целиком
 	if req.Files != nil {
+		if len(req.Files.Roots) == 0 {
+			s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
+			return
+		}
+		merged := *req.Files
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
 		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
-		// означал «после перезапуска полка пустая»). Незаполненные поля
-		// сохраняем прежними — правка папок не должна ломать остальное.
-		merged := *req.Files
+		// означал «после перезапуска полка пустая»).
 		if len(merged.Extensions) == 0 {
 			merged.Extensions = cfg.Files.Extensions
 		}
 		if merged.ExcludeGlobs == nil {
 			merged.ExcludeGlobs = cfg.Files.ExcludeGlobs
 		}
-		cfg.Files = merged
-		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
-		if s.d.Files != nil {
-			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
-		}
+		cand.Files = merged
 	}
 	if req.Playback != nil {
-		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
-		cfg.Playback = *req.Playback
-		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
-		/* Resolver держит свою копию профиля: без этого новый бюджет канала
-		   применялся к решениям о direct/remux/transcode только после перезапуска
-		   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
-		if s.d.Resolver != nil {
-			s.d.Resolver.SetProfile(s.d.TV)
+		/* Настоящий merge: Playback — четыре числа, и присланный нуль означает
+		   «поле не задано», а не «поставь ноль». Раньше объект заменялся целиком:
+		   панель, приславшая только linkBudgetPercent, обнуляла playTimeoutSec и
+		   hlsCacheSegments, и HLS-прокси ждал сегменты 0 секунд. */
+		merged := cfg.Playback
+		if req.Playback.LinkBudgetPercent != 0 {
+			merged.LinkBudgetPercent = req.Playback.LinkBudgetPercent
 		}
+		if req.Playback.PlayTimeoutSec > 0 {
+			merged.PlayTimeoutSec = req.Playback.PlayTimeoutSec
+		}
+		if req.Playback.HLSCacheSegments > 0 {
+			merged.HLSCacheSegments = req.Playback.HLSCacheSegments
+		}
+		merged.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
+		cand.Playback = merged
 	}
 	if req.Log != nil {
-		if req.Log.Level == "" {
-			req.Log.Level = cfg.Log.Level
+		merged := cfg.Log
+		if req.Log.Level != "" {
+			merged.Level = req.Log.Level
 		}
-		cfg.Log = *req.Log
+		if req.Log.Dir != "" {
+			merged.Dir = req.Log.Dir
+		}
+		if req.Log.KeepDays > 0 {
+			merged.KeepDays = req.Log.KeepDays
+		}
+		merged.ConnectionsLog = req.Log.ConnectionsLog
+		cand.Log = merged
 	}
+	if err := cand.Validate(); err != nil {
+		s.writeError(w, r, errBadRequest("%s", err.Error()))
+		return
+	}
+
+	// Снимок для отката.
+	oldFiles, oldPlayback, oldLog := cfg.Files, cfg.Playback, cfg.Log
+	oldBitrate := s.d.TV.Video.MaxBitrateMbps
+
+	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
+	   фоновый колбэк токена паринга ТВ (cmd/orc). */
+	cfg.Begin()
+	defer cfg.End()
+
+	cfg.Files, cfg.Playback, cfg.Log = cand.Files, cand.Playback, cand.Log
+	s.applyConfigLive()
+
 	if err := cfg.SaveLocked(cfg.Path); err != nil {
+		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
+		s.d.TV.Video.MaxBitrateMbps = oldBitrate
+		s.applyConfigLive()
+		if s.d.Log != nil {
+			s.d.Log.Error("не удалось записать конфиг — изменения отменены", "err", err.Error())
+		}
 		s.writeError(w, r, errInternal(err))
 		return
 	}
@@ -199,6 +227,21 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 			"files.roots", cfg.Files.Roots, "budgetMbps", s.d.TV.Video.MaxBitrateMbps)
 	}
 	writeJSON(w, http.StatusOK, s.maskedConfig())
+}
+
+// applyConfigLive переносит изменённый конфиг в подсистемы, которые держат копию.
+func (s *Server) applyConfigLive() {
+	cfg := s.d.Cfg
+	if s.d.Files != nil {
+		s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
+	}
+	s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
+	/* Resolver держит свою копию профиля: без этого новый бюджет канала
+	   применялся к решениям о direct/remux/transcode только после перезапуска
+	   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
+	if s.d.Resolver != nil {
+		s.d.Resolver.SetProfile(s.d.TV)
+	}
 }
 
 // handleDebugMetrics — GET /api/v1/debug/metrics.
