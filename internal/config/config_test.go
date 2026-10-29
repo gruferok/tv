@@ -116,3 +116,67 @@ func TestNormalizeCodec(t *testing.T) {
 		}
 	}
 }
+
+// TestRotateTokenSwapsAtomically — ротация токена не должна оставлять «окно без
+// авторизации»: пока токен пуст, middleware считает, что авторизация выключена,
+// и пропускает любой запрос без проверки (ревью 6 §1 / 8 §3.2 / 9).
+func TestRotateTokenSwapsAtomically(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "orc.config.json")
+	cfg := Default()
+	cfg.Path = path
+	old, err := cfg.EnsureToken()
+	if err != nil {
+		t.Fatalf("EnsureToken: %v", err)
+	}
+	if old == "" {
+		t.Fatal("токен не сгенерирован")
+	}
+
+	// Наблюдаем токен извне, пока идёт ротация: он обязан быть непустым всегда.
+	stop := make(chan struct{})
+	seenEmpty := make(chan bool, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if cfg.Token() == "" {
+				select {
+				case seenEmpty <- true:
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	newToken, err := cfg.RotateToken()
+	if err != nil {
+		t.Fatalf("RotateToken: %v", err)
+	}
+	close(stop)
+	select {
+	case got := <-seenEmpty:
+		if got {
+			t.Fatal("во время ротации токен оказался пустым — появилось окно без авторизации")
+		}
+	default:
+	}
+	if newToken == "" || newToken == old {
+		t.Fatalf("токен не сменился: %q", newToken)
+	}
+	if cfg.Token() != newToken {
+		t.Fatalf("в конфиге %q, ожидался %q", cfg.Token(), newToken)
+	}
+	// На диске — тот же новый токен.
+	saved, _, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if saved.Auth.Token != newToken {
+		t.Fatalf("в файле токен %q, ожидался %q", saved.Auth.Token, newToken)
+	}
+}

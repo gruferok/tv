@@ -37,11 +37,22 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		if s.d.Cfg.Auth.Disabled {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
+		// Токен читаем под блокировкой: его меняет ротация (см. config.RotateToken),
+		// и чтение без блокировки — гонка данных (ревью 4/8/9).
+		want := s.d.Cfg.Token()
+		if want == "" {
+			// Авторизация включена, а токена нет (сломанный конфиг, первый запуск
+			// без bootstrap). Раньше пустой токен означал «авторизации нет» — то есть
+			// в такой момент API был открыт целиком. Теперь это явная ошибка
+			// конфигурации, а не «вход без пароля».
+			s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeAuthFailed,
+				Message: "токен доступа не настроен: задайте его в веб-морде или в config\\orc.config.json"})
+			return
+		}
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,

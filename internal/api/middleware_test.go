@@ -2,7 +2,11 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"orc/internal/config"
 )
 
 // TestIsMediaPath — токен в query разрешён только там, где заголовок
@@ -75,5 +79,71 @@ func TestBearer(t *testing.T) {
 	// Пустой заголовок без query.
 	if got := bearer(mk(http.MethodGet, "http://x/api/v1/art/x.jpg", "")); got != "" {
 		t.Fatalf("ожидался пустой токен, получено %q", got)
+	}
+}
+
+// TestAuthMWEmptyTokenIsNotOpenAccess — авторизация включена, а токена нет:
+// запрос НЕ должен проходить без проверки.
+//
+// Регрессия (ревью 6 §1 / 8 §3.2 / 9, rev/2.md X-4): условие
+// «Auth.Disabled || Auth.Token == ""» пропускало любой запрос, пока токен пуст —
+// а именно в этот момент (между обнулением и записью) и происходила ротация.
+func TestAuthMWEmptyTokenIsNotOpenAccess(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.Disabled = false
+	cfg.Auth.Token = ""
+	srv := New(&Deps{Cfg: cfg})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	// Запрос с адреса своей сети: при auth.allowLanOnly (по умолчанию) запросы
+	// из «интернета» отбрасываются раньше проверки токена.
+	req.RemoteAddr = "192.168.1.50:5555"
+	rec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("код %d, ожидался 503 (токен не настроен — API не должен быть открыт)", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "токен доступа не настроен") {
+		t.Fatalf("непонятный ответ: %s", rec.Body.String())
+	}
+}
+
+// TestAuthMWDisabledStillOpens — явный auth.disabled по-прежнему открывает API.
+func TestAuthMWDisabledStillOpens(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.Disabled = true
+	cfg.Auth.Token = ""
+	srv := New(&Deps{Cfg: cfg})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	rec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(rec, req)
+	if rec.Code == http.StatusServiceUnavailable {
+		t.Fatalf("при auth.disabled=true API не должен отвечать 503: %s", rec.Body.String())
+	}
+}
+
+// TestAuthMWRequiresToken — с токеном запрос без заголовка отклоняется (401).
+func TestAuthMWRequiresToken(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.Disabled = false
+	cfg.Auth.Token = "секретный-токен"
+	srv := New(&Deps{Cfg: cfg})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	req.RemoteAddr = "192.168.1.50:5555"
+	rec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("код %d, ожидался 401", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/config", nil)
+	req.RemoteAddr = "192.168.1.50:5555"
+	req.Header.Set("Authorization", "Bearer секретный-токен")
+	rec = httptest.NewRecorder()
+	srv.handler.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatalf("с верным токеном ожидался не 401: %s", rec.Body.String())
 	}
 }

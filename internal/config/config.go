@@ -429,6 +429,41 @@ func (c *Config) EnsureToken() (string, error) {
 // EnsureTokenLocked — EnsureToken под уже взятой блокировкой (Begin/End).
 func (c *Config) EnsureTokenLocked() (string, error) { return c.ensureTokenLocked() }
 
+// Token — текущий токен доступа под блокировкой.
+//
+// Читать c.Auth.Token напрямую нельзя: его меняет ротация (RotateToken), и
+// чтение без блокировки — гонка данных (ревью 4/8/9).
+func (c *Config) Token() string {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	return c.Auth.Token
+}
+
+// RotateToken выдаёт новый токен и записывает конфиг — одним неделимым шагом.
+//
+// Старый токен НЕ обнуляется: пока он пуст, middleware считает, что авторизация
+// выключена, и пропускает любой запрос без проверки (ревью 6 §1 / 8 §3.2 / 9).
+// Здесь токен меняется целиком, поэтому «окна без авторизации» не возникает.
+func (c *Config) RotateToken() (string, error) {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	newToken := hex.EncodeToString(buf)
+	old := c.Auth.Token
+	c.Auth.Token = newToken
+	if c.Path == "" {
+		return newToken, nil
+	}
+	if err := c.saveLocked(c.Path); err != nil {
+		c.Auth.Token = old // на диске остался старый токен — возвращаем и его
+		return "", err
+	}
+	return newToken, nil
+}
+
 func (c *Config) ensureTokenLocked() (string, error) {
 	if c.Auth.Disabled {
 		return "", nil

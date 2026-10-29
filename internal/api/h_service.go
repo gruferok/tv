@@ -93,7 +93,10 @@ func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
 		APIVersion:   "v1",
 		ORCVersion:   version.String(),
-		AuthDisabled: s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "",
+		// Авторизация выключена только явным флагом: пустой токен при включённой
+		// авторизации — это ошибка конфигурации, а не «вход без пароля»
+		// (см. middleware.authMW и rev/2.md, X-4).
+		AuthDisabled: s.d.Cfg.Auth.Disabled,
 		ErrorCodes: []string{
 			CodeBadRequest, CodeAuthFailed, CodeNotFound, CodeConflict, CodeTVUnsupported,
 			CodeBitrateTooHigh, CodeSourceNotReady, CodeTorrentNoPieces, CodeInternal,
