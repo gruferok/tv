@@ -33,13 +33,13 @@ const (
 
 // Source — то, что просит клиент.
 type Source struct {
-	Type      string `json:"type"` // torrent | file
-	Hash      string `json:"hash,omitempty"`
-	FileID    int    `json:"fileId,omitempty"`
-	MediaID   string `json:"id,omitempty"`
-	AudioIdx  int    `json:"audioIdx,omitempty"`
-	SubsLang  string `json:"subsLang,omitempty"`
-	StartSec  float64 `json:"startPositionSec,omitempty"`
+	Type     string  `json:"type"` // torrent | file
+	Hash     string  `json:"hash,omitempty"`
+	FileID   int     `json:"fileId,omitempty"`
+	MediaID  string  `json:"id,omitempty"`
+	AudioIdx int     `json:"audioIdx,omitempty"`
+	SubsLang string  `json:"subsLang,omitempty"`
+	StartSec float64 `json:"startPositionSec,omitempty"`
 }
 
 // Plan — решение resolver'а.
@@ -325,37 +325,46 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 	return plan, nil
 }
 
+// extOf возвращает расширение имени файла в нижнем регистре.
+//
+// Считается только по последнему элементу пути и только если это не скрытый
+// файл без расширения: раньше `dir.d/file` давал «d/file», а `.hidden` —
+// «hidden», и по такому «расширению» Resolver выбирал режим (ревью 2026-10-29, C35).
 func extOf(path string) string {
-	i := strings.LastIndex(path, ".")
-	if i < 0 {
+	base := path
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	i := strings.LastIndex(base, ".")
+	if i <= 0 || i == len(base)-1 {
 		return ""
 	}
-	return strings.ToLower(path[i+1:])
+	return strings.ToLower(base[i+1:])
 }
 
 // ---------- сессии ----------
 
 // Session — активная сессия просмотра.
 type Session struct {
-	ID           string    `json:"session"`
-	Mode         string    `json:"mode"`
-	TVProfile    string    `json:"-"`
-	SourceType   string    `json:"sourceType"`
-	Hash         string    `json:"hash,omitempty"`
-	FileID       int       `json:"fileId,omitempty"`
-	MediaID      string    `json:"mediaItemId,omitempty"`
-	SourceID     string    `json:"mediaSourceId,omitempty"`
-	StartSec     float64   `json:"startPositionSec"`
-	PositionSec  float64   `json:"positionSec"`
-	BufferedSec  float64   `json:"bufferedSec"`
-	Dropped      int       `json:"droppedFrames"`
-	State        string    `json:"state"`
-	Generation   int       `json:"generation"`
-	CreatedAt    time.Time `json:"createdAt"`
-	LastSeen     time.Time `json:"lastSeen"`
-	StreamURL    string    `json:"stream"`
-	AudioIdx     int       `json:"audioIdx"`
-	SubsLang     string    `json:"subsLang,omitempty"`
+	ID          string    `json:"session"`
+	Mode        string    `json:"mode"`
+	TVProfile   string    `json:"-"`
+	SourceType  string    `json:"sourceType"`
+	Hash        string    `json:"hash,omitempty"`
+	FileID      int       `json:"fileId,omitempty"`
+	MediaID     string    `json:"mediaItemId,omitempty"`
+	SourceID    string    `json:"mediaSourceId,omitempty"`
+	StartSec    float64   `json:"startPositionSec"`
+	PositionSec float64   `json:"positionSec"`
+	BufferedSec float64   `json:"bufferedSec"`
+	Dropped     int       `json:"droppedFrames"`
+	State       string    `json:"state"`
+	Generation  int       `json:"generation"`
+	CreatedAt   time.Time `json:"createdAt"`
+	LastSeen    time.Time `json:"lastSeen"`
+	StreamURL   string    `json:"stream"`
+	AudioIdx    int       `json:"audioIdx"`
+	SubsLang    string    `json:"subsLang,omitempty"`
 }
 
 // Registry хранит сессии в памяти (переживать перезапуск не обязаны: клиент перезапросит /play).

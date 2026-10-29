@@ -299,12 +299,22 @@
 
 Доказательство на исходном коде: клип с одним сегментом и ENDLIST даёт `ErrSegmentNotReady` по таймауту.
 
+### C35 — три известных падения `go test` устранены ✅
+
+| Что | Файлы |
+|---|---|
+| `hashID` нормализует `\\` → `/` и регистр на любой платформе: Windows-путь и POSIX-путь дают один id | `internal/fsmedia/scan.go` |
+| `ParseName` берёт последний элемент пути по обоим разделителям | `internal/fsmedia/scan.go` |
+| `extOf` считает расширение только от имени файла и не путает `.hidden`/`dir.d/file` с расширением | `internal/playback/playback.go` |
+
+Итог: `go test ./...` и `go test -race ./...` проходят полностью (прогон в копии с настоящим SQLite, песочница без `modernc.org/sqlite` собирает через заглушку).
+
 ### Прогоны после правок
 
 | Проверка | Результат |
 |---|---|
 | `go vet ./...` | успешно |
-| `go test ./...` (в копии с заглушкой SQLite; реальный драйвер в песочнице недоступен) | падают только три известных теста из C35 (`TestIDsAreStableAndCaseInsensitive`, `TestParseName`, `TestExtOf`); все новые тесты проходят |
+| `go test ./...` (копия с настоящим SQLite-драйвером; песочница собирает через заглушку `modernc.org/sqlite`) | все тесты проходят, включая ранее падавшие `TestIDsAreStableAndCaseInsensitive`, `TestParseName`, `TestExtOf` (C35) |
 | `go test -race` по `api`, `hls`, `playback` (новые тесты) | успешно |
 | ES5-гейт и Node-харнессы (7 файлов) | успешно |
 | Python-гейты 8–12, 14 | успешно; `check-gotests` — 92 функции, 11 пакетов |

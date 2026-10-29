@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -232,7 +233,13 @@ func ItemIDFor(path string) string { return hashID("m", filepath.Clean(path)+"|f
 func HashID(prefix, key string) string { return hashID(prefix, key) }
 
 func hashID(prefix, key string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(filepath.Clean(key)))))
+	// Разделители и регистр нормализуются независимо от платформы: на Windows
+	// «D:\\Movies\\X.mkv» и «d:/movies/x.mkv» — один файл, и id не должен от них
+	// зависеть (ревью 2026-10-29, C35). filepath.ToSlash на Linux обратный слэш
+	// не трогает, поэтому заменяем его явно.
+	key = strings.ReplaceAll(key, "\\", "/")
+	key = path.Clean(key)
+	sum := sha256.Sum256([]byte(strings.ToLower(key)))
 	return prefix + "_" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -248,7 +255,13 @@ var (
 // год — первое отдельное число 1900..2099, название — всё до него. Полноценное
 // распознавание сезонов/эпизодов — задача каталога (Sprint 4, docs/06 §5).
 func ParseName(name string) (string, int) {
-	base := filepath.Base(name)
+	// Имя может быть как базовым, так и полным путём (в том числе Windows-путём
+	// с обратными слэшами на Linux): берём последний элемент по обоим
+	// разделителям, иначе в название попадал весь каталог (ревью 2026-10-29, C35).
+	base := name
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	if base == "" {
 		return name, 0
