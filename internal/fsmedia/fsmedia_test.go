@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"orc/internal/config"
+
+	"orc/internal/store"
 )
 
 // contentType решает, с каким Content-Type отдаём файл ТВ. Ошибка здесь — это
@@ -200,5 +202,26 @@ func TestGlobMatch(t *testing.T) {
 		if got := globMatch(c.pattern, c.path); got != c.want {
 			t.Errorf("globMatch(%q, %q) = %v, ожидалось %v", c.pattern, c.path, got, c.want)
 		}
+	}
+}
+
+// TestMissingSourceIDs — в режиме full скан обязан помечать пропавшие файлы,
+// иначе удалённый фильм навсегда висит в «полке» (MarkMissing не вызывался никем).
+func TestMissingSourceIDs(t *testing.T) {
+	existing := []store.MediaSource{
+		{ID: "f_1", Path: `D:\Movies\a.mkv`},                  // на диске есть
+		{ID: "f_2", Path: `D:\Movies\gone.mkv`},               // пропал
+		{ID: "f_3", Path: `D:\Movies\old.mkv`, Missing: true}, // уже помечен — не трогаем
+	}
+	seen := map[string]struct{}{"f_1": {}}
+	ids := missingSourceIDs(existing, seen)
+	if len(ids) != 1 || ids[0] != "f_2" {
+		t.Fatalf("missingSourceIDs = %v, ожидалось [f_2]", ids)
+	}
+	if got := missingSourceIDs(nil, seen); len(got) != 0 {
+		t.Errorf("пустой каталог → %v, ожидалось пусто", got)
+	}
+	if got := missingSourceIDs(existing, map[string]struct{}{"f_1": {}, "f_2": {}, "f_3": {}}); len(got) != 0 {
+		t.Errorf("все на месте → %v, ожидалось пусто", got)
 	}
 }

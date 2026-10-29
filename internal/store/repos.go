@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -286,13 +288,77 @@ FROM media_source WHERE media_item_id=? ORDER BY size DESC`, mediaItemID)
 }
 
 // MarkMissing помечает источники, которых больше нет на диске (не удаляем — это история).
+//
+// Одна транзакция на пачку: раньше на каждый id шёл отдельный UPDATE, и скан
+// библиотеки на несколько тысяч пропавших файлов давал столько же коммитов
+// (на диске Windows это десятки секунд и риск половины применённой разметки).
 func (r *MediaRepo) MarkMissing(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := r.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE media_source SET missing=1 WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
 	for _, id := range ids {
-		if _, err := r.s.DB.ExecContext(ctx, `UPDATE media_source SET missing=1 WHERE id=?`, id); err != nil {
+		if _, err := stmt.ExecContext(ctx, id); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
+}
+
+// FileSourcesUnderRoots отдаёт файловые источники, лежащие внутри перечисленных
+// корней (нужно сканеру: что было в каталоге, но не нашлось на диске).
+func (r *MediaRepo) FileSourcesUnderRoots(ctx context.Context, roots []string) ([]MediaSource, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	rows, err := r.s.DB.QueryContext(ctx, `
+SELECT id,COALESCE(media_item_id,''),type,COALESCE(path,''),COALESCE(size,0),COALESCE(mtime,''),
+       COALESCE(torrent_hash,''),COALESCE(file_index,0),COALESCE(container,''),COALESCE(vcodec,''),
+       COALESCE(acodec,''),COALESCE(width,0),COALESCE(height,0),COALESCE(bitrate_kbps,0),
+       COALESCE(audio_tracks_json,''),COALESCE(sub_tracks_json,''),COALESCE(hdr,''),COALESCE(missing,0)
+FROM media_source WHERE type='file' AND COALESCE(missing,0)=0`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []MediaSource
+	for rows.Next() {
+		src, err := scanSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		if underAnyRoot(src.Path, roots) {
+			out = append(out, src)
+		}
+	}
+	return out, rows.Err()
+}
+
+// underAnyRoot сообщает, лежит ли путь внутри одного из корней.
+func underAnyRoot(path string, roots []string) bool {
+	p := strings.ToLower(filepath.Clean(path))
+	for _, root := range roots {
+		r := strings.ToLower(filepath.Clean(root))
+		if r == "" {
+			continue
+		}
+		if p == r {
+			return true
+		}
+		if strings.HasPrefix(p, r+string(filepath.Separator)) || strings.HasPrefix(p, r+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Count возвращает число записей каталога.

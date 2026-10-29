@@ -22,15 +22,16 @@ var ErrNoRoots = errors.New("не заданы папки для сканиро�
 
 // ScanResult — итог сканирования корней.
 type ScanResult struct {
-	Files     int      `json:"files"`               // найдено медиа-файлов
-	Dirs      int      `json:"dirs"`                // просмотрено каталогов
-	Skipped   int      `json:"skipped"`             // файлов с неподдерживаемым расширением
-	Unchanged int      `json:"unchanged"`           // уже в каталоге и не менялись (incremental)
-	Items     int      `json:"items"`               // записей каталога записано/обновлено
-	Sources   int      `json:"sources"`             // источников записано/обновлено
-	Roots     []string `json:"roots"`               // какие корни обошли
-	Warnings  []string `json:"warnings,omitempty"`  // что пропущено и почему
-	DryRun    bool     `json:"dryRun,omitempty"`    // без записи в БД (s.st == nil)
+	Files     int      `json:"files"`              // найдено медиа-файлов
+	Dirs      int      `json:"dirs"`               // просмотрено каталогов
+	Skipped   int      `json:"skipped"`            // файлов с неподдерживаемым расширением
+	Unchanged int      `json:"unchanged"`          // уже в каталоге и не менялись (incremental)
+	Items     int      `json:"items"`              // записей каталога записано/обновлено
+	Sources   int      `json:"sources"`            // источников записано/обновлено
+	Roots     []string `json:"roots"`              // какие корни обошли
+	Missing   int      `json:"missing,omitempty"`  // помечено «нет на диске» (только full)
+	Warnings  []string `json:"warnings,omitempty"` // что пропущено и почему
+	DryRun    bool     `json:"dryRun,omitempty"`   // без записи в БД (s.st == nil)
 }
 
 // Progress — обратный вызов о ходе сканирования (для задач jobs.Manager).
@@ -54,8 +55,11 @@ const batchSize = 200
 //   - mode: "incremental" (по умолчанию) пропускает файлы, у которых в каталоге
 //     уже есть источник с теми же size и mtime; "full" перезаписывает всё.
 //
-// Что НЕ делает: не удаляет из каталога записи о файлах, которых больше нет на
-// диске (для этого нужен проход по всем источникам — отдельная задача, docs/06 §4).
+// Что делает с пропавшими файлами: в режиме "full" после обхода сравнивает
+// каталог с найденным и помечает источники внутри успешно пройденных корней как
+// missing=1 (не удаляет — это история просмотра). Раньше MarkMissing не вызывал
+// никто: удалённый с диска фильм навсегда оставался в «полке», а попытка открыть
+// его давала ошибку файла (находки 2, 6, 7, 10).
 func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress Progress) (ScanResult, error) {
 	if mode == "" {
 		mode = "incremental"
@@ -68,6 +72,11 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 	}
 
 	res := ScanResult{Roots: make([]string, 0, len(roots)), DryRun: s.st == nil}
+	/* seen — всё, что реально нашли на диске; walkedOK — корни, обход которых
+	   прошёл без ошибок. Ставить missing по недопрошедшему корню нельзя: отключённый
+	   внешний диск выглядел бы как «все фильмы удалены». */
+	seen := map[string]struct{}{}
+	var walkedOK []string
 	var items []store.MediaItem
 	var sources []store.MediaSource
 	var fatal error // ошибка записи в БД: обход прекращаем, а не «успешно» теряем пачку
@@ -143,6 +152,7 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 				return nil
 			}
 			res.Files++
+			seen[SourceIDFor(path)] = struct{}{}
 			if mode != "full" && s.st != nil {
 				// Уже в каталоге и файл не менялся — не трогаем строки: повторный
 				// скан большой библиотеки иначе пишет тысячи одинаковых UPDATE.
@@ -184,6 +194,9 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 		if err := flush(); err != nil {
 			return res, err
 		}
+		if walkErr == nil {
+			walkedOK = append(walkedOK, clean)
+		}
 		if progress != nil {
 			progress(i+1, len(roots), "Готово: "+clean)
 		}
@@ -191,11 +204,57 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 	if err := flush(); err != nil {
 		return res, err
 	}
+	if s.st != nil && mode == "full" && len(walkedOK) > 0 {
+		n, merr := s.markMissing(ctx, walkedOK, seen)
+		res.Missing = n
+		if merr != nil {
+			// Разметка пропавших — не повод считать скан неудачным: файлы уже в каталоге.
+			res.Warnings = append(res.Warnings, "не удалось пометить пропавшие файлы: "+merr.Error())
+			if s.lg != nil {
+				s.lg.Warn("MarkMissing не сработал", "err", merr.Error())
+			}
+		}
+	}
 	if s.lg != nil && len(res.Warnings) > 0 {
 		s.lg.Warn("скан каталога завершён с предупреждениями",
 			"files", res.Files, "warnings", len(res.Warnings))
 	}
 	return res, nil
+}
+
+// markMissing помечает источники внутри walkedOK, которых не было в seen.
+func (s *Server) markMissing(ctx context.Context, walkedOK []string, seen map[string]struct{}) (int, error) {
+	existing, err := s.st.Media.FileSourcesUnderRoots(ctx, walkedOK)
+	if err != nil {
+		return 0, err
+	}
+	ids := missingSourceIDs(existing, seen)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := s.st.Media.MarkMissing(ctx, ids); err != nil {
+		return 0, err
+	}
+	if s.lg != nil {
+		s.lg.Info("источники помечены отсутствующими", "count", len(ids))
+	}
+	return len(ids), nil
+}
+
+// missingSourceIDs — id источников, которых не было в seen (чистая функция: её
+// проверяем тестом без БД).
+func missingSourceIDs(existing []store.MediaSource, seen map[string]struct{}) []string {
+	var ids []string
+	for _, src := range existing {
+		if src.Missing {
+			continue
+		}
+		if _, ok := seen[src.ID]; ok {
+			continue
+		}
+		ids = append(ids, src.ID)
+	}
+	return ids
 }
 
 // SourceIDFor — стабильный идентификатор источника по пути.
