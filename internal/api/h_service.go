@@ -93,7 +93,7 @@ func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
 		APIVersion:   "v1",
 		ORCVersion:   version.String(),
-		AuthDisabled: s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "",
+		AuthDisabled: !s.d.Cfg.AuthRequired(),
 		ErrorCodes: []string{
 			CodeBadRequest, CodeAuthFailed, CodeNotFound, CodeConflict, CodeTVUnsupported,
 			CodeBitrateTooHigh, CodeSourceNotReady, CodeTorrentNoPieces, CodeInternal,

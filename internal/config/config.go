@@ -395,7 +395,11 @@ func (c *Config) saveLocked(path string) error {
 	if path == "" {
 		return errors.New("не задан путь конфига")
 	}
+	// Маршалинг читает Auth.Token: держим authMu, чтобы ротация токена не
+	// пересекалась с записью конфига (data race на строке — два слова).
+	authMu.RLock()
 	b, err := json.MarshalIndent(c, "", "  ")
+	authMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -418,33 +422,74 @@ func (c *Config) End() { saveMu.Unlock() }
 // SaveLocked — запись под уже взятой блокировкой (Begin/End).
 func (c *Config) SaveLocked(path string) error { return c.saveLocked(path) }
 
+// authMu сериализует доступ к Auth.Token.
+//
+// Зачем отдельный замок, если есть saveMu: saveMu защищает писателей конфига, а
+// токен ЧИТАЮТ middleware и HLS на каждом запросе/сегменте. Раньше ротация токена
+// присваивала поле без синхронизации с читателями, а обнуление перед генерацией
+// на короткое время делало пустой токен, который middleware трактовал как
+// «авторизация выключена» (ревью 2026-10-29, находки 1/M3, 4/#5, 6/#1, 7/R7-7,
+// 8/§3.2, 9/R9-03).
+var authMu sync.RWMutex
+
+// Token возвращает действующий токен (пустая строка — токена нет).
+func (c *Config) Token() string {
+	authMu.RLock()
+	defer authMu.RUnlock()
+	return c.Auth.Token
+}
+
+// SetToken публикует новый токен. Вызывать под Begin/End, если вместе с токеном
+// меняются другие поля конфига.
+func (c *Config) SetToken(token string) {
+	authMu.Lock()
+	defer authMu.Unlock()
+	c.Auth.Token = token
+}
+
+// AuthRequired — включена ли проверка токена. Пустой токен при auth.disabled=false
+// означает «не настроено», а не «пускать всех»: middleware обязан отказать, иначе
+// окно ротации или потерянный токен открывали API (см. authMu).
+func (c *Config) AuthRequired() bool {
+	authMu.RLock()
+	defer authMu.RUnlock()
+	return !c.Auth.Disabled
+}
+
+// NewToken генерирует новый токен (64 hex-символа), никуда его не записывая.
+// Так ротация готовит значение заранее и не оставляет конфиг с пустым токеном.
+func NewToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
 // EnsureToken генерирует токен (64 hex-символа) при первом старте и сохраняет конфиг.
-// Сама берёт блокировку; внутри Begin/End зовите EnsureTokenLocked.
+// Сама берёт блокировку; для ротации используйте NewToken + SetToken под Begin/End.
 func (c *Config) EnsureToken() (string, error) {
 	saveMu.Lock()
 	defer saveMu.Unlock()
 	return c.ensureTokenLocked()
 }
 
-// EnsureTokenLocked — EnsureToken под уже взятой блокировкой (Begin/End).
-func (c *Config) EnsureTokenLocked() (string, error) { return c.ensureTokenLocked() }
-
 func (c *Config) ensureTokenLocked() (string, error) {
 	if c.Auth.Disabled {
 		return "", nil
 	}
-	if len(c.Auth.Token) > 0 {
-		return c.Auth.Token, nil
+	if token := c.Token(); token != "" {
+		return token, nil
 	}
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	token, err := NewToken()
+	if err != nil {
 		return "", err
 	}
-	c.Auth.Token = hex.EncodeToString(buf)
+	c.SetToken(token)
 	if c.Path == "" {
-		return c.Auth.Token, nil
+		return token, nil
 	}
-	return c.Auth.Token, c.saveLocked(c.Path)
+	return token, c.saveLocked(c.Path)
 }
 
 // BaseDir — корень установки: от него считаются относительные пути из конфига
