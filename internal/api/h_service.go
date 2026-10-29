@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -159,6 +161,10 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
 		if s.d.Files != nil {
 			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
+			// Уже открытые сессии могли читать файлы, которые новыми корнями
+			// запрещены: останавливаем их, иначе ffmpeg продолжит отдавать поток
+			// из папки, которой больше нет в настройках (ревью 2026-10-29, C03).
+			s.revokeSessionsOutsideRoots()
 		}
 	}
 	if req.Playback != nil {
@@ -334,4 +340,32 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(digits)
+}
+
+// revokeSessionsOutsideRoots останавливает HLS/файловые сессии, чьи источники
+// больше не входят в разрешённые корни (после правки files.roots).
+func (s *Server) revokeSessionsOutsideRoots() {
+	if s.d == nil || s.d.Registry == nil || s.d.Files == nil || s.d.Store == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, sess := range s.d.Registry.List() {
+		if sess.SourceType != "file" || sess.SourceID == "" {
+			continue
+		}
+		src, err := s.d.Store.Media.Source(ctx, sess.SourceID)
+		if err != nil || s.d.Files.Allowed(src.Path) {
+			continue
+		}
+		if s.d.HLS != nil {
+			s.d.HLS.Stop(sess.ID)
+		}
+		s.d.Registry.Remove(sess.ID)
+		if s.d.Store.Playback != nil {
+			_ = s.d.Store.Playback.Finish(ctx, sess.ID, 0, 0)
+		}
+		if s.d.Log != nil {
+			s.d.Log.Warn("сессия остановлена: источник вне новых roots", "session", sess.ID, "sourceId", sess.SourceID)
+		}
+	}
 }

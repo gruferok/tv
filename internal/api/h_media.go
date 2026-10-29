@@ -180,7 +180,7 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 			"files": res.Files, "dirs": res.Dirs, "skipped": res.Skipped,
 			"unchanged": res.Unchanged, "items": res.Items, "sources": res.Sources,
 			"missing": res.Missing,
-			"roots": res.Roots, "warnings": res.Warnings, "mode": mode,
+			"roots":   res.Roots, "warnings": res.Warnings, "mode": mode,
 		}, nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": jobID})
@@ -420,6 +420,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		src, err := s.d.Store.Media.Source(ctx, req.Source.ID)
 		if err != nil {
 			s.writeError(w, r, err)
+			return
+		}
+		// Актуальные roots проверяются ДО планирования и запуска: путь из БД мог
+		// остаться с прошлой конфигурации, и тогда direct/remux/transcode читали
+		// файл вне разрешённых папок (ревью 2026-10-29, C03). Allowed раскрывает
+		// symlink/junction, поэтому ссылка внутри корня наружу тоже отклоняется.
+		if s.d.Files != nil && !s.d.Files.Allowed(src.Path) {
+			s.writeError(w, r, fsmedia.ErrOutsideRoots)
 			return
 		}
 		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
