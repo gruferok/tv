@@ -3,7 +3,8 @@
 //
 // Правила (docs/06 §13):
 //   - секреты не попадают в логи никогда: значения атрибутов с ключами token/pass/key/secret
-//     заменяются на "***" до записи;
+//     заменяются на "***" до записи — и в файле, и в stderr, и в кольцевом буфере;
+//     токен внутри URL («?token=…») и заголовка Bearer вычищается тоже;
 //   - уровень и каталог берутся из orc.config.json (секция log);
 //   - файл на день: logs/orc-2026-10-15.log, старше keepDays — удаляются.
 package log
@@ -14,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -184,24 +186,37 @@ func (h *teeHandler) Enabled(ctx context.Context, lv slog.Level) bool { return h
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	attrs := map[string]any{}
+	// Запись для файла и stderr собираем заново — с замаскированными атрибутами.
+	// Раньше маскирование применялось только к кольцу, а в файл уходил исходный
+	// slog.Record: токен лежал в logs/orc-*.log открытым текстом (ревью 1 H4,
+	// 6 §6, 8 §3.3 — сверено в rev/2.md, X-3).
+	safe := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
 	r.Attrs(func(a slog.Attr) bool {
-		attrs[a.Key] = Redact(a.Key, a.Value.Any())
+		v := Redact(a.Key, a.Value.Any())
+		attrs[a.Key] = v
+		safe.AddAttrs(slog.Attr{Key: a.Key, Value: slog.AnyValue(v)})
 		return true
 	})
 	// Кольцо небольшое (500 записей) — храним всё, что прошло уровень логирования:
 	// его читает GET /api/v1/debug/bundle и экран «Диагностика» на ТВ.
 	h.ring.push(Entry{Time: r.Time.UTC(), Level: r.Level.String(), Msg: r.Message, Attrs: attrs})
-	if err := h.a.Handle(ctx, r); err != nil {
+	if err := h.a.Handle(ctx, safe); err != nil {
 		return err
 	}
 	if h.b != nil {
-		return h.b.Handle(ctx, r)
+		return h.b.Handle(ctx, safe)
 	}
 	return nil
 }
 
 func (h *teeHandler) WithAttrs(as []slog.Attr) slog.Handler {
-	return &teeHandler{a: h.a.WithAttrs(as), b: withAttrs(h.b, as), ring: h.ring}
+	// Атрибуты, заданные через With(...), маскируются тоже: иначе «Log.With("token", …)»
+	// ушёл бы в файл в открытом виде.
+	red := make([]slog.Attr, 0, len(as))
+	for _, a := range as {
+		red = append(red, slog.Attr{Key: a.Key, Value: slog.AnyValue(Redact(a.Key, a.Value.Any()))})
+	}
+	return &teeHandler{a: h.a.WithAttrs(red), b: withAttrs(h.b, red), ring: h.ring}
 }
 
 func (h *teeHandler) WithGroup(name string) slog.Handler {
@@ -225,7 +240,7 @@ func withGroup(h slog.Handler, name string) slog.Handler {
 // sensitive — ключи, значения которых нельзя писать в лог целиком (docs/06 §13).
 var sensitive = []string{"token", "pass", "password", "apiKey", "apikey", "key", "secret", "authorization"}
 
-// Redact маскирует значение, если ключ похож на секрет.
+// Redact маскирует значение, если ключ похож на секрет, и вычищает токен из URL.
 func Redact(key string, v any) any {
 	lk := strings.ToLower(key)
 	for _, s := range sensitive {
@@ -233,7 +248,27 @@ func Redact(key string, v any) any {
 			return "***"
 		}
 	}
+	if s, ok := v.(string); ok {
+		if out, changed := scrubTokenInText(s); changed {
+			return out
+		}
+	}
 	return v
+}
+
+// tokenInQuery — параметр token в URL (query или единственный). Значение после
+// него — секрет: AVPlay и <img> не умеют заголовки, поэтому токен ходит в URL.
+var tokenInQuery = regexp.MustCompile(`(?i)([?&]token=)[^&\s"'<>]+`)
+
+// bearerInText — заголовок Authorization: Bearer <токен>.
+var bearerInText = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-]+`)
+
+// scrubTokenInText — маскирует токен внутри строки (URL с «?token=…», Bearer).
+// Ключа у значения нет, а секрет в URL — такой же секрет, как в поле «token».
+func scrubTokenInText(s string) (string, bool) {
+	out := tokenInQuery.ReplaceAllString(s, "${1}***")
+	out = bearerInText.ReplaceAllString(out, "${1}***")
+	return out, out != s
 }
 
 // RedactJSON проходит по JSON-объекту и маскирует секретные поля (для debug/bundle).

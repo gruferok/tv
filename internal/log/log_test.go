@@ -94,3 +94,76 @@ func TestNewDefaultsKeepDays(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+// TestSecretsNeverReachTheLogFile — обещание пакета «секреты не попадают в логи
+// никогда» должно выполняться и для файла, а не только для кольцевого буфера.
+//
+// Регрессия (ревью 1 H4 / 6 §6 / 8 §3.3, rev/2.md X-3): teeHandler маскировал
+// атрибуты только для кольца, а в logs/orc-*.log и в stderr уходил исходный
+// slog.Record — токен лежал в файле открытым текстом.
+func TestSecretsNeverReachTheLogFile(t *testing.T) {
+	dir := t.TempDir()
+	l, err := New(Options{Level: "debug", Dir: dir, Component: "test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	const secret = "СЕКРЕТ-TOKEN-123"
+	l.Info("проверка маскирования", "token", secret, "user", "ivan")
+	l.Info("ссылка с токеном", "url", "http://x/api/v1/file?id=4&token="+secret)
+	l.With("token", secret).Info("токен в With(...)")
+
+	data, err := os.ReadFile(l.FilePath())
+	if err != nil {
+		t.Fatalf("прочитать лог-файл: %v", err)
+	}
+	text := string(data)
+	if strings.Contains(text, secret) {
+		t.Fatalf("секрет попал в лог-файл: %s", text)
+	}
+	if !strings.Contains(text, "***") {
+		t.Fatalf("в лог-файле нет маскировки: %s", text)
+	}
+	// Обычные значения остаются: маскировать всё подряд нельзя.
+	if !strings.Contains(text, "ivan") {
+		t.Fatalf("обычное значение потерялось: %s", text)
+	}
+	// Кольцо тоже маскирует.
+	found := false
+	for _, e := range l.Recent(10) {
+		if e.Msg == "проверка маскирования" {
+			found = true
+			if e.Attrs["token"] != "***" {
+				t.Fatalf("в кольце токен не замаскирован: %v", e.Attrs)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("запись не попала в кольцо")
+	}
+}
+
+// TestScrubTokenInText — токен внутри URL и заголовка Bearer вычищается.
+func TestScrubTokenInText(t *testing.T) {
+	cases := []struct {
+		in     string
+		secret string
+	}{
+		{"http://x/api?token=abc123&a=1", "abc123"},
+		{"http://x/api?a=1&token=abc123", "abc123"},
+		{"Authorization: Bearer abc123", "abc123"},
+	}
+	for _, c := range cases {
+		out, changed := scrubTokenInText(c.in)
+		if !changed {
+			t.Fatalf("scrubTokenInText(%q) ничего не изменил", c.in)
+		}
+		if strings.Contains(out, c.secret) {
+			t.Fatalf("секрет остался в %q", out)
+		}
+	}
+	if out, changed := scrubTokenInText("http://x/api?a=1"); changed || out != "http://x/api?a=1" {
+		t.Fatalf("обычная ссылка изменена: %q", out)
+	}
+}
