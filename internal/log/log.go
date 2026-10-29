@@ -3,7 +3,8 @@
 //
 // Правила (docs/06 §13):
 //   - секреты не попадают в логи никогда: значения атрибутов с ключами token/pass/key/secret
-//     заменяются на "***" до записи;
+//     и «token=…» внутри строк заменяются на "***" ДО записи во все носители
+//     (файл, stderr, кольцевой буфер);
 //   - уровень и каталог берутся из orc.config.json (секция log);
 //   - файл на день: logs/orc-2026-10-15.log, старше keepDays — удаляются.
 package log
@@ -184,18 +185,27 @@ func (h *teeHandler) Enabled(ctx context.Context, lv slog.Level) bool { return h
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	attrs := map[string]any{}
+	var safe []slog.Attr
 	r.Attrs(func(a slog.Attr) bool {
-		attrs[a.Key] = Redact(a.Key, a.Value.Any())
+		v := Redact(a.Key, a.Value.Any())
+		attrs[a.Key] = v
+		safe = append(safe, slog.Attr{Key: a.Key, Value: slog.AnyValue(v)})
 		return true
 	})
 	// Кольцо небольшое (500 записей) — храним всё, что прошло уровень логирования:
 	// его читает GET /api/v1/debug/bundle и экран «Диагностика» на ТВ.
 	h.ring.push(Entry{Time: r.Time.UTC(), Level: r.Level.String(), Msg: r.Message, Attrs: attrs})
-	if err := h.a.Handle(ctx, r); err != nil {
+	// Во все обработчики уходит отредактированная КОПИЯ записи: раньше файл и
+	// stderr получали исходный record, и маскирование действовало только для
+	// кольца — вопреки правилу «секреты не попадают в логи никогда»
+	// (ревью 25.10.2026: аг.1 H4, аг.8 §3.3, аг.6 №6).
+	rr := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	rr.AddAttrs(safe...)
+	if err := h.a.Handle(ctx, rr); err != nil {
 		return err
 	}
 	if h.b != nil {
-		return h.b.Handle(ctx, r)
+		return h.b.Handle(ctx, rr)
 	}
 	return nil
 }
@@ -225,7 +235,9 @@ func withGroup(h slog.Handler, name string) slog.Handler {
 // sensitive — ключи, значения которых нельзя писать в лог целиком (docs/06 §13).
 var sensitive = []string{"token", "pass", "password", "apiKey", "apikey", "key", "secret", "authorization"}
 
-// Redact маскирует значение, если ключ похож на секрет.
+// Redact маскирует значение, если ключ похож на секрет; строковые значения
+// дополнительно чистятся по содержимому — токен в query («?token=…») ловится
+// и при нейтральном ключе («url», «err», текст ошибки HTTP) — аг.6 №6.
 func Redact(key string, v any) any {
 	lk := strings.ToLower(key)
 	for _, s := range sensitive {
@@ -233,7 +245,33 @@ func Redact(key string, v any) any {
 			return "***"
 		}
 	}
+	if s, ok := v.(string); ok && strings.Contains(s, "token=") {
+		return maskTokenQuery(s)
+	}
 	return v
+}
+
+// maskTokenQuery заменяет значение после каждого «token=» на «***»,
+// сохраняя остальную часть строки (URL, ошибки, аргументы команд).
+func maskTokenQuery(s string) string {
+	const mark = "token="
+	var b strings.Builder
+	rest := s
+	for {
+		i := strings.Index(rest, mark)
+		if i < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(rest[:i+len(mark)])
+		b.WriteString("***")
+		rest = rest[i+len(mark):]
+		j := strings.IndexAny(rest, "&#\"' \t\r\n,);")
+		if j < 0 {
+			return b.String() // токен до конца строки — остальное не пишем
+		}
+		rest = rest[j:]
+	}
 }
 
 // RedactJSON проходит по JSON-объекту и маскирует секретные поля (для debug/bundle).

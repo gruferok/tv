@@ -63,6 +63,55 @@ func TestRecentRing(t *testing.T) {
 	}
 }
 
+// TestRedactSecretsInAllOutputs — маскирование действует для ВСЕХ носителей:
+// файл, кольцо (и stderr — тот же record). Раньше Redact применялся только к
+// кольцу, а файл и stderr получали исходный record (ревью 25.10: аг.1 H4,
+// аг.8 §3.3); «token=…» в URL маскируется по содержимому (аг.6 №6).
+func TestRedactSecretsInAllOutputs(t *testing.T) {
+	dir := t.TempDir()
+	l, err := New(Options{Level: "info", Dir: dir})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	l.Info("доступ",
+		"token", "super-secret-token",
+		"url", "http://pc:8001/api/v1/hls/abc/master.m3u8?token=abcd1234&x=1",
+		"err", "upstream вернул http://x/gst/y?token=deadbeef")
+
+	data, err := os.ReadFile(l.FilePath())
+	if err != nil {
+		t.Fatalf("чтение файла лога: %v", err)
+	}
+	text := string(data)
+	for _, secret := range []string{"super-secret-token", "abcd1234", "deadbeef"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("секрет %q попал в файл лога: %s", secret, text)
+		}
+	}
+	if !strings.Contains(text, "***") {
+		t.Fatalf("в файле нет маски ***: %s", text)
+	}
+
+	recent := l.Recent(1)
+	if len(recent) != 1 {
+		t.Fatalf("Recent(1) вернул %d записей", len(recent))
+	}
+	attrs := recent[0].Attrs
+	if attrs["token"] != "***" {
+		t.Errorf("кольцо: token = %v, ожидалась маска", attrs["token"])
+	}
+	url, _ := attrs["url"].(string)
+	if strings.Contains(url, "abcd1234") || !strings.Contains(url, "token=***") {
+		t.Errorf("кольцо: URL не отмаскирован: %q", url)
+	}
+	errMsg, _ := attrs["err"].(string)
+	if strings.Contains(errMsg, "deadbeef") || !strings.Contains(errMsg, "token=***") {
+		t.Errorf("кольцо: ошибка не отмаскирована: %q", errMsg)
+	}
+}
+
 func TestNewCreatesDirAndFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs", "nested")
 	l, err := New(Options{Level: "info", Dir: dir})
