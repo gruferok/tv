@@ -4,7 +4,7 @@
 (function () {
   var ORC = (window.ORC = window.ORC || {});
 
-  var TIMEOUTS = { json: 10000, play: 30000, playlist: 15000, upload: 120000 };
+  var TIMEOUTS = { json: 10000, play: 30000, playlist: 15000, upload: 120000, torrent: 45000 };
 
   var reqCounter = 0;
   var inflight = [];
@@ -253,8 +253,13 @@
     /* ---- торренты ---- */
 
     torrents: function () { return api.get('/api/v1/torrents'); },
-    torrentAdd: function (magnet, savePath) {
-      return api.post('/api/v1/torrents', { magnet: magnet, savePath: savePath || '' }, { retries: 0 });
+    /* torrentAdd(magnet) — добавить раздачу, тело строго по контракту docs/08
+       ({magnet, saveToDb?}): сервер декодирует с DisallowUnknownFields, и
+       прежнее поле savePath давало ТВ всегда 400 (ревью 25.10, раунд 9, R9-01).
+       Таймаут — больше серверного waitMeta (30 с), иначе клиент обрывал
+       ожидание метаданных и терялся автопрогрев (R7-12). */
+    torrentAdd: function (magnet) {
+      return api.post('/api/v1/torrents', { magnet: magnet }, { retries: 0, timeout: TIMEOUTS.torrent });
     },
     torrentGet: function (hash) { return api.get('/api/v1/torrents/' + enc(hash)); },
     torrentPreload: function (hash, fileId, seconds) {
