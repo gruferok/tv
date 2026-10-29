@@ -57,6 +57,12 @@ type Conn struct {
 	closeMu  sync.Once
 	closed   chan struct{}
 	closeErr error
+
+	// client — сторона соединения: клиент (Dial) маскирует исходящие кадры,
+	// сервер обязан слать их без маски (RFC 6455 §5.1). Без этого флага Conn
+	// нельзя переиспользовать как серверный: строгий клиент рвёт соединение
+	// на маскированном серверном кадре (rev/3.md №3, rev/consensus.md F23).
+	client bool
 }
 
 // Options — настройки соединения.
@@ -165,7 +171,7 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Conn, error) {
 		return nil, fmt.Errorf("wsx: %s прислал неверный Sec-WebSocket-Accept", host)
 	}
 
-	return &Conn{conn: conn, br: br, closed: make(chan struct{})}, nil
+	return &Conn{conn: conn, br: br, closed: make(chan struct{}), client: true}, nil
 }
 
 // computeAccept — Sec-WebSocket-Accept = base64(sha1(key + GUID)).
@@ -222,16 +228,42 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 
 	header := make([]byte, 0, 14)
 	header = append(header, 0x80|opcode) // FIN + opcode
+	// Бит MASK ставит только КЛИЕНТ (RFC 6455 §5.1: «The server MUST NOT mask
+	// any frames sent to the client») — строгий клиент рвёт соединение на
+	// маскированном серверном кадре (rev/3.md №3, rev/consensus.md F23).
+	var maskBit byte
+	if c.client {
+		maskBit = 0x80
+	}
 	switch {
 	case len(payload) < 126:
-		header = append(header, 0x80|byte(len(payload)))
+		header = append(header, maskBit|byte(len(payload)))
 	case len(payload) < 1<<16:
-		header = append(header, 0x80|126, byte(len(payload)>>8), byte(len(payload)))
+		header = append(header, maskBit|126, byte(len(payload)>>8), byte(len(payload)))
 	default:
-		header = append(header, 0x80|127)
+		header = append(header, maskBit|127)
 		var ext [8]byte
 		binary.BigEndian.PutUint64(ext[:], uint64(len(payload)))
 		header = append(header, ext[:]...)
+	}
+
+	// Дедлайн записи — абсолютный, поэтому его обязательно снимать: иначе вторая
+	// запись позже, чем через 10 с, сразу падала бы с i/o timeout. Для ТВ это
+	// означало бы, что после первой команды все следующие не уходят.
+	if err := c.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		return err
+	}
+	defer func() { _ = c.conn.SetWriteDeadline(time.Time{}) }()
+
+	if !c.client {
+		// Серверные кадры уходят без маски: header + payload одним куском.
+		buf := make([]byte, 0, len(header)+len(payload))
+		buf = append(buf, header...)
+		buf = append(buf, payload...)
+		if _, err := c.conn.Write(buf); err != nil {
+			return fmt.Errorf("wsx: не отправлен кадр: %w", err)
+		}
+		return nil
 	}
 
 	mask := make([]byte, 4)
@@ -242,14 +274,6 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 	for i := range payload {
 		masked[i] = payload[i] ^ mask[i%4]
 	}
-
-	// Дедлайн записи — абсолютный, поэтому его обязательно снимать: иначе вторая
-	// запись позже, чем через 10 с, сразу падала бы с i/o timeout. Для ТВ это
-	// означало бы, что после первой команды все следующие не уходят.
-	if err := c.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
-		return err
-	}
-	defer func() { _ = c.conn.SetWriteDeadline(time.Time{}) }()
 	if _, err := c.conn.Write(header); err != nil {
 		return fmt.Errorf("wsx: не отправлен заголовок кадра: %w", err)
 	}
@@ -316,15 +340,21 @@ func (c *Conn) readMessage() (byte, []byte, error) {
 		if length < 0 || length > maxFrame {
 			return 0, nil, fmt.Errorf("wsx: кадр %d байт вне допустимого размера", length)
 		}
+		// Маска идёт ДО payload (RFC 6455 §5.2): читать её после payload —
+		// разбирать любой маскированный кадр в мусор (rev/3.md №3,
+		// rev/consensus.md F23). Кадры сервера обычно без маски, но клиентские
+		// (и вообще любой peer) обязаны маскировать — поддерживаем оба вида.
+		var mask [4]byte
+		if masked {
+			if _, err := io.ReadFull(c.br, mask[:]); err != nil {
+				return 0, nil, fmt.Errorf("wsx: чтение маски кадра: %w", err)
+			}
+		}
 		payload := make([]byte, length)
 		if _, err := io.ReadFull(c.br, payload); err != nil {
 			return 0, nil, fmt.Errorf("wsx: чтение данных кадра: %w", err)
 		}
-		if masked { // серверные кадры маской не закрываются, но на всякий случай поддержим
-			var mask [4]byte
-			if _, err := io.ReadFull(c.br, mask[:]); err != nil {
-				return 0, nil, fmt.Errorf("wsx: чтение маски кадра: %w", err)
-			}
+		if masked {
 			for i := range payload {
 				payload[i] ^= mask[i%4]
 			}
