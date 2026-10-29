@@ -22,15 +22,15 @@ var ErrNoRoots = errors.New("не заданы папки для сканиро�
 
 // ScanResult — итог сканирования корней.
 type ScanResult struct {
-	Files     int      `json:"files"`               // найдено медиа-файлов
-	Dirs      int      `json:"dirs"`                // просмотрено каталогов
-	Skipped   int      `json:"skipped"`             // файлов с неподдерживаемым расширением
-	Unchanged int      `json:"unchanged"`           // уже в каталоге и не менялись (incremental)
-	Items     int      `json:"items"`               // записей каталога записано/обновлено
-	Sources   int      `json:"sources"`             // источников записано/обновлено
-	Roots     []string `json:"roots"`               // какие корни обошли
-	Warnings  []string `json:"warnings,omitempty"`  // что пропущено и почему
-	DryRun    bool     `json:"dryRun,omitempty"`    // без записи в БД (s.st == nil)
+	Files     int      `json:"files"`              // найдено медиа-файлов
+	Dirs      int      `json:"dirs"`               // просмотрено каталогов
+	Skipped   int      `json:"skipped"`            // файлов с неподдерживаемым расширением
+	Unchanged int      `json:"unchanged"`          // уже в каталоге и не менялись (incremental)
+	Items     int      `json:"items"`              // записей каталога записано/обновлено
+	Sources   int      `json:"sources"`            // источников записано/обновлено
+	Roots     []string `json:"roots"`              // какие корни обошли
+	Warnings  []string `json:"warnings,omitempty"` // что пропущено и почему
+	DryRun    bool     `json:"dryRun,omitempty"`   // без записи в БД (s.st == nil)
 }
 
 // Progress — обратный вызов о ходе сканирования (для задач jobs.Manager).

@@ -33,13 +33,13 @@ const (
 
 // Source — то, что просит клиент.
 type Source struct {
-	Type      string `json:"type"` // torrent | file
-	Hash      string `json:"hash,omitempty"`
-	FileID    int    `json:"fileId,omitempty"`
-	MediaID   string `json:"id,omitempty"`
-	AudioIdx  int    `json:"audioIdx,omitempty"`
-	SubsLang  string `json:"subsLang,omitempty"`
-	StartSec  float64 `json:"startPositionSec,omitempty"`
+	Type     string  `json:"type"` // torrent | file
+	Hash     string  `json:"hash,omitempty"`
+	FileID   int     `json:"fileId,omitempty"`
+	MediaID  string  `json:"id,omitempty"`
+	AudioIdx int     `json:"audioIdx,omitempty"`
+	SubsLang string  `json:"subsLang,omitempty"`
+	StartSec float64 `json:"startPositionSec,omitempty"`
 }
 
 // Plan — решение resolver'а.
@@ -337,25 +337,25 @@ func extOf(path string) string {
 
 // Session — активная сессия просмотра.
 type Session struct {
-	ID           string    `json:"session"`
-	Mode         string    `json:"mode"`
-	TVProfile    string    `json:"-"`
-	SourceType   string    `json:"sourceType"`
-	Hash         string    `json:"hash,omitempty"`
-	FileID       int       `json:"fileId,omitempty"`
-	MediaID      string    `json:"mediaItemId,omitempty"`
-	SourceID     string    `json:"mediaSourceId,omitempty"`
-	StartSec     float64   `json:"startPositionSec"`
-	PositionSec  float64   `json:"positionSec"`
-	BufferedSec  float64   `json:"bufferedSec"`
-	Dropped      int       `json:"droppedFrames"`
-	State        string    `json:"state"`
-	Generation   int       `json:"generation"`
-	CreatedAt    time.Time `json:"createdAt"`
-	LastSeen     time.Time `json:"lastSeen"`
-	StreamURL    string    `json:"stream"`
-	AudioIdx     int       `json:"audioIdx"`
-	SubsLang     string    `json:"subsLang,omitempty"`
+	ID          string    `json:"session"`
+	Mode        string    `json:"mode"`
+	TVProfile   string    `json:"-"`
+	SourceType  string    `json:"sourceType"`
+	Hash        string    `json:"hash,omitempty"`
+	FileID      int       `json:"fileId,omitempty"`
+	MediaID     string    `json:"mediaItemId,omitempty"`
+	SourceID    string    `json:"mediaSourceId,omitempty"`
+	StartSec    float64   `json:"startPositionSec"`
+	PositionSec float64   `json:"positionSec"`
+	BufferedSec float64   `json:"bufferedSec"`
+	Dropped     int       `json:"droppedFrames"`
+	State       string    `json:"state"`
+	Generation  int       `json:"generation"`
+	CreatedAt   time.Time `json:"createdAt"`
+	LastSeen    time.Time `json:"lastSeen"`
+	StreamURL   string    `json:"stream"`
+	AudioIdx    int       `json:"audioIdx"`
+	SubsLang    string    `json:"subsLang,omitempty"`
 }
 
 // Registry хранит сессии в памяти (переживать перезапуск не обязаны: клиент перезапросит /play).

@@ -25,8 +25,8 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Name    string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	Path    string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
 	Env     []string // дополнительные переменные окружения
