@@ -143,6 +143,13 @@ if (Test-Path -LiteralPath $lifeTest) {
         throw 'Гейт жизненного цикла экранов не пройден — сборка остановлена.'
     }
 }
+$contractTest = Join-Path $clientDir 'tools\test-api-contract.js'
+if (Test-Path -LiteralPath $contractTest) {
+    & node $contractTest
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Гейт контракта тел запросов не пройден — сборка остановлена.'
+    }
+}
 
 # --- шаг 3: сборка бандла, если попросили ---
 if ($Bundle) {

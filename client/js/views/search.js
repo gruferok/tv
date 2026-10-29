@@ -81,7 +81,7 @@
           return;
         }
         ORC.ui.confirm('Добавить раздачу', item.title || item.hash, function () {
-          ORC.api.torrentAdd(item.magnet).then(function () {
+          ORC.api.torrentAdd(item.magnet, item.title).then(function () {
             ORC.ui.toast('Раздача добавлена', 'info');
           }).catch(function (err) {
             ORC.ui.toast('Не удалось добавить: ' + ORC.err(err), 'error');

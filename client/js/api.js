@@ -253,8 +253,13 @@
     /* ---- торренты ---- */
 
     torrents: function () { return api.get('/api/v1/torrents'); },
-    torrentAdd: function (magnet, savePath) {
-      return api.post('/api/v1/torrents', { magnet: magnet, savePath: savePath || '' }, { retries: 0 });
+    /* torrentAdd — POST /api/v1/torrents. Тело ровно по контракту сервера
+       (AddTorrentRequest: magnet/title/saveToDb, decodeBody с DisallowUnknownFields):
+       раньше уходил лишний savePath, и сервер отвечал 400 unknown field — кнопка
+       «Добавить раздачу» в поиске ТВ не работала вовсе (rev/3.md №1, rev/9.md R9-01). */
+    torrentAdd: function (magnet, title) {
+      return api.post('/api/v1/torrents',
+        { magnet: magnet, title: title || '', saveToDb: true }, { retries: 0 });
     },
     torrentGet: function (hash) { return api.get('/api/v1/torrents/' + enc(hash)); },
     torrentPreload: function (hash, fileId, seconds) {
