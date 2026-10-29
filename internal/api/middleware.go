@@ -37,11 +37,11 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		disabled, want := s.d.Cfg.AuthState()
+		if disabled || want == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,17 +17,18 @@ import (
 // Токен меняется по кнопке в веб-морде: после этого ТВ нужно один раз ввести новый токен.
 // Возвращаем новый токен один раз в ответе (в логи он не попадает).
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
-	old := s.d.Cfg.Auth.Token
-	s.d.Cfg.Begin()
-	defer s.d.Cfg.End()
-	s.d.Cfg.Auth.Token = ""
-	token, err := s.d.Cfg.EnsureTokenLocked()
-	if err != nil {
-		s.d.Cfg.Auth.Token = old
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		s.writeError(w, r, errInternal(err))
 		return
 	}
+	token := hex.EncodeToString(raw[:])
+	s.d.Cfg.Begin()
+	defer s.d.Cfg.End()
+	old := s.d.Cfg.Auth.Token
+	s.d.Cfg.Auth.Token = token
 	if err := s.d.Cfg.SaveLocked(s.d.Cfg.Path); err != nil {
+		s.d.Cfg.Auth.Token = old
 		s.writeError(w, r, errInternal(err))
 		return
 	}

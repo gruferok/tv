@@ -59,6 +59,9 @@ type Manager struct {
 
 	queue chan *task
 
+	queueMu sync.RWMutex // синхронизирует отправителей с закрытием очереди
+	stopped bool
+
 	mu    sync.RWMutex
 	tasks map[string]*taskState
 
@@ -95,15 +98,25 @@ func (m *Manager) Start(parent context.Context) {
 
 // Stop дожидается завершения воркеров.
 func (m *Manager) Stop() {
-	if m.cancel != nil {
-		m.cancel()
+	m.queueMu.Lock()
+	if !m.stopped {
+		m.stopped = true
+		if m.cancel != nil {
+			m.cancel()
+		}
+		close(m.queue)
 	}
-	close(m.queue)
+	m.queueMu.Unlock()
 	m.wg.Wait()
 }
 
 // Submit ставит задачу в очередь и возвращает её id.
 func (m *Manager) Submit(kind string, fn Func) string {
+	m.queueMu.RLock()
+	defer m.queueMu.RUnlock()
+	if m.stopped {
+		return ""
+	}
 	id := store.NewID("j")
 	ts := &taskState{job: Job{ID: id, Kind: kind, State: "queued", Message: "в очереди", Progress: 0}}
 	m.mu.Lock()

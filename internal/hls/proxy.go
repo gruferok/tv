@@ -32,11 +32,11 @@ var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
-	cfg     *config.Config
-	engine  torrent.Engine
-	reg     *playback.Registry
-	lg      *log.Logger
-	sup     *execx.Supervisor
+	cfg      *config.Config
+	engine   torrent.Engine
+	reg      *playback.Registry
+	lg       *log.Logger
+	sup      *execx.Supervisor
 	cacheDir string
 	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
 	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
@@ -61,10 +61,14 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 // когда авторизация выключена. Публичная, потому что тот же суффикс нужен API
 // (StreamURL в ответе /play) и веб-морде (постеры).
 func AuthQuery(cfg *config.Config) string {
-	if cfg == nil || cfg.Auth.Disabled || cfg.Auth.Token == "" {
+	if cfg == nil {
 		return ""
 	}
-	return "?token=" + url.QueryEscape(cfg.Auth.Token)
+	disabled, token := cfg.AuthState()
+	if disabled || token == "" {
+		return ""
+	}
+	return "?token=" + url.QueryEscape(token)
 }
 
 // tokenQuery — актуальный «?token=…» (пусто, если авторизация выключена).
@@ -95,6 +99,9 @@ func (p *Proxy) BaseURL(host string, session string) string {
 // Start готовит сессию: для torrent+remux/transcode достаточно TorrServer,
 // для локального файла запускаем ffmpeg (ремукс или транскод).
 func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource) error {
+	if s == nil || !validSessionID(s.ID) {
+		return errors.New("hls: некорректный идентификатор сессии")
+	}
 	dir := filepath.Join(p.cacheDir, s.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -118,11 +125,12 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
-		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
-		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
+		Name: "ffmpeg", Key: "ffmpeg-" + s.ID, Group: "ffmpeg",
+		MaxConcurrent: p.cfg.FFmpeg.MaxConcurrent,
+		Path:          p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:          args,
+		Dir:           p.cfg.BaseDir(),
+		LogPath:       filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
 		return fmt.Errorf("не удалось запустить ffmpeg: %w", err)
@@ -142,11 +150,32 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		}
 	}()
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	// Если подготовка не удалась, этот запрос ещё владеет процессом и обязан
+	// освободить его и кэш: API удалит запись Registry, а reap уже не найдёт сессию.
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
+		p.Stop(s.ID)
+		return err
+	}
+	return nil
 }
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
+func validSessionID(session string) bool {
+	if len(session) < 4 || !strings.HasPrefix(session, "s_") {
+		return false
+	}
+	for _, r := range session[2:] {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Proxy) Stop(session string) {
+	if !validSessionID(session) {
+		return
+	}
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
@@ -156,6 +185,10 @@ func (p *Proxy) Stop(session string) {
 		_ = proc.Stop(3 * time.Second)
 	}
 	dir := filepath.Join(p.cacheDir, session)
+	rel, relErr := filepath.Rel(p.cacheDir, dir)
+	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
 	if err := os.RemoveAll(dir); err != nil && p.lg != nil {
 		p.lg.Warn("не удалось удалить кэш сессии", "session", session, "err", err.Error())
 	}
@@ -324,7 +357,15 @@ func (p *Proxy) withAuthAttrs(line string) string {
 			b.WriteString(rest)
 			return b.String()
 		}
-		b.WriteString(p.withAuth(rest[:j]))
+		uri := rest[:j]
+		// Абсолютные URI не входят в доверенный локальный HLS namespace.
+		// Их нельзя дополнять токеном orc: плейлист мог бы отправить секрет наружу.
+		if strings.Contains(uri, "://") || strings.HasPrefix(uri, "//") {
+			uri = ""
+		} else {
+			uri = p.withAuth(uri)
+		}
+		b.WriteString(uri)
 		b.WriteByte('"')
 		rest = rest[j+1:]
 	}
@@ -435,10 +476,10 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).

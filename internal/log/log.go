@@ -175,37 +175,86 @@ func (l *Logger) cleanupOld() {
 
 // teeHandler — пишет в основной handler и в кольцо (для API), плюс дублирует при ToStderr.
 type teeHandler struct {
-	a    slog.Handler
-	b    slog.Handler
-	ring *Logger
+	a     slog.Handler
+	b     slog.Handler
+	ring  *Logger
+	group string
 }
 
 func (h *teeHandler) Enabled(ctx context.Context, lv slog.Level) bool { return h.a.Enabled(ctx, lv) }
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
+	clean := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
 	attrs := map[string]any{}
 	r.Attrs(func(a slog.Attr) bool {
-		attrs[a.Key] = Redact(a.Key, a.Value.Any())
+		a = redactSlogAttrAt(a, h.group)
+		clean.AddAttrs(a)
+		flattenAttr(attrs, a.Key, a.Value)
 		return true
 	})
-	// Кольцо небольшое (500 записей) — храним всё, что прошло уровень логирования:
-	// его читает GET /api/v1/debug/bundle и экран «Диагностика» на ТВ.
-	h.ring.push(Entry{Time: r.Time.UTC(), Level: r.Level.String(), Msg: r.Message, Attrs: attrs})
-	if err := h.a.Handle(ctx, r); err != nil {
+	// Секрет удаляется до любого sink: файл, stderr и кольцо получают одну
+	// и ту же очищенную запись.
+	h.ring.push(Entry{Time: clean.Time.UTC(), Level: clean.Level.String(), Msg: clean.Message, Attrs: attrs})
+	if err := h.a.Handle(ctx, clean); err != nil {
 		return err
 	}
 	if h.b != nil {
-		return h.b.Handle(ctx, r)
+		return h.b.Handle(ctx, clean)
 	}
 	return nil
 }
 
+func redactSlogAttr(a slog.Attr) slog.Attr { return redactSlogAttrAt(a, "") }
+
+func redactSlogAttrAt(a slog.Attr, group string) slog.Attr {
+	a.Value = a.Value.Resolve()
+	fullKey := a.Key
+	if group != "" {
+		fullKey = group + "." + fullKey
+	}
+	if Redact(fullKey, "") == "***" {
+		a.Value = slog.StringValue("***")
+		return a
+	}
+	if a.Value.Kind() == slog.KindGroup {
+		group := a.Value.Group()
+		for i := range group {
+			group[i] = redactSlogAttrAt(group[i], fullKey)
+		}
+		a.Value = slog.GroupValue(group...)
+	}
+	return a
+}
+
+func flattenAttr(dst map[string]any, key string, value slog.Value) {
+	value = value.Resolve()
+	if value.Kind() == slog.KindGroup {
+		for _, child := range value.Group() {
+			name := child.Key
+			if key != "" {
+				name = key + "." + name
+			}
+			flattenAttr(dst, name, child.Value)
+		}
+		return
+	}
+	dst[key] = value.Any()
+}
+
 func (h *teeHandler) WithAttrs(as []slog.Attr) slog.Handler {
-	return &teeHandler{a: h.a.WithAttrs(as), b: withAttrs(h.b, as), ring: h.ring}
+	clean := make([]slog.Attr, len(as))
+	for i, a := range as {
+		clean[i] = redactSlogAttrAt(a, h.group)
+	}
+	return &teeHandler{a: h.a.WithAttrs(clean), b: withAttrs(h.b, clean), ring: h.ring, group: h.group}
 }
 
 func (h *teeHandler) WithGroup(name string) slog.Handler {
-	return &teeHandler{a: h.a.WithGroup(name), b: withGroup(h.b, name), ring: h.ring}
+	group := name
+	if h.group != "" {
+		group = h.group + "." + name
+	}
+	return &teeHandler{a: h.a.WithGroup(name), b: withGroup(h.b, name), ring: h.ring, group: group}
 }
 
 func withAttrs(h slog.Handler, as []slog.Attr) slog.Handler {

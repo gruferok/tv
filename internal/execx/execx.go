@@ -25,17 +25,21 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
-	Args    []string
-	Dir     string   // рабочий каталог
-	Env     []string // дополнительные переменные окружения
-	LogPath string   // файл лога процесса (пусто — писать в лог orc)
+	Name          string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	Key           string // уникальный ключ экземпляра (пусто — Name)
+	Group         string // группа для ограничения параллелизма
+	MaxConcurrent int    // максимум процессов в Group (0 — без лимита)
+	Path          string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Args          []string
+	Dir           string   // рабочий каталог
+	Env           []string // дополнительные переменные окружения
+	LogPath       string   // файл лога процесса (пусто — писать в лог orc)
 }
 
 // Process — запущенный процесс с метаданными.
 type Process struct {
 	Key     string
+	Group   string
 	Cmd     *exec.Cmd
 	Started time.Time
 
@@ -59,8 +63,8 @@ func New(lg *log.Logger) *Supervisor {
 	return &Supervisor{lg: lg, procs: map[string]*Process{}}
 }
 
-// Start запускает процесс и регистрирует его под ключом c.Name.
-// Если процесс с таким ключом уже запущен — возвращается ошибка (защита от дублей).
+// Start запускает процесс и регистрирует его под уникальным ключом.
+// Проверка ключа, лимита группы, запуск и публикация выполняются атомарно.
 func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if c.Path == "" {
 		path, err := LookPath(c.Name + extFor(runtime.GOOS))
@@ -72,18 +76,15 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if _, err := os.Stat(c.Path); err != nil {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
-	s.mu.Lock()
-	if p, ok := s.procs[c.Name]; ok && p.Running() {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
+	key := c.Key
+	if key == "" {
+		key = c.Name
 	}
-	s.mu.Unlock()
 
 	cmd := exec.Command(c.Path, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = append(os.Environ(), c.Env...)
 	cmd.Stdin = nil
-
 	writer := os.Stdout
 	var logFile *os.File
 	if c.LogPath != "" {
@@ -94,22 +95,48 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		if err != nil {
 			return nil, err
 		}
-		logFile = f
-		writer = f
+		logFile, writer = f, f
 	}
 	cmd.Stdout, cmd.Stderr = writer, writer
-	setProcAttrs(cmd) // платформенные атрибуты (Windows: без окна консоли)
+	setProcAttrs(cmd)
 
+	s.mu.Lock()
+	if p, ok := s.procs[key]; ok && p.Running() {
+		s.mu.Unlock()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", key, p.PID())
+	}
+	if c.Group != "" && c.MaxConcurrent > 0 {
+		count := 0
+		for _, p := range s.procs {
+			if p.Group == c.Group && p.Running() {
+				count++
+			}
+		}
+		if count >= c.MaxConcurrent {
+			s.mu.Unlock()
+			if logFile != nil {
+				_ = logFile.Close()
+			}
+			return nil, fmt.Errorf("execx: превышен лимит %d процессов группы %s", c.MaxConcurrent, c.Group)
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		s.mu.Unlock()
 		if logFile != nil {
 			_ = logFile.Close()
 		}
 		return nil, fmt.Errorf("execx: не удалось запустить %s: %w", c.Name, err)
 	}
 	p := &Process{
-		Key: c.Name, Cmd: cmd, Started: time.Now().UTC(),
+		Key: key, Group: c.Group, Cmd: cmd, Started: time.Now().UTC(),
 		done: make(chan struct{}), logPath: c.LogPath, pid: cmd.Process.Pid,
 	}
+	s.procs[key] = p
+	s.mu.Unlock()
+
 	go func() {
 		err := cmd.Wait()
 		p.mu.Lock()
@@ -120,16 +147,14 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		if s.procs[key] == p {
+			delete(s.procs, key)
+		}
 		s.mu.Unlock()
 		if s.lg != nil {
 			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
 		}
 	}()
-
-	s.mu.Lock()
-	s.procs[c.Name] = p
-	s.mu.Unlock()
 	if s.lg != nil {
 		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
 	}

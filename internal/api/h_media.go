@@ -182,6 +182,11 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 			"roots": res.Roots, "warnings": res.Warnings, "mode": mode,
 		}, nil
 	})
+	if jobID == "" {
+		s.writeError(w, r, &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
+			Message: "очередь задач останавливается"})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": jobID})
 }
 
@@ -421,6 +426,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		if s.d.Files == nil || !s.d.Files.Allowed(src.Path) {
+			s.writeError(w, r, errBadRequest("файл находится вне разрешённых корней"))
+			return
+		}
 		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
 		if err != nil {
 			s.writeError(w, r, err)
@@ -652,14 +661,18 @@ func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.d.HLS != nil {
+	dropped := 0
+	knownSession := false
+	if s.d.Registry != nil {
+		if session, ok := s.d.Registry.Get(sessionID); ok {
+			dropped = session.Dropped
+			knownSession = true
+		}
+	}
+	if s.d.HLS != nil && knownSession {
 		s.d.HLS.Stop(sessionID)
 	}
 	if s.d.Registry != nil {
-		dropped := 0
-		if session, ok := s.d.Registry.Get(sessionID); ok {
-			dropped = session.Dropped
-		}
 		if s.d.Store != nil {
 			if err := s.d.Store.Playback.Finish(r.Context(), sessionID, req.PositionSec, dropped); err != nil && s.d.Log != nil {
 				s.d.Log.Warn("не удалось закрыть сессию в БД", "session", sessionID, "err", err.Error())

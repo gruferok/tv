@@ -139,6 +139,7 @@ func TestWithAuthAttrs(t *testing.T) {
 		{`#EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"`, `#EXT-X-MAP:URI="init.mp4?token=abc",BYTERANGE="100@0"`},
 		{`#EXT-X-KEY:METHOD=AES-128,URI="key.bin"`, `#EXT-X-KEY:METHOD=AES-128,URI="key.bin?token=abc"`},
 		{`#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"`, `#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8?token=abc"`},
+		{`#EXT-X-KEY:METHOD=AES-128,URI="https://outside.invalid/key"`, `#EXT-X-KEY:METHOD=AES-128,URI=""`},
 		{`#EXTINF:4.0,`, `#EXTINF:4.0,`},
 		{`#EXT-X-VERSION:3`, `#EXT-X-VERSION:3`},
 	}

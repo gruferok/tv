@@ -415,6 +415,13 @@ func (c *Config) Begin() { saveMu.Lock() }
 
 func (c *Config) End() { saveMu.Unlock() }
 
+// AuthState возвращает согласованный снимок настроек авторизации.
+func (c *Config) AuthState() (disabled bool, token string) {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	return c.Auth.Disabled, c.Auth.Token
+}
+
 // SaveLocked — запись под уже взятой блокировкой (Begin/End).
 func (c *Config) SaveLocked(path string) error { return c.saveLocked(path) }
 
