@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	_ "modernc.org/sqlite" // чистый Go-драйвер, без CGO (одиночный orc.exe на Windows)
@@ -38,7 +39,11 @@ type Store struct {
 }
 
 // Open открывает базу (создаёт каталог и файл при необходимости) и применяет миграции.
-// Перед первой миграцией делается автобэкап файла (data/backup/, храним 5 копий).
+//
+// Бэкап делается ТОЛЬКО когда существующая база требует миграции, и через
+// `VACUUM INTO` на открытом соединении: раньше файл копировался побайтово на
+// каждом старте, а при журнале WAL закоммиченные данные лежат в `-wal`, поэтому
+// копия `.db` не содержала свежих записей (ревью 2026-10-29, C08).
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("store: не задан путь к базе")
@@ -46,10 +51,9 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("store: каталог базы недоступен: %w", err)
 	}
-	if _, err := os.Stat(path); err == nil {
-		if err := backup(path, 5); err != nil {
-			return nil, fmt.Errorf("store: не удалось сделать бэкап перед миграцией: %w", err)
-		}
+	existed := false
+	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+		existed = true
 	}
 	// _pragma: busy_timeout — чтобы параллельные записи (API + фоновые задачи) не падали с SQLITE_BUSY;
 	// WAL — быстрые чтения во время записи (нужно HLS-прокси и каталогу одновременно).
@@ -63,7 +67,20 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: база не отвечает: %w", err)
 	}
 	s := &Store{DB: db, Path: path}
-	if _, err := s.Migrate(context.Background()); err != nil {
+	ctx := context.Background()
+	cur, err := s.schemaVersion(ctx)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("store: не удалось прочитать версию схемы: %w", err)
+	}
+	if existed && cur < SchemaVersion {
+		if err := s.backup(ctx, 5); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("store: не удалось сделать бэкап перед миграцией: %w", err)
+		}
+	}
+	if _, err := s.Migrate(ctx); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	s.Media = &MediaRepo{s: s}
@@ -105,34 +122,69 @@ func (s *Store) Setting(ctx context.Context, key string) (string, bool, error) {
 	return s.Settings.Get(ctx, key)
 }
 
-// backup копирует файл базы в <dir>/backup/ и оставляет не более keep копий.
-func backup(path string, keep int) error {
-	dir := filepath.Join(filepath.Dir(path), "backup")
+// schemaVersion возвращает применённую версию схемы (0, если таблицы ещё нет).
+func (s *Store) schemaVersion(ctx context.Context) (int, error) {
+	var tables int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_version'`).Scan(&tables); err != nil {
+		return 0, err
+	}
+	if tables == 0 {
+		return 0, nil
+	}
+	var cur int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&cur); err != nil {
+		return 0, err
+	}
+	return cur, nil
+}
+
+// backup делает целостную копию базы через `VACUUM INTO` и оставляет не более
+// keep копий.
+//
+// `VACUUM INTO` читает базу через SQLite (включая журнал WAL) и не требует
+// остановки записи. Копия сначала пишется во временный файл, затем атомарно
+// переименовывается: недописанный бэкап не должен попадать в набор.
+func (s *Store) backup(ctx context.Context, keep int) error {
+	dir := filepath.Join(filepath.Dir(s.Path), "backup")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	src, err := os.Open(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*.bak")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = src.Close() }()
-	stamp := time.Now().Format("20060102-150405")
-	dstPath := filepath.Join(dir, fmt.Sprintf("%s.%s.bak", filepath.Base(path), stamp))
-	dst, err := os.Create(dstPath)
-	if err != nil {
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	// VACUUM INTO требует, чтобы целевого файла не было.
+	_ = os.Remove(tmpPath)
+	if _, err := s.DB.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("VACUUM INTO: %w", err)
+	}
+	if st, err := os.Stat(tmpPath); err != nil || st.Size() == 0 {
+		_ = os.Remove(tmpPath)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("бэкап пуст")
+	}
+	stamp := time.Now().Format("20060102-150405.000000000")
+	final := filepath.Join(dir, fmt.Sprintf("%s.%s.bak", filepath.Base(s.Path), stamp))
+	if err := os.Rename(tmpPath, final); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	if _, err := dst.ReadFrom(src); err != nil {
-		_ = dst.Close()
-		return err
-	}
-	if err := dst.Close(); err != nil {
-		return err
-	}
-	// Режем старые копии: держим keep последних.
+	pruneBackups(dir, keep)
+	return nil
+}
+
+// pruneBackups оставляет keep последних копий (имена содержат метку времени,
+// поэтому сортировка по имени = сортировка по времени).
+func pruneBackups(dir string, keep int) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return
 	}
 	var baks []string
 	for _, e := range entries {
@@ -141,21 +193,11 @@ func backup(path string, keep int) error {
 		}
 	}
 	if len(baks) <= keep {
-		return nil
+		return
 	}
-	// Имена содержат метку времени, поэтому сортировка по имени = сортировка по времени.
-	sortStrings(baks)
+	sort.Strings(baks)
 	for _, name := range baks[:len(baks)-keep] {
 		_ = os.Remove(filepath.Join(dir, name))
-	}
-	return nil
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
 	}
 }
 
