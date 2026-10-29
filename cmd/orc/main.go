@@ -230,6 +230,9 @@ func bootstrapConfig(path string) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	if err := cfg.Save(path); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "создан новый конфиг: %s\n", path)
 	fmt.Fprintf(os.Stderr, "токен доступа (введите на ТВ в «Настройки → Сервер»): %s\n", cfg.Auth.Token)
 	return nil
