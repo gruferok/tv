@@ -110,7 +110,7 @@
 
 ## 7. Статус выполнения (на 29.10.2026)
 
-Ветка: `arena/26313f50-tv`. Ниже — что уже сделано, чем проверено и что осталось из волны 0.
+Ветка: `arena/26313f50-tv`. Ниже — что уже сделано и чем проверено: волна 0 (G01, C01, C02) и первые пункты волны 1 (C04, C05).
 
 ### G01 — приёмка исправлена ✅
 
@@ -151,6 +151,33 @@
 | Контрактный гейт сверяет ключи тела с json-тегами серверного DTO и падает на лишнем поле | `client/tools/check-orc-api.py` |
 | Мутационная проверка: возврат `savePath` → `ПРОБЛЕМА … DisallowUnknownFields даст 400`, код 1 | выполнено во временной копии |
 
+### C04 — токен: атомарная ротация, гонки, fail-closed ✅
+
+| Что | Файлы |
+|---|---|
+| Токен читается и меняется только под `authMu sync.RWMutex`: `Token()`, `SetToken()`, `NewToken()`, `AuthRequired() = !Disabled` | `internal/config/config.go` |
+| Маршалинг конфига под `RLock` (раньше `SaveLocked` читал `cfg.Auth` без блокировки и мог сохранить токен, уже заменённый ротацией) | `internal/config/config.go` (`saveLocked`) |
+| Ротация: новый токен готовится до `Begin`, публикуется `SetToken`, при ошибке записи на диск — откат к старому и 500 | `internal/api/h_admin.go` (`handleRotateToken`) |
+| Пустой токен при включённой авторизации → `401 AUTH_FAILED` «токен не настроен на сервере», а не «авторизация выключена» | `internal/api/middleware.go` (`authMW`) |
+| `AuthDisabled`/meta/схема/`AuthQuery`/`cmd/orc` используют synchronized-геттеры вместо прямого чтения `cfg.Auth` | `internal/api/h_service.go`, `internal/hls/proxy.go`, `cmd/orc/main.go`, `docs/08-api-spec.md` §1.1 |
+
+Тесты: `TestRotateTokenRollsBackOnSaveError`, `TestRotateTokenSucceedsAndPersists`, `TestEmptyTokenFailsClosed`, `TestRotateTokenConcurrentAuth` (последний — под `-race`).
+
+Доказательство: `TestEmptyTokenFailsClosed` на исходном коде получает 200 на `/api/v1/config` без токена при `Token=""` и `Disabled=false`.
+
+### C05 — секреты в логах и ротация файлов ✅
+
+| Что | Файлы |
+|---|---|
+| Редактирование записи выполняется ДО всех sink: файл, stderr и кольцо получают одну и ту же маскированную запись (раньше файл и stderr получали исходную) | `internal/log/log.go` (`teeHandler.Handle`, `redactRecord`) |
+| Маскируются атрибуты по ключу, вложенные группы (раньше не обходились), а также секреты внутри URL и текста ошибок (`?token=…`, `password=…`) | `internal/log/log.go` (`Redact`, `RedactText`, `redactAttr`) |
+| Смена суток проверяется на каждой записи (`ensureDay`), старые файлы чистятся при ротации, а не только в `New` | `internal/log/log.go` (`ensureDay`, `rotate`, `cleanupOld`) |
+| Запись в файл идёт под `RLock`, ротация — под `Lock`: файл не закрывается под пишущей горутиной | `internal/log/log.go` (`mu sync.RWMutex`, `fileHandler`, `errHandler`) |
+
+Тесты: `TestSecretsRedactedInFileAndRing` (пять видов секретов: атрибут, URL, текст ошибки, `With`, группа), `TestRedactTextKeepsHarmlessFields` (`monkey=`, `keyboard=`, отсутствие секретов), `TestRotationHappensOnWrite` (подмена часов, новый файл, старый файл цел, просроченный удалён).
+
+Доказательство на исходном коде: в файл `logs/orc-*.log` попадают и `token`, и `?token=…` дословно; созданный после старта файл `orc-2000-01-01.log` не удаляется.
+
 ### Прогоны после правок
 
 | Проверка | Результат |
@@ -166,4 +193,4 @@
 
 ### Что дальше
 
-Следующая по плану — волна 1: C03 (roots в HLS), C04 (ротация токена), C05 (логи), C06 (ffmpeg/сессии), C07 (GST/HLS-прокси), C08 (SQLite backup), C09 (скан и `MarkMissing`), C10 (прогресс). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 в работе: C04 и C05 закрыты (выше). Следующие по плану — C06 (ffmpeg/сессии), C07 (GST/HLS-прокси), C08 (SQLite backup), C09 (скан и `MarkMissing`), C10 (прогресс), C03 (roots в HLS). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
