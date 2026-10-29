@@ -230,3 +230,45 @@ func TestStopRejectsTraversal(t *testing.T) {
 		t.Fatalf("легитимная сессия не удалена: %v", err)
 	}
 }
+
+// TestSafeRelPath — подкаталоги upstream-плейлистов разрешены, выход из
+// кэша сессии («..», пустые сегменты, «\») запрещён (R7-2/R7-1).
+func TestSafeRelPath(t *testing.T) {
+	ok := []string{"seg-000001.ts", "subs/ru.m3u8", "seg/x.m4s", "a/b/c.m3u8", "movie..mkv"}
+	bad := []string{"", "..", "../x", "a/../../b", "a//b", "./x", "a/./b", `a\b`, "a/\x00b"}
+	for _, name := range ok {
+		if !safeRelPath(name) {
+			t.Errorf("safeRelPath(%q) = false, ожидалось true", name)
+		}
+	}
+	for _, name := range bad {
+		if safeRelPath(name) {
+			t.Errorf("safeRelPath(%q) = true, ожидалось false", name)
+		}
+	}
+}
+
+// TestFileForwardsQueryToTorrent — параметры запроса ТВ (index=…) уходят
+// к TorrServer вместе с именем, а traversal отклоняется до любых запросов
+// (ревью 25.10: R7-2, аг.10 №05).
+func TestFileForwardsQueryToTorrent(t *testing.T) {
+	engine := &rawFetchEngine{}
+	p := &Proxy{engine: engine}
+	s := &playback.Session{SourceType: "torrent", Hash: "abc123"}
+
+	if _, ct, err := p.File(context.Background(), s, "video.m3u8", "index=5"); err != nil {
+		t.Fatalf("File(video.m3u8): %v", err)
+	} else if ct != "application/vnd.apple.mpegurl" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if want := "/gst/abc123/video.m3u8?index=5"; engine.path != want {
+		t.Fatalf("GST path = %q, ожидалось %q", engine.path, want)
+	}
+
+	if _, _, err := p.File(context.Background(), s, "../secrets", ""); err == nil {
+		t.Fatal("File обязан отклонять «..» в имени")
+	}
+	if _, _, err := p.File(context.Background(), s, "", ""); err == nil {
+		t.Fatal("File обязан отклонять пустое имя")
+	}
+}

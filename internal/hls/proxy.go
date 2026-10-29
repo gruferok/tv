@@ -239,17 +239,39 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 	return "master.m3u8?index=" + strconv.Itoa(fileID), nil
 }
 
+// safeRelPath — путь внутри кэша сессии: подкаталоги разрешены (subs/ru.m3u8,
+// seg/x.m4s — так ссылается upstream-плейлист), но пустые сегменты, «.», «..»,
+// «\» и нуль-байты запрещены: PathValue уже декодирован, и раньше выйти за
+// пределы кэша можно было прямо через «..%2f» (R7-2/R7-1, аг.6 №2).
+func safeRelPath(name string) bool {
+	if name == "" || len(name) > 255 || strings.Contains(name, `\`) || strings.Contains(name, "\x00") {
+		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
-func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
-	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+// query — параметры исходного запроса ТВ (без нашего токена): они уходят
+// наверх, в запрос к TorrServer (index и т.п. — аг.10 №05).
+func (p *Proxy) File(ctx context.Context, s *playback.Session, name, query string) ([]byte, string, error) {
+	if !safeRelPath(name) {
 		return nil, "", errors.New("некорректное имя файла")
+	}
+	up := name
+	if query != "" {
+		up = name + "?" + query
 	}
 	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) от TorrServer — переписываем на наши URL.
 	if strings.HasSuffix(name, ".m3u8") {
 		var raw []byte
 		var err error
 		if s.SourceType == "torrent" && p.engine != nil {
-			raw, err = p.fetchTorrServer(ctx, s.Hash, name)
+			raw, err = p.fetchTorrServer(ctx, s.Hash, up)
 			if err != nil {
 				return nil, "", err
 			}
@@ -263,7 +285,7 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 	}
 
 	if s.SourceType == "torrent" && p.engine != nil {
-		raw, err := p.fetchTorrServer(ctx, s.Hash, name)
+		raw, err := p.fetchTorrServer(ctx, s.Hash, up)
 		if err != nil {
 			if errors.Is(err, torrent.ErrNotFound) {
 				return nil, "", ErrSegmentNotReady

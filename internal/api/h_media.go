@@ -421,6 +421,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		// Файл должен лежать внутри текущих files.roots: HLS-старт читает
+		// источник напрямую (ffmpeg), минуя раздачу файлов — без проверки
+		// политика корней обходилась при наличии источника в БД (агент6 №2,
+		// агент10 №01). ErrOutsideRoots classify() превращает в 400.
+		if s.d.Files != nil && !s.d.Files.Allowed(src.Path) {
+			s.writeError(w, r, fsmedia.ErrOutsideRoots)
+			return
+		}
 		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
 		if err != nil {
 			s.writeError(w, r, err)
@@ -512,6 +520,12 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
 		return
 	}
+	// Query плейлиста (index и прочие параметры upstream) пробрасываем наверх —
+	// иначе вариант-плейлист TorrServer без index отвечал 400. Наш токен
+	// (token=) наверх не идёт (ревью 25.10: R7-2, аг.10 №05).
+	upQuery := r.URL.Query()
+	upQuery.Del("token")
+	query := upQuery.Encode()
 	session, ok := s.d.Registry.Get(sessionID)
 	if !ok {
 		s.writeError(w, r, errNotFound("сессия "+sessionID))
@@ -526,7 +540,7 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		body, err = s.d.HLS.MasterPlaylist(r.Context(), session)
 		contentType = "application/vnd.apple.mpegurl"
 	} else {
-		body, contentType, err = s.d.HLS.File(r.Context(), session, file)
+		body, contentType, err = s.d.HLS.File(r.Context(), session, file, query)
 	}
 	if err != nil {
 		s.writeError(w, r, err)
