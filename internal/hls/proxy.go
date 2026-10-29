@@ -131,15 +131,22 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	if src.Path == "" {
 		return errors.New("hls: не задан файл для конвертации")
 	}
+	// Одновременных перекодировок — не больше ffmpeg.maxConcurrent (docs/06 §15).
+	if err := p.checkConcurrency(); err != nil {
+		return err
+	}
 	args := p.ffmpegArgs(s, src, dir)
 	if p.lg != nil {
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
 		Name: "ffmpeg",
-		Path: p.cfg.Resolve(p.cfg.FFmpeg.Path),
-		Args: args,
-		Dir:  p.cfg.BaseDir(),
+		// Ключ — по сессии: у каждой HLS-сессии свой ffmpeg (раньше все сессии
+		// делили ключ «ffmpeg», и вторая получала «ffmpeg уже запущен»).
+		Key:     s.ID,
+		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Args:    args,
+		Dir:     p.cfg.BaseDir(),
 		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
@@ -160,19 +167,54 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		}
 	}()
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
-	return p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
+		// Неудачный старт: гасим ffmpeg. Иначе он остаётся жить, занимает слот
+		// в супервизоре, и следующая сессия получает «ffmpeg уже запущен»
+		// (ревью 6 §4 / 10 §10-06, rev/2.md X-7).
+		p.stopProcess(s.ID)
+		return err
+	}
+	return nil
 }
 
-// Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
-func (p *Proxy) Stop(session string) {
+// checkConcurrency — не больше ffmpeg.maxConcurrent одновременных сессий
+// (docs/06 §15: ограничитель перекодировки, чтобы не положить ПК).
+func (p *Proxy) checkConcurrency() error {
+	limit := p.cfg.FFmpeg.MaxConcurrent
+	if limit <= 0 {
+		return nil
+	}
+	p.mu.Lock()
+	running := 0
+	for _, proc := range p.procs {
+		if proc != nil && proc.Running() {
+			running++
+		}
+	}
+	p.mu.Unlock()
+	if running >= limit {
+		return fmt.Errorf("hls: достигнут лимит одновременных перекодировок (%d) — дождитесь окончания текущей", limit)
+	}
+	return nil
+}
+
+// stopProcess гасит ffmpeg сессии и убирает его из реестра.
+func (p *Proxy) stopProcess(session string) {
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
-	delete(p.errs, session)
 	p.mu.Unlock()
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
 	}
+}
+
+// Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
+func (p *Proxy) Stop(session string) {
+	p.stopProcess(session)
+	p.mu.Lock()
+	delete(p.errs, session)
+	p.mu.Unlock()
 	dir := filepath.Join(p.cacheDir, session)
 	// Страховка от path traversal: удалять можно только внутри cacheDir. Идентификатор
 	// сессии приходит из URL (см. validSessionID в internal/api/h_media.go), а Join+Clean

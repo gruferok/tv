@@ -25,7 +25,12 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
+	Name string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	// Key — ключ в реестре супервизора. Пусто → Name (как раньше: один процесс на
+	// имя). Для ffmpeg ключ должен быть уникален на сессию: все HLS-сессии
+	// запускают один и тот же «ffmpeg», и при общем ключе вторая сессия
+	// получала отказ «ffmpeg уже запущен» (ревью 4 §2 / 5 §24, rev/2.md X-7).
+	Key    string
 	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
@@ -59,7 +64,7 @@ func New(lg *log.Logger) *Supervisor {
 	return &Supervisor{lg: lg, procs: map[string]*Process{}}
 }
 
-// Start запускает процесс и регистрирует его под ключом c.Name.
+// Start запускает процесс и регистрирует его под ключом c.Key (по умолчанию c.Name).
 // Если процесс с таким ключом уже запущен — возвращается ошибка (защита от дублей).
 func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if c.Path == "" {
@@ -72,8 +77,12 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if _, err := os.Stat(c.Path); err != nil {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
+	key := c.Key
+	if key == "" {
+		key = c.Name
+	}
 	s.mu.Lock()
-	if p, ok := s.procs[c.Name]; ok && p.Running() {
+	if p, ok := s.procs[key]; ok && p.Running() {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
 	}
@@ -107,7 +116,7 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		return nil, fmt.Errorf("execx: не удалось запустить %s: %w", c.Name, err)
 	}
 	p := &Process{
-		Key: c.Name, Cmd: cmd, Started: time.Now().UTC(),
+		Key: key, Cmd: cmd, Started: time.Now().UTC(),
 		done: make(chan struct{}), logPath: c.LogPath, pid: cmd.Process.Pid,
 	}
 	go func() {
@@ -120,7 +129,7 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		delete(s.procs, key)
 		s.mu.Unlock()
 		if s.lg != nil {
 			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
@@ -128,7 +137,7 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	}()
 
 	s.mu.Lock()
-	s.procs[c.Name] = p
+	s.procs[key] = p
 	s.mu.Unlock()
 	if s.lg != nil {
 		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
