@@ -365,6 +365,29 @@ type Session struct {
 	SubsLang     string    `json:"subsLang,omitempty"`
 }
 
+// ValidID сообщает, годится ли строка как идентификатор сессии.
+//
+// Зачем отдельная проверка: идентификатор приходит из URL (`/play/{session}/stop`),
+// а net/http раскодирует %2e%2e в «..». Дальше этот идентификатор попадал в
+// filepath.Join(cacheDir, session) и os.RemoveAll — то есть запрос
+// `POST /api/v1/play/%2e%2e%2f%2e%2e/stop` стирал весь data/ вместе с library.db
+// (ревью 29.10.2026, блокер B-1). Наши идентификаторы — store.NewID: префикс,
+// «_» и hex, поэтому разрешаем только [A-Za-z0-9_-] и ограничиваем длину.
+func ValidID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Registry хранит сессии в памяти (переживать перезапуск не обязаны: клиент перезапросит /play).
 type Registry struct {
 	mu       sync.RWMutex

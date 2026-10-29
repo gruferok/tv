@@ -184,3 +184,62 @@ func TestWithAuthFollowsTokenRotation(t *testing.T) {
 		t.Fatalf("URI-атрибут после смены токена: %q", got)
 	}
 }
+
+// TestStopRejectsSessionIDOutsideCache — регрессия на блокер B-1 (ревью 29.10.2026).
+//
+// net/http раскодирует %2e%2e в «..», а HLS.Stop делал filepath.Join(cacheDir, session)
+// и os.RemoveAll: POST /api/v1/play/%2e%2e%2f%2e%2e/stop стирал весь data/ вместе с
+// library.db. Теперь Stop обязан отказаться от любого идентификатора, которого нет
+// среди наших (буквы, цифры, «_», «-»).
+func TestStopRejectsSessionIDOutsideCache(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache", "hls")
+	if err := os.MkdirAll(filepath.Join(cache, "s_0123abcd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(root, "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	library := filepath.Join(data, "library.db")
+	if err := os.WriteFile(library, []byte("не удалять"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(nil, nil, nil, nil, nil, cache)
+	for _, id := range []string{"", ".", "..", "../..", "../../data", `..\..`, "s_1/../../..", "..%2f..", "s_0123abcd/../.."} {
+		p.Stop(id)
+		if _, err := os.Stat(library); err != nil {
+			t.Fatalf("Stop(%q) удалил data/library.db: %v", id, err)
+		}
+		if _, err := os.Stat(filepath.Join(cache, "s_0123abcd")); err != nil {
+			t.Fatalf("Stop(%q) снёс чужой каталог сессии: %v", id, err)
+		}
+	}
+
+	// Свой каталог по-прежнему чистится — иначе кэш сессий перестанет освобождаться.
+	p.Stop("s_0123abcd")
+	if _, err := os.Stat(filepath.Join(cache, "s_0123abcd")); !os.IsNotExist(err) {
+		t.Fatalf("Stop валидной сессии не удалил её кэш: %v", err)
+	}
+}
+
+// TestFileRejectsForeignSession — HLS.File тоже не должен ходить за пределы кэша.
+func TestFileRejectsForeignSession(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := New(nil, nil, nil, nil, nil, cache)
+	for _, id := range []string{"../..", "..", ""} {
+		if _, _, err := p.File(context.Background(), &playback.Session{ID: id}, "seg0.ts"); err == nil {
+			t.Fatalf("File с сессией %q не вернул ошибку", id)
+		}
+		if _, err := p.sessionDir(id); err == nil {
+			t.Fatalf("sessionDir(%q) не вернул ошибку", id)
+		}
+	}
+	if dir, err := p.sessionDir("s_0123abcd"); err != nil || dir != filepath.Join(cache, "s_0123abcd") {
+		t.Fatalf("sessionDir валидной сессии = %q, %v", dir, err)
+	}
+}

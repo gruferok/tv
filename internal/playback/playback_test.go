@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,5 +254,22 @@ func TestSetProfileAffectsPlan(t *testing.T) {
 	}
 	if plan2.Mode != ModeDirect {
 		t.Fatalf("после подъёма бюджета: режим %q, ожидался direct (конфиг применился не сразу)", plan2.Mode)
+	}
+}
+
+// TestValidID — идентификатор сессии приходит из URL и попадает в путь на диске,
+// поэтому набор допустимых символов должен быть узким (блокер B-1, ревью 29.10.2026).
+func TestValidID(t *testing.T) {
+	good := []string{"s_0123abcd", "s_ff", "j_1", "sub_9a8b7c6d", "S-1"}
+	bad := []string{"", ".", "..", "../..", "s_1/..", `s_1\..`, "s 1", "s_1.ts", "s_1\x00", strings.Repeat("a", 65)}
+	for _, id := range good {
+		if !ValidID(id) {
+			t.Errorf("ValidID(%q) = false, ожидалось true", id)
+		}
+	}
+	for _, id := range bad {
+		if ValidID(id) {
+			t.Errorf("ValidID(%q) = true, ожидалось false", id)
+		}
 	}
 }

@@ -47,6 +47,7 @@ type Proxy struct {
 	mu    sync.Mutex
 	procs map[string]*execx.Process // session → процесс ffmpeg
 	errs  map[string]error
+
 }
 
 // New создаёт прокси. cacheDir — data/cache/hls.
@@ -55,6 +56,24 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 		cfg: cfg, engine: engine, reg: reg, lg: lg, sup: sup,
 		cacheDir: cacheDir, procs: map[string]*execx.Process{}, errs: map[string]error{},
 	}
+}
+
+// sessionDir возвращает каталог кэша сессии, гарантированно лежащий внутри cacheDir.
+//
+// Идентификатор приходит из URL, а net/http раскодирует %2e%2e в «..»: без этой
+// проверки POST /api/v1/play/%2e%2e%2f%2e%2e/stop удалял весь data/ (B-1).
+// Проверка двойная — формат идентификатора и filepath.Rel, — чтобы будущая смена
+// формата идентификаторов не открыла обход заново.
+func (p *Proxy) sessionDir(session string) (string, error) {
+	if !playback.ValidID(session) {
+		return "", errors.New("некорректный идентификатор сессии")
+	}
+	dir := filepath.Join(p.cacheDir, session)
+	rel, err := filepath.Rel(p.cacheDir, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("некорректный идентификатор сессии")
+	}
+	return dir, nil
 }
 
 // AuthQuery — «?token=<токен>» для URL, которые открывает AVPlay, либо пустая строка,
@@ -95,7 +114,10 @@ func (p *Proxy) BaseURL(host string, session string) string {
 // Start готовит сессию: для torrent+remux/transcode достаточно TorrServer,
 // для локального файла запускаем ffmpeg (ремукс или транскод).
 func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource) error {
-	dir := filepath.Join(p.cacheDir, s.ID)
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -147,6 +169,14 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
 func (p *Proxy) Stop(session string) {
+	dir, err := p.sessionDir(session)
+	if err != nil {
+		// Не RemoveAll по произвольной строке из URL (B-1): только лог.
+		if p.lg != nil {
+			p.lg.Warn("отказ остановки сессии: некорректный идентификатор", "session", session)
+		}
+		return
+	}
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
@@ -155,7 +185,6 @@ func (p *Proxy) Stop(session string) {
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
 	}
-	dir := filepath.Join(p.cacheDir, session)
 	if err := os.RemoveAll(dir); err != nil && p.lg != nil {
 		p.lg.Warn("не удалось удалить кэш сессии", "session", session, "err", err.Error())
 	}
@@ -188,8 +217,11 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 		return p.rewritePlaylist(ctx, raw, s, ""), nil
 	}
 	// Локальный файл: ffmpeg пишет master.m3u8 прямо в кэш сессии.
-	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
-	b, err := p.waitFile(ctx, path, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	dir, derr := p.sessionDir(s.ID)
+	if derr != nil {
+		return nil, derr
+	}
+	b, err := p.waitFile(ctx, filepath.Join(dir, "master.m3u8"), time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +240,10 @@ func torrentMasterPlaylistName(fileID int) (string, error) {
 
 // File отдаёт файл сессии: сегмент, init-файл или вариант плейлиста.
 func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]byte, string, error) {
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return nil, "", err
+	}
 	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return nil, "", errors.New("некорректное имя файла")
 	}
@@ -221,7 +257,7 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 				return nil, "", err
 			}
 		} else {
-			raw, err = p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, name), 15*time.Second)
+			raw, err = p.waitFile(ctx, filepath.Join(dir, name), 15*time.Second)
 			if err != nil {
 				return nil, "", err
 			}
@@ -239,7 +275,7 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 		}
 		return raw, contentTypeFor(name), nil
 	}
-	raw, err := p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.Base(name)), 15*time.Second)
+	raw, err := p.waitFile(ctx, filepath.Join(dir, filepath.Base(name)), 15*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
