@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,11 +47,6 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("store: каталог базы недоступен: %w", err)
 	}
-	if _, err := os.Stat(path); err == nil {
-		if err := backup(path, 5); err != nil {
-			return nil, fmt.Errorf("store: не удалось сделать бэкап перед миграцией: %w", err)
-		}
-	}
 	// _pragma: busy_timeout — чтобы параллельные записи (API + фоновые задачи) не падали с SQLITE_BUSY;
 	// WAL — быстрые чтения во время записи (нужно HLS-прокси и каталогу одновременно).
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(on)"
@@ -60,7 +56,17 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(4)
 	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("store: база не отвечает: %w", err)
+	}
+	if info, statErr := os.Stat(path); statErr == nil && info.Size() > 0 {
+		if err := backup(context.Background(), db, path, 5); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("store: не удалось сделать бэкап перед миграцией: %w", err)
+		}
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		_ = db.Close()
+		return nil, fmt.Errorf("store: не удалось проверить файл базы: %w", statErr)
 	}
 	s := &Store{DB: db, Path: path}
 	if _, err := s.Migrate(context.Background()); err != nil {
@@ -105,34 +111,50 @@ func (s *Store) Setting(ctx context.Context, key string) (string, bool, error) {
 	return s.Settings.Get(ctx, key)
 }
 
-// backup копирует файл базы в <dir>/backup/ и оставляет не более keep копий.
-func backup(path string, keep int) error {
+// backup создаёт согласованный SQLite snapshot через VACUUM INTO: он включает
+// подтверждённые WAL-транзакции, в отличие от копирования только основного файла.
+func backup(ctx context.Context, db *sql.DB, path string, keep int) error {
+	if keep < 1 {
+		return errors.New("store: число хранимых бэкапов должно быть положительным")
+	}
 	dir := filepath.Join(filepath.Dir(path), "backup")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	src, err := os.Open(path)
+	stamp := time.Now().UTC().Format("20060102-150405.000000000")
+	base := filepath.Base(path) + "." + stamp
+	tmpPath := filepath.Join(dir, base+".tmp")
+	dstPath := filepath.Join(dir, base+".bak")
+	if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", tmpPath); err != nil {
+		return fmt.Errorf("SQLite snapshot: %w", err)
+	}
+	info, err := os.Stat(tmpPath)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = src.Close() }()
-	stamp := time.Now().Format("20060102-150405")
-	dstPath := filepath.Join(dir, fmt.Sprintf("%s.%s.bak", filepath.Base(path), stamp))
-	dst, err := os.Create(dstPath)
-	if err != nil {
+	if info.Size() == 0 {
+		return errors.New("SQLite snapshot пуст")
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return err
 	}
-	if _, err := dst.ReadFrom(src); err != nil {
-		_ = dst.Close()
+	if err := os.Rename(tmpPath, dstPath); err != nil {
 		return err
 	}
-	if err := dst.Close(); err != nil {
-		return err
-	}
-	// Режем старые копии: держим keep последних.
+	published = true
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return err
 	}
 	var baks []string
 	for _, e := range entries {
@@ -143,10 +165,11 @@ func backup(path string, keep int) error {
 	if len(baks) <= keep {
 		return nil
 	}
-	// Имена содержат метку времени, поэтому сортировка по имени = сортировка по времени.
 	sortStrings(baks)
 	for _, name := range baks[:len(baks)-keep] {
-		_ = os.Remove(filepath.Join(dir, name))
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -449,8 +449,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 // Сессия может быть уже закрыта — тогда пишем только позицию, без ошибки (docs/08 §5).
 func (r *PlaybackRepo) SaveProgress(ctx context.Context, session string, pos, dur float64) error {
 	res, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET position_sec=?, duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
-		pos, dur, dur, session)
+		`UPDATE playback SET position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
+         duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
+		pos, pos, dur, dur, session)
 	if err != nil {
 		return err
 	}

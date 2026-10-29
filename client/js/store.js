@@ -269,7 +269,13 @@
       return writeJSON(KEYS.RESUME, all);
     },
 
-    clearResume: function () { ORC.store.del(KEYS.RESUME); },
+    clearResume: function (mediaId) {
+      var all;
+      if (!mediaId) { ORC.store.del(KEYS.RESUME); return; }
+      all = readJSON(KEYS.RESUME, {});
+      delete all[mediaId];
+      writeJSON(KEYS.RESUME, all);
+    },
 
     /* ---- кэш постеров ---- */
 

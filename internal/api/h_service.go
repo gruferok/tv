@@ -15,6 +15,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -118,11 +119,25 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 
 // handleConfigPut — PUT /api/v1/config: правка «живых» настроек из веб-морды.
 // Секреты (токен, пароль TorrServer, ключи) через этот эндпоинт не меняются.
+type playbackConfigPatch struct {
+	LinkBudgetPercent *int `json:"linkBudgetPercent"`
+	SegmentSec        *int `json:"segmentSec"`
+	PlayTimeoutSec    *int `json:"playTimeoutSec"`
+	HLSCacheSegments  *int `json:"hlsCacheSegments"`
+}
+
+type logConfigPatch struct {
+	Level          *string `json:"level"`
+	Dir            *string `json:"dir"`
+	KeepDays       *int    `json:"keepDays"`
+	ConnectionsLog *bool   `json:"connectionsLog"`
+}
+
 func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Files    *config.Files    `json:"files,omitempty"`
-		Playback *config.Playback `json:"playback,omitempty"`
-		Log      *config.LogCfg   `json:"log,omitempty"`
+		Files    *config.Files        `json:"files,omitempty"`
+		Playback *playbackConfigPatch `json:"playback,omitempty"`
+		Log      *logConfigPatch      `json:"log,omitempty"`
 	}
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -136,58 +151,92 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
 		return
 	}
-	if req.Playback != nil && (req.Playback.LinkBudgetPercent <= 0 || req.Playback.LinkBudgetPercent > 100) {
+	if req.Playback != nil && req.Playback.LinkBudgetPercent != nil && (*req.Playback.LinkBudgetPercent <= 0 || *req.Playback.LinkBudgetPercent > 100) {
 		s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
 		return
 	}
-	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
-	   фоновый колбэк токена паринга ТВ (cmd/orc). */
+	/* Сначала готовим и сохраняем копию, затем публикуем её в памяти и
+	   зависимостях. Ошибка валидации/I/O не должна менять активное состояние. */
 	cfg.Begin()
 	defer cfg.End()
+	candidate := *cfg
 	if req.Files != nil {
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
 		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
 		// означал «после перезапуска полка пустая»). Незаполненные поля
 		// сохраняем прежними — правка папок не должна ломать остальное.
 		merged := *req.Files
-		if len(merged.Extensions) == 0 {
-			merged.Extensions = cfg.Files.Extensions
+		if merged.Extensions == nil || len(merged.Extensions) == 0 {
+			merged.Extensions = candidate.Files.Extensions
 		}
 		if merged.ExcludeGlobs == nil {
-			merged.ExcludeGlobs = cfg.Files.ExcludeGlobs
+			merged.ExcludeGlobs = candidate.Files.ExcludeGlobs
 		}
-		cfg.Files = merged
-		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
-		if s.d.Files != nil {
-			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
-		}
+		candidate.Files = merged
 	}
 	if req.Playback != nil {
-		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
-		cfg.Playback = *req.Playback
-		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
-		/* Resolver держит свою копию профиля: без этого новый бюджет канала
-		   применялся к решениям о direct/remux/transcode только после перезапуска
-		   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
-		if s.d.Resolver != nil {
-			s.d.Resolver.SetProfile(s.d.TV)
-		}
+		mergePlaybackPatch(&candidate.Playback, *req.Playback)
 	}
 	if req.Log != nil {
-		if req.Log.Level == "" {
-			req.Log.Level = cfg.Log.Level
-		}
-		cfg.Log = *req.Log
+		mergeLogPatch(&candidate.Log, *req.Log)
 	}
-	if err := cfg.SaveLocked(cfg.Path); err != nil {
+	if err := candidate.Validate(); err != nil {
+		s.writeError(w, r, errBadRequest("некорректный конфиг: %v", err))
+		return
+	}
+	candidateTV := s.d.TV
+	if req.Playback != nil {
+		candidateTV.Video.MaxBitrateMbps = config.TVProfileBudget(candidateTV.MaxLinkMbps, candidate.Playback.LinkBudgetPercent)
+	}
+	if err := candidate.SaveLocked(candidate.Path); err != nil {
 		s.writeError(w, r, errInternal(err))
 		return
 	}
+	*cfg = candidate
+	if req.Files != nil && s.d.Files != nil {
+		s.d.Files.SetRoots(candidate.Files.Roots, candidate.Files.ExcludeGlobs, candidate.Files.Extensions)
+	}
+	if req.Playback != nil {
+		s.d.TV = candidateTV
+		if s.d.Resolver != nil {
+			s.d.Resolver.SetProfile(candidateTV)
+		}
+	}
 	if s.d.Log != nil {
 		s.d.Log.Info("конфиг обновлён через API",
-			"files.roots", cfg.Files.Roots, "budgetMbps", s.d.TV.Video.MaxBitrateMbps)
+			"files.roots", candidate.Files.Roots, "budgetMbps", candidateTV.Video.MaxBitrateMbps)
 	}
 	writeJSON(w, http.StatusOK, s.maskedConfig())
+}
+
+func mergePlaybackPatch(dst *config.Playback, patch playbackConfigPatch) {
+	if patch.LinkBudgetPercent != nil {
+		dst.LinkBudgetPercent = *patch.LinkBudgetPercent
+	}
+	if patch.SegmentSec != nil {
+		dst.SegmentSec = 4
+	} // поддерживается только 4 с
+	if patch.PlayTimeoutSec != nil {
+		dst.PlayTimeoutSec = *patch.PlayTimeoutSec
+	}
+	if patch.HLSCacheSegments != nil {
+		dst.HLSCacheSegments = *patch.HLSCacheSegments
+	}
+}
+
+func mergeLogPatch(dst *config.LogCfg, patch logConfigPatch) {
+	if patch.Level != nil {
+		dst.Level = *patch.Level
+	}
+	if patch.Dir != nil {
+		dst.Dir = *patch.Dir
+	}
+	if patch.KeepDays != nil {
+		dst.KeepDays = *patch.KeepDays
+	}
+	if patch.ConnectionsLog != nil {
+		dst.ConnectionsLog = *patch.ConnectionsLog
+	}
 }
 
 // handleDebugMetrics — GET /api/v1/debug/metrics.
