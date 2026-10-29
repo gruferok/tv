@@ -15,6 +15,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -35,13 +36,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			LanIf:      "",
 		},
 	}
-	resp.TorrServer = "down"
 	if s.d.Torrent != nil {
-		if err := s.d.Torrent.Health(ctx); err == nil {
-			resp.TorrServer = "ok"
-		} else if err.Error() != "" {
-			resp.TorrServer = "degraded"
-		}
+		resp.TorrServer = torrentStatus(s.d.Torrent.Health(ctx))
 	} else {
 		resp.TorrServer = "unknown"
 	}
@@ -52,11 +48,27 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		resp.DNS = "disabled"
 	}
 
-	status := http.StatusOK
-	if resp.TorrServer == "down" {
-		status = http.StatusServiceUnavailable
+	/* Всегда 200: /health — это отчёт о состоянии, а не проба живости.
+	   Клиент (client/js/api.js) любая не-2xx превращает в «Связи нет с orc», поэтому
+	   503 при лежащем TorrServer скрывал бы от пользователя полезную картину
+	   «orc ok, торрент-мотор down» и подменял её сетевой ошибкой. */
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// torrentStatus переводит ошибку TorrServer в значение поля torrserver.
+//
+// Раньше условие было `err.Error() != ""` — а у ненулевой ошибки оно истинно
+// всегда, поэтому «down» не выставлялся никогда, и лежащий TorrServer выглядел
+// как «degraded» (жёлтый индикатор вместо красного, находки 2, 7, 10).
+func torrentStatus(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, torrent.ErrNotRunning):
+		return "down"
+	default:
+		return "degraded"
 	}
-	writeJSON(w, status, resp)
 }
 
 // handleTVProfile — GET /api/v1/tv-profile.
