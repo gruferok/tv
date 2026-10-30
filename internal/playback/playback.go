@@ -516,12 +516,22 @@ func (r *Registry) New(s Session) *Session {
 	return &s
 }
 
-// Get возвращает сессию.
+// Get возвращает СНИМОК сессии.
+//
+// Раньше отдавался указатель на живую запись: обработчики читали поля (PositionSec,
+// Dropped, State) без блокировки, пока heartbeat/Update писали их под r.mu — это гонка
+// данных (воспроизводится под -race: TestRegistryGetRace). Снимок разрывает связь:
+// читатель видит согласованный набор полей, а менять состояние можно только через Update,
+// который держит блокировку.
 func (r *Registry) Get(id string) (*Session, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	s, ok := r.sessions[id]
-	return s, ok
+	if !ok {
+		return nil, false
+	}
+	cp := *s
+	return &cp, true
 }
 
 // Update применяет изменения к сессии (позиция/буфер/дропы/состояние).

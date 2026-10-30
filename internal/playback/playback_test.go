@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -117,12 +118,12 @@ func TestStarvingSignal(t *testing.T) {
 		state    string
 		want     bool
 	}{
-		{0, "playing", false},   // данных нет — не голодание
-		{0, "paused", false},    // пауза — не голодание
-		{0, "buffering", true},  // AVPlay сам сказал, что буферизует
-		{12, "playing", false},  // буфер есть
-		{0.5, "playing", true},  // клиент реально измерил «меньше 2 с»
-		{2, "playing", false},   // ровно два — уже не голодание
+		{0, "playing", false},  // данных нет — не голодание
+		{0, "paused", false},   // пауза — не голодание
+		{0, "buffering", true}, // AVPlay сам сказал, что буферизует
+		{12, "playing", false}, // буфер есть
+		{0.5, "playing", true}, // клиент реально измерил «меньше 2 с»
+		{2, "playing", false},  // ровно два — уже не голодание
 	}
 	for _, c := range cases {
 		if got := StarvingSignal(c.buffered, c.state); got != c.want {
@@ -283,4 +284,31 @@ func TestValidSessionID(t *testing.T) {
 			t.Errorf("ValidSessionID(%q) = %v, ожидалось %v", c.id, got, c.want)
 		}
 	}
+}
+
+// TestRegistryGetRace — регресс гонки C24. Get отдаёт снимок, поэтому читатель
+// (heartbeat/статус ТВ) не пересекается с писателем (Update из /progress).
+// На версии с указателем этот тест краснеет под -race: DATA RACE в Registry.Update.
+func TestRegistryGetRace(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_1a2b3c4d"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			reg.Update(s.ID, func(x *Session) { x.PositionSec = float64(i) })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var sink float64
+		for i := 0; i < 2000; i++ {
+			if got, ok := reg.Get(s.ID); ok {
+				sink += got.PositionSec
+			}
+		}
+		_ = sink
+	}()
+	wg.Wait()
 }
