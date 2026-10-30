@@ -85,8 +85,14 @@ def go_parser():
     """Парсер Go (tree-sitter). Кэшируется на процесс."""
     global _go_parser
     if _go_parser is None:
-        from tree_sitter import Language, Parser  # импорт внутри функции: агент без дерева должен работать
-        import tree_sitter_go
+        try:
+            from tree_sitter import Language, Parser
+            import tree_sitter_go
+        except ImportError as exc:  # noqa: BLE001 - сообщение должно объяснять, что установить
+            raise RuntimeError(
+                "нет Python-парсеров Go: установите `pip install -r "
+                "tools/code-review/requirements.txt` (tree_sitter, tree_sitter_go, esprima)"
+            ) from exc
 
         _go_parser = Parser(Language(tree_sitter_go.language()))
     return _go_parser

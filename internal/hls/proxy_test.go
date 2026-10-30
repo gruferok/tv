@@ -2,6 +2,7 @@ package hls
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,7 +72,7 @@ func (e *rawFetchEngine) FetchRaw(_ context.Context, path string) ([]byte, error
 func TestMasterPlaylistPassesTorrentFileID(t *testing.T) {
 	engine := &rawFetchEngine{}
 	p := &Proxy{engine: engine}
-	s := &playback.Session{SourceType: "torrent", Hash: "abc123", FileID: 7}
+	s := &playback.Session{ID: "s_7f3a", SourceType: "torrent", Hash: "abc123", FileID: 7}
 	if _, err := p.MasterPlaylist(context.Background(), s); err != nil {
 		t.Fatalf("MasterPlaylist: %v", err)
 	}
@@ -182,5 +183,49 @@ func TestWithAuthFollowsTokenRotation(t *testing.T) {
 	}
 	if got := p.withAuthAttrs(`#EXT-X-MAP:URI="init.mp4"`); got != `#EXT-X-MAP:URI="init.mp4?token=new"` {
 		t.Fatalf("URI-атрибут после смены токена: %q", got)
+	}
+}
+
+// Stop удаляет каталог сессии через os.RemoveAll. Идентификатор приходит из URL,
+// поэтому всё, что выходит за cacheDir, должно отклоняться ДО работы с диском.
+func TestStopRejectsEscapingSession(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "data", "cache", "hls")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victimDir := filepath.Join(root, "data")
+	victim := filepath.Join(victimDir, "library.db")
+	if err := os.WriteFile(victim, []byte("db"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := New(config.Default(), nil, playback.NewRegistry(nil), nil, nil, cacheDir)
+	for _, session := range []string{"..", "../..", "../../..", "../../../data", "../../data", "s_7f3a/../..", ""} {
+		p.Stop(session)
+		if _, err := os.Stat(victim); err != nil {
+			t.Fatalf("Stop(%q) удалил данные за пределами cacheDir: %v", session, err)
+		}
+	}
+	// Штатная сессия по-прежнему убирает свой каталог.
+	own := filepath.Join(cacheDir, "s_7f3a")
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.Stop("s_7f3a")
+	if _, err := os.Stat(own); !os.IsNotExist(err) {
+		t.Fatalf("каталог штатной сессии не удалён: %v", err)
+	}
+}
+
+func TestStartAndFileRejectInvalidSession(t *testing.T) {
+	p := New(config.Default(), nil, playback.NewRegistry(nil), nil, nil, t.TempDir())
+	if err := p.Start(context.Background(), &playback.Session{ID: "../../evil"}, LocalSource{Path: "x.mkv"}); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("Start с некорректным id = %v, ожидалось ErrInvalidSession", err)
+	}
+	if _, _, err := p.File(context.Background(), &playback.Session{ID: "../x"}, "seg0.ts"); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("File с некорректным id = %v, ожидалось ErrInvalidSession", err)
+	}
+	if _, err := p.MasterPlaylist(context.Background(), &playback.Session{ID: ".."}); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("MasterPlaylist с некорректным id = %v, ожидалось ErrInvalidSession", err)
 	}
 }

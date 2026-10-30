@@ -820,6 +820,30 @@ check('критичные правила (.hidden, спиннер) продуб�
     htmlSrc.indexOf('.spinner-dot') >= 0,
   'без base.css скрытые слои торчат, а спиннер невидим');
 
+/* ---- 9. позиции просмотра: clearResume(key) стирает одну позицию -----------
+   Регрессия (ревью 5/6/10, rev/2.md X-12): clearResume игнорировал аргумент и
+   удалял всю карту позиций — ошибка воспроизведения одного фильма стирала
+   «продолжить» у всех остальных. */
+
+console.log('== позиции просмотра: clearResume(key) ==');
+
+var resumeApp = makeApp({ server: 'http://127.0.0.1:8000' });
+var RS = resumeApp.window.ORC || {};
+check('store доступен для проверки позиций', !!RS.store, 'нет ORC.store');
+if (RS.store) {
+  RS.store.setResume('f:one', 120, 3600);
+  RS.store.setResume('f:two', 300, 5400);
+  RS.store.clearResume('f:one');
+  check('clearResume убрал позицию своего фильма', RS.store.resume('f:one') === null,
+    'позиция: ' + JSON.stringify(RS.store.resume('f:one')));
+  check('clearResume НЕ тронул позиции других фильмов',
+    !!RS.store.resume('f:two') && RS.store.resume('f:two').pos === 300,
+    'позиция: ' + JSON.stringify(RS.store.resume('f:two')));
+  RS.store.clearResume();
+  check('clearResume без ключа ничего не стирает', !!RS.store.resume('f:two'),
+    'позиция: ' + JSON.stringify(RS.store.resume('f:two')));
+}
+
 /* ---- итог (после дренирования промисов) ------------------------------------
    Часть состояний клиент рисует асинхронно (ответ/ошибка /home приходит в
    .then/.catch): синхронно проверить их нельзя, микрозадачи vm-контекста

@@ -253,8 +253,11 @@
     /* ---- торренты ---- */
 
     torrents: function () { return api.get('/api/v1/torrents'); },
-    torrentAdd: function (magnet, savePath) {
-      return api.post('/api/v1/torrents', { magnet: magnet, savePath: savePath || '' }, { retries: 0 });
+    /* Тело — ровно поля AddTorrentRequest (internal/api/dto.go): сервер разбирает
+       JSON с DisallowUnknownFields, и лишнее поле savePath давало 400 на ТВ
+       (ревью 2026-10-29, находка 10/II.3.2). Контракт сверяет check-orc-api.py. */
+    torrentAdd: function (magnet, saveToDB) {
+      return api.post('/api/v1/torrents', { magnet: magnet, saveToDb: saveToDB !== false }, { retries: 0 });
     },
     torrentGet: function (hash) { return api.get('/api/v1/torrents/' + enc(hash)); },
     torrentPreload: function (hash, fileId, seconds) {

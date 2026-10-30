@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	logutil "orc/internal/log"
 )
@@ -265,19 +266,13 @@ func cutText(s string, n int) string {
 	if n <= 0 || len(s) <= n {
 		return s
 	}
+	/* Режем по границе руны: прежняя проверка смотрела только последний байт и
+	   обрывала строку на НАЧАЛЬНОМ байте последовательности. «яяя» (по 2 байта),
+	   n=3 давало "\xd1\x8f\xd1…" — битый UTF-8 в журнале клиента ТВ, из-за
+	   которого морда показывала ромбики вместо сообщения об ошибке. */
 	cut := s[:n]
-	for len(cut) > 0 && !utf8ValidTail(cut) {
+	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return cut + "…"
-}
-
-// utf8ValidTail — вспомогательная проверка для cutText: последний байт не должен
-// быть началом многобайтовой последовательности (иначе строка станет битой).
-func utf8ValidTail(s string) bool {
-	if s == "" {
-		return true
-	}
-	b := s[len(s)-1]
-	return b < 0x80 || b >= 0xC0
 }

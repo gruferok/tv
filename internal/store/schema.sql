@@ -131,6 +131,8 @@ CREATE INDEX IF NOT EXISTS idx_media_source_item      ON media_source(media_item
 CREATE INDEX IF NOT EXISTS idx_media_source_path      ON media_source(path);
 CREATE INDEX IF NOT EXISTS idx_media_source_torrent   ON media_source(torrent_hash, file_index);
 CREATE INDEX IF NOT EXISTS idx_playback_item          ON playback(media_item_id, started_at DESC);
+-- Прогресс ищется по сессии на каждый /progress и heartbeat (ревью 2026-10-29, C10).
+CREATE INDEX IF NOT EXISTS idx_playback_session       ON playback(session);
 CREATE INDEX IF NOT EXISTS idx_net_rule_log_ts        ON net_rule_log(ts);
 CREATE INDEX IF NOT EXISTS idx_net_rule_log_domain    ON net_rule_log(domain);
 CREATE INDEX IF NOT EXISTS idx_job_state              ON job(state);

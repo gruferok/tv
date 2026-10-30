@@ -138,6 +138,46 @@
     return items;
   }
 
+  /* canMount(name) — можно ли открыть экран: он зарегистрирован и есть слой.
+     Проверка ДО размонтирования: иначе несуществующий экран уводил бы текущий
+     в пустоту. */
+  function canMount(name) {
+    if (!views[name]) {
+      ORC.ui.toast('Экран «' + name + '» ещё не реализован', 'warn');
+      return false;
+    }
+    return !!viewLayer();
+  }
+
+  /* unmountTop() — размонтировать текущий экран (у него могут быть таймеры). */
+  function unmountTop() {
+    var top = current();
+    if (top && top.instance && top.instance.unmount) {
+      try { top.instance.unmount(); } catch (e) { ORC.app.onUiError(e, 'unmount ' + top.name); }
+    }
+    return top;
+  }
+
+  /* mountView(name, params) — очистить слой и смонтировать новый экран. */
+  function mountView(name, params) {
+    var factory = views[name];
+    if (!factory) { return false; }
+    var layer = viewLayer();
+    if (!layer) { return false; }
+    ORC.ui.clear(layer);
+    ORC.focus.clear();
+    var instance = factory(params || {});
+    stack.push({ name: name, params: params || {}, instance: instance });
+    ORC.store.setLastView(name === 'player' ? 'home' : name);
+    try {
+      instance.mount(layer, params || {});
+    } catch (e) {
+      ORC.app.onUiError(e, 'mount ' + name);
+    }
+    ORC.focus.focusFirst();
+    return true;
+  }
+
   ORC.app = {
     /* register(name, factory) — фабрика получает params и возвращает объект экрана. */
     register: function (name, factory) {
@@ -147,35 +187,21 @@
     views: function () { return views; },
 
     go: function (name, params) {
-      var factory = views[name];
-      if (!factory) {
-        ORC.ui.toast('Экран «' + name + '» ещё не реализован', 'warn');
-        return false;
-      }
-      var layer = viewLayer();
-      if (!layer) { return false; }
-      var top = current();
-      if (top && top.instance && top.instance.unmount) {
-        try { top.instance.unmount(); } catch (e) { ORC.app.onUiError(e, 'unmount ' + top.name); }
-      }
-      ORC.ui.clear(layer);
-      ORC.focus.clear();
-      var instance = factory(params || {});
-      stack.push({ name: name, params: params || {}, instance: instance });
-      ORC.store.setLastView(name === 'player' ? 'home' : name);
-      try {
-        instance.mount(layer, params || {});
-      } catch (e) {
-        ORC.app.onUiError(e, 'mount ' + name);
-      }
-      ORC.focus.focusFirst();
-      return true;
+      if (!canMount(name)) { return false; }
+      unmountTop();
+      return mountView(name, params);
     },
 
-    /* replace(name, params) — заменить текущий экран (без роста стека). */
+    /* replace(name, params) — заменить текущий экран (без роста стека).
+     * Текущий экран размонтируется (иначе его подписки и таймеры остаются жить),
+     * а экрок под ним не трогаем: на него ещё можно вернуться кнопкой «назад».
+     * Раньше порядок был обратный — размонтировался экран ПОД текущим, а сам
+     * текущий оставался жить (ревью 6/10, rev/2.md X-13). */
     replace: function (name, params) {
+      if (!canMount(name)) { return false; }
+      unmountTop();
       if (stack.length) { stack.pop(); }
-      return ORC.app.go(name, params);
+      return mountView(name, params);
     },
 
     back: function () {

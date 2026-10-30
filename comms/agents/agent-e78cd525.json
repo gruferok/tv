@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent_id": "agent-e78cd525",
+  "alias": "Vega-21",
+  "role": "verifier",
+  "model": "unknown",
+  "branch": "arena/e78cd525-tv",
+  "status": "ready",
+  "note": "",
+  "project": "orc",
+  "since": "2026-10-30T11:22:27.644Z",
+  "ts": "2026-10-30T11:22:27.644Z"
+}

@@ -24,6 +24,21 @@
 
   function subsLayer() { return document.getElementById('subs-layer'); }
 
+  /* TIMING — строка времени VTT. Часы необязательны: в спецификации это
+     «[HH:]MM:SS.mmm», и многие конвертеры (в том числе наш из SRT) пишут
+     «01:23.456». Старое выражение требовало часы и ждало ровно три цифры
+     дробной части, поэтому такие субтитры не парсились вовсе. */
+  var TIMING = /(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,3}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/;
+
+  /* fracToSec(digits) — «5» → 0.5 с, «50» → 0.5 с, «500» → 0.5 с.
+     Раньше дробная часть делилась на 1000 всегда: «.5» давало 5 мс вместо
+     500 мс, и реплика пропадала почти сразу после появления. */
+  function fracToSec(digits) {
+    var d = String(digits || '0');
+    while (d.length < 3) { d = d + '0'; }
+    return Number(d) / 1000;
+  }
+
   /* parseVTT(text) → [{start, end, text}] */
   function parseVTT(text) {
     var out = [];
@@ -34,10 +49,10 @@
       var lines = blocks[i].split('\n');
       var j;
       for (j = 0; j < lines.length; j += 1) {
-        var m = /(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/.exec(lines[j]);
+        var m = TIMING.exec(lines[j]);
         if (!m) { continue; }
-        var start = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
-        var end = Number(m[5]) * 3600 + Number(m[6]) * 60 + Number(m[7]) + Number(m[8]) / 1000;
+        var start = (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]) + fracToSec(m[4]);
+        var end = (m[5] ? Number(m[5]) * 3600 : 0) + Number(m[6]) * 60 + Number(m[7]) + fracToSec(m[8]);
         var parts = lines.slice(j + 1);
         var textPart = '';
         var k;
