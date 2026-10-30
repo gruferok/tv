@@ -17,6 +17,8 @@ package tvlink
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -155,6 +157,8 @@ type Hub struct {
 
 	mu          sync.Mutex
 	seq         int64
+	delivered   int64 // наибольший seq, реально отданный приложению
+	epoch       string
 	queue       []Command
 	state       State
 	hasState    bool
@@ -170,7 +174,31 @@ func New(lg *log.Logger, ttl time.Duration, max int) *Hub {
 	if max <= 0 {
 		max = 200
 	}
-	return &Hub{lg: lg, ttl: ttl, max: max, changed: make(chan struct{})}
+	return &Hub{lg: lg, ttl: ttl, max: max, epoch: newEpoch(), changed: make(chan struct{})}
+}
+
+/*
+newEpoch — метка «жизни» очереди: своя у каждого запуска orc.
+
+	Seq живёт только в памяти, поэтому после перезапуска счётчик начинается с
+	нуля, а приложение на ТВ присылает since=<старый N> и ждёт номеров больше N —
+	то есть не получает НИ ОДНОЙ команды, хотя /tv/state работает. Человек видит
+	«панель не управляет ТВ». Эпоха позволяет и серверу, и клиенту заметить
+	подмену счётчика, а не гадать.
+*/
+func newEpoch() string {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
+}
+
+// Epoch — метка текущей жизни очереди (меняется при каждом запуске orc).
+func (h *Hub) Epoch() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epoch
 }
 
 // PushKey — команда класса «ввод» (панель = второй пульт).
@@ -260,8 +288,17 @@ func (h *Hub) Wait(ctx context.Context, since int64, timeout time.Duration) ([]C
 	deadline := time.Now().Add(timeout)
 	for {
 		h.mu.Lock()
+		// since впереди нашего счётчика — очередь пережила перезапуск orc и
+		// номера начались заново. Без этого приложение не получило бы ни одной
+		// команды до собственного перезапуска (находка 34).
+		if since > h.seq {
+			since = 0
+		}
 		cmds := h.sinceLocked(since)
 		ch := h.changed
+		if len(cmds) > 0 && cmds[len(cmds)-1].Seq > h.delivered {
+			h.delivered = cmds[len(cmds)-1].Seq
+		}
 		h.mu.Unlock()
 		if len(cmds) > 0 {
 			return cmds, nil
@@ -343,8 +380,11 @@ func (h *Hub) Stats() Stats {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return Stats{
-		Queued:       len(h.queue),
-		DeliveredSeq: h.seq,
+		Queued: len(h.queue),
+		// DeliveredSeq раньше равнялся Total, поэтому по статистике нельзя было
+		// понять, дошла ли команда до ТВ (находка 35). Теперь это последний
+		// выданный номер: total-delivered = сколько ещё не забрано приложением.
+		DeliveredSeq: h.delivered,
 		Total:        h.seq,
 		LastStateAt:  h.lastStateAt,
 		Stale:        !h.hasState || time.Since(h.lastStateAt) > StaleAfter,

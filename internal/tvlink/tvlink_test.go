@@ -121,3 +121,66 @@ func TestStateStale(t *testing.T) {
 		t.Fatalf("позиция в списке = %d/%d, ожидалось 3/20", st.UI.ListIndex+1, st.UI.ListTotal)
 	}
 }
+
+// TestWaitSinceAheadAfterRestart — после перезапуска orc счётчик seq начинается
+// заново, а приложение на ТВ присылает since=<старый N> и ждёт номеров больше N.
+// Без нормализации оно не получало НИ ОДНОЙ команды до собственного перезапуска:
+// человек видел «панель не управляет ТВ», хотя /tv/state работал (находка 34).
+func TestWaitSinceAheadAfterRestart(t *testing.T) {
+	h := New(nil, time.Minute, 10)
+	cmd, err := h.PushKey("left", 0)
+	if err != nil {
+		t.Fatalf("PushKey: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	got, err := h.Wait(ctx, cmd.Seq+500, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if len(got) != 1 || got[0].Seq != cmd.Seq {
+		t.Fatalf("since впереди счётчика: получено %+v, ожидалась команда seq=%d", got, cmd.Seq)
+	}
+	// Законный since по-прежнему отсекает уже полученное.
+	got, err = h.Wait(ctx, cmd.Seq, 50*time.Millisecond)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("since=%d: получено %+v, %v; ожидалась пустая пачка", cmd.Seq, got, err)
+	}
+}
+
+// TestEpochIdentifiesRun — эпоха своя у каждого запуска очереди и не пустая:
+// по ней клиент отличает «команд не было» от «счётчик перезапустился».
+func TestEpochIdentifiesRun(t *testing.T) {
+	a, b := New(nil, time.Minute, 10), New(nil, time.Minute, 10)
+	if a.Epoch() == "" {
+		t.Fatal("эпоха пустая — клиенту нечем заметить перезапуск")
+	}
+	if a.Epoch() == b.Epoch() {
+		t.Fatalf("два запуска дали одинаковую эпоху %q", a.Epoch())
+	}
+	if len(a.Epoch()) != 8 {
+		t.Errorf("эпоха %q: ожидалось 8 hex-символов", a.Epoch())
+	}
+}
+
+// TestStatsDistinguishesDelivered — DeliveredSeq должен отличаться от Total,
+// пока команда не забрана: раньше оба равнялись h.seq, и метрика не отвечала
+// на вопрос «дошло ли до ТВ» (находка 35).
+func TestStatsDistinguishesDelivered(t *testing.T) {
+	h := New(nil, time.Minute, 10)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if _, err := h.PushKey("up", 0); err != nil {
+			t.Fatalf("PushKey: %v", err)
+		}
+	}
+	if st := h.Stats(); st.DeliveredSeq != 0 || st.Total != 3 {
+		t.Fatalf("до выдачи: delivered=%d total=%d, ожидалось 0/3", st.DeliveredSeq, st.Total)
+	}
+	if _, err := h.Wait(ctx, 0, 50*time.Millisecond); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if st := h.Stats(); st.DeliveredSeq != 3 || st.Total != 3 {
+		t.Fatalf("после выдачи: delivered=%d total=%d, ожидалось 3/3", st.DeliveredSeq, st.Total)
+	}
+}

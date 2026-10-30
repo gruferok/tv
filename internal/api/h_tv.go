@@ -87,7 +87,12 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "seq": lastSeq(cmds)})
+	// epoch — метка жизни очереди: при смене счётчик seq начался заново, и
+	// приложение обязано вести отсчёт с нуля, а не ждать номера больше старого
+	// (иначе после перезапуска orc панель «не управляет ТВ», находка 34).
+	writeJSON(w, http.StatusOK, map[string]any{
+		"commands": cmds, "seq": lastSeq(cmds), "epoch": s.d.Link.Epoch(),
+	})
 }
 
 // handleTVCommandsPost — POST /api/v1/tv/commands: панель (или телефон) шлёт команду.
