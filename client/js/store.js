@@ -269,7 +269,21 @@
       return writeJSON(KEYS.RESUME, all);
     },
 
-    clearResume: function () { ORC.store.del(KEYS.RESUME); },
+    /* clearResume(mediaId) — забыть позицию ОДНОГО фильма.
+       Раньше функция игнорировала аргумент и удаляла всю карту «продолжить»:
+       досмотрев один фильм (или закрыв его на 95%), человек терял позиции всех
+       остальных — «Продолжить» на «Главной» обнулялся целиком. Полный сброс —
+       отдельная явная функция clearAllResume(). */
+    clearResume: function (mediaId) {
+      if (!mediaId) { return; }
+      var all = readJSON(KEYS.RESUME, {});
+      if (!all || !all.hasOwnProperty(mediaId)) { return; }
+      delete all[mediaId];
+      return writeJSON(KEYS.RESUME, all);
+    },
+
+    /* clearAllResume() — стереть все позиции (сброс настроек приложения). */
+    clearAllResume: function () { ORC.store.del(KEYS.RESUME); },
 
     /* ---- кэш постеров ---- */
 

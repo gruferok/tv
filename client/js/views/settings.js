@@ -170,7 +170,7 @@
             ORC.ui.confirm('Сброс настроек', 'Удалить адрес сервера, токен и все настройки на ТВ?', function () {
               ORC.store.del(ORC.store.KEYS.SERVER);
               ORC.store.del(ORC.store.KEYS.SETTINGS);
-              ORC.store.del(ORC.store.KEYS.RESUME);
+              ORC.store.clearAllResume();
               ORC.theme.applyFromSettings(ORC.store.settings());
               ORC.ui.toast('Настройки сброшены — укажите адрес и токен заново', 'warn', 6000);
               render(document.getElementById('layer-view'));

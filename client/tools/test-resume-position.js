@@ -7,7 +7,9 @@
       в один и возвращало человека на 40-ю минуту;
    3) startPositionSec: 900 — играем ровно с 900;
    4) restart: true — старт с нуля И забытая позиция именно этого фильма;
-   5) позиция меньше 5 секунд не берётся — возвращаться на 3-й секунде незачем.
+   5) позиция меньше 5 секунд не берётся — возвращаться на 3-й секунде незачем;
+   6) store.clearResume(id) удаляет одну запись, clearAllResume() — все,
+      clearResume() без id не стирает ничего (находка 13).
 
    Запуск: node client/tools/test-resume-position.js
  */
@@ -168,6 +170,27 @@ function scenario(label, setup, opts, expectStart) {
 
 var chain = Promise.resolve();
 
+/* ---- п.17: точечная очистка позиции ---- */
+chain = chain.then(function () {
+  ORCout.store.clearAllResume();
+  ORCout.store.setResume(resumeKey, 1200, 5400);
+  ORCout.store.setResume(otherKey, 300, 5400);
+  check('clearResume(id) не трогает чужие позиции', function () {
+    ORCout.store.clearResume(resumeKey);
+    assert.strictEqual(ORCout.store.resume(resumeKey), null, 'позиция фильма не удалена');
+    assert.ok(ORCout.store.resume(otherKey), 'позиция другого фильма стёрта вместе с ним');
+  });
+  check('clearResume() без id ничего не стирает', function () {
+    ORCout.store.clearResume();
+    assert.ok(ORCout.store.resume(otherKey), 'вызов без аргумента снёс всю карту');
+  });
+  check('clearAllResume() стирает все позиции (сброс настроек)', function () {
+    ORCout.store.clearAllResume();
+    assert.strictEqual(ORCout.store.resume(resumeKey), null);
+    assert.strictEqual(ORCout.store.resume(otherKey), null);
+  });
+});
+
 /* ---- п.16: 0 ≠ «не передано» ---- */
 chain = chain.then(function () {
   return scenario('без startPositionSec', function () {
@@ -197,7 +220,7 @@ chain = chain.then(function () {
     ORCout.store.setResume(resumeKey, 3, 5400);
   }, { title: 'Фильм' }, 0);
 }).then(function () {
-  console.log('Позиция возобновления: 0 ≠ «не передано» — 5 сценариев пройдены');
+  console.log('Позиция возобновления: 0 ≠ «не передано», точечный clearResume — 9 проверок пройдены');
 }, function (err) {
   console.error('ПРОВАЛ: ' + (err && err.stack || err));
   process.exit(1);
