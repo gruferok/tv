@@ -56,6 +56,11 @@
 
 ## 3. Гейты (пятнадцать): запускать после каждой правки
 
+Парсеры для гейтов 2 и 13 — это инструменты проверки, а не зависимости проекта:
+`python3 -m pip install -r tools/code-review/requirements.txt` (tree_sitter,
+tree_sitter_go, esprima). Без них агенты C02/C03/C07/C15 и `check-gotests.py`
+падают, и `runner.py` обязан показать ❌ и вернуть код 1.
+
 ```bash
 # 1) ревью документации и структуры (12 агентов, ~3 с)
 python3 tools/review/runner.py

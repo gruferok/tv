@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,4 +97,112 @@ type nullReporter struct{ calls []progressCall }
 
 func (n *nullReporter) Progress(p float64, msg string) {
 	n.calls = append(n.calls, progressCall{p: p, msg: msg})
+}
+
+// C20: Submit после Stop раньше слал в закрытый канал → паника
+// «send on closed channel» роняла весь orc. Теперь задача помечается failed,
+// а id всё равно возвращается клиенту.
+func TestSubmitAfterStopDoesNotPanic(t *testing.T) {
+	m := NewManager(nil, nil, 1)
+	m.Start(context.Background())
+	m.Stop()
+
+	id := "" // паника уронила бы тест целиком
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("Submit после Stop паникует: %v", r)
+			}
+		}()
+		id = m.Submit("scan", func(ctx context.Context, r Reporter) (any, error) { return nil, nil })
+	}()
+	if id == "" {
+		t.Fatal("Submit после Stop не вернул id")
+	}
+	job, ok := m.Get(id)
+	if !ok {
+		t.Fatalf("задача %s не найдена", id)
+	}
+	if job.State != "failed" {
+		t.Fatalf("состояние %q, ожидалось failed", job.State)
+	}
+	// Повторный Stop не должен паниковать.
+	m.Stop()
+}
+
+// C20: задача, стоящая в очереди на момент Stop, не должна выполняться —
+// иначе «скан» продолжал работать после остановки orc.
+func TestQueuedTaskCancelledOnStop(t *testing.T) {
+	m := NewManager(nil, nil, 1)
+	m.Start(context.Background())
+	block := make(chan struct{})
+	started := make(chan struct{})
+	first := m.Submit("slow", func(ctx context.Context, r Reporter) (any, error) {
+		close(started)
+		<-block
+		return nil, nil
+	})
+	<-started
+
+	ran := int32(0)
+	second := m.Submit("scan", func(ctx context.Context, r Reporter) (any, error) {
+		atomic.AddInt32(&ran, 1)
+		return nil, nil
+	})
+	close(block)
+	m.Stop()
+
+	if got := atomic.LoadInt32(&ran); got != 0 {
+		t.Fatalf("задача из очереди выполнилась после Stop (%d запусков)", got)
+	}
+	job, ok := m.Get(second)
+	if !ok {
+		t.Fatalf("задача %s потеряна", second)
+	}
+	if job.State != "cancelled" {
+		t.Fatalf("состояние %q, ожидалось cancelled", job.State)
+	}
+	if j, _ := m.Get(first); j.State != "done" {
+		t.Fatalf("текущая задача должна была завершиться: %q", j.State)
+	}
+}
+
+// C20: карта завершённых задач ограничена (maxFinished), память не растёт вечно.
+func TestFinishedTasksArePruned(t *testing.T) {
+	m := NewManager(nil, nil, 2)
+	m.Start(context.Background())
+	/* Пачками: очередь вмещает 64 задачи, и Submit вне пачки честно отвечает
+	   «переполнено» — для проверки ужатия нужны реально выполненные задачи. */
+	const batch = 50
+	const total = maxFinished * 3
+	for submitted := 0; submitted < total; submitted += batch {
+		done := make(chan struct{}, batch)
+		for i := 0; i < batch; i++ {
+			m.Submit("noop", func(ctx context.Context, r Reporter) (any, error) {
+				done <- struct{}{}
+				return nil, nil
+			})
+		}
+		for i := 0; i < batch; i++ {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("пачка %d: выполнено только %d из %d", submitted/batch, i, batch)
+			}
+		}
+	}
+	m.Stop()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		m.mu.RLock()
+		n := len(m.tasks)
+		m.mu.RUnlock()
+		if n <= maxFinished {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("в памяти %d задач, предел %d", n, maxFinished)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

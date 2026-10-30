@@ -21,8 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +36,18 @@ import (
 const (
 	dialTimeout = 5 * time.Second
 	ioTimeout   = 10 * time.Second
-	// keyGap — минимальная пауза между ключами: ТВ не любит очередь нажатий.
-	keyGap = 120 * time.Millisecond
+	// KeyGap — минимальная пауза между ключами: ТВ не любит очередь нажатий.
+	KeyGap = 120 * time.Millisecond
+)
+
+// Ограничения входа пульта: панель — LAN-инструмент за токеном, но принимать
+// «нажми 100 000 раз» или `javascript:`-адрес от неё незачем (C19).
+const (
+	// MaxKeyTimes — предел нажатий за один запрос: 20 кликов по 120 мс — это
+	// 2,4 с, а 20 удержаний по 700 мс уже упираются в 15-секундный контекст.
+	MaxKeyTimes = 20
+	// maxBrowserURLLen — предел длины адреса для браузера ТВ.
+	maxBrowserURLLen = 2048
 )
 
 // ErrNotConfigured — ТВ не описан в конфиге (tv.ip пуст): команды уровня ТВ недоступны.
@@ -122,7 +132,7 @@ func (c *Client) SetToken(token string) {
 // KeyDelay — пауза между ключами из конфига (ТВ теряет нажатия при нулевой задержке).
 func (c *Client) KeyDelay() time.Duration {
 	if c == nil || c.cfg.KeyDelayMs <= 0 {
-		return keyGap
+		return KeyGap
 	}
 	return time.Duration(c.cfg.KeyDelayMs) * time.Millisecond
 }
@@ -253,15 +263,28 @@ func (c *Client) captureToken(reply map[string]any) {
 
 // Key отправляет ключ пульта times раз (удержание = Press → пауза → Release).
 func (c *Client) Key(ctx context.Context, key Key, times int, hold time.Duration) error {
+	return c.KeyCtx(ctx, key, times, hold)
+}
+
+// ClampKeyTimes приводит число нажатий к допустимому: 0 и отрицательные — одно
+// нажатие, больше MaxKeyTimes — MaxKeyTimes. Вынесено отдельно, чтобы API могло
+// сказать клиенту «столько не жми», а не молча урезать (C19).
+func ClampKeyTimes(times int) int {
+	if times <= 0 {
+		return 1
+	}
+	if times > MaxKeyTimes {
+		return MaxKeyTimes
+	}
+	return times
+}
+
+// KeyCtx — Key с общим клэмпом; удержание тоже уважает KeyGap между повторами.
+func (c *Client) KeyCtx(ctx context.Context, key Key, times int, hold time.Duration) error {
 	if !c.Configured() {
 		return ErrNotConfigured
 	}
-	if times <= 0 {
-		times = 1
-	}
-	if times > 20 {
-		times = 20 // защита от зацикленной панели
-	}
+	times = ClampKeyTimes(times)
 	for i := 0; i < times; i++ {
 		if hold > 0 {
 			if err := c.keyCmd(ctx, "Press", key); err != nil {
@@ -275,16 +298,21 @@ func (c *Client) Key(ctx context.Context, key Key, times int, hold time.Duration
 			if err := c.keyCmd(ctx, "Release", key); err != nil {
 				return err
 			}
+			/* Пауза и между удержаниями: без неё 20 «длинных нажатий» идут
+			   вплотную, и ТВ теряет часть (та же причина, что и KeyGap). */
+			if i+1 < times {
+				if err := sleepCtx(ctx, c.KeyDelay()); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err := c.keyCmd(ctx, "Click", key); err != nil {
 			return err
 		}
 		if i+1 < times {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(c.KeyDelay()):
+			if err := sleepCtx(ctx, c.KeyDelay()); err != nil {
+				return err
 			}
 		}
 	}
@@ -310,13 +338,14 @@ func (c *Client) LaunchApp(ctx context.Context, appID string) error {
 	if !c.Configured() {
 		return ErrNotConfigured
 	}
-	if strings.TrimSpace(appID) == "" {
-		return fmt.Errorf("%w: не указан appId приложения ТВ", ErrBadInput)
+	appID, err := NormalizeAppID(appID)
+	if err != nil {
+		return err
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost,
-		c.baseURL()+"applications/"+appID, nil)
+		c.baseURL()+"applications/"+url.PathEscape(appID), nil)
 	if err != nil {
 		return err
 	}
@@ -339,15 +368,10 @@ func (c *Client) OpenURL(ctx context.Context, rawURL string) error {
 	if !c.Configured() {
 		return ErrNotConfigured
 	}
-	u := strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-		u = "http://" + u
+	u, err := NormalizeBrowserURL(rawURL)
+	if err != nil {
+		return err
 	}
-	parsed, err := url.Parse(u)
-	if err != nil || parsed.Host == "" {
-		return fmt.Errorf("%w: %q не похож на адрес страницы", ErrBadInput, rawURL)
-	}
-	u = parsed.String()
 	err = c.send(ctx, map[string]any{
 		"method": "ms.channel.emit",
 		"params": map[string]any{
@@ -367,6 +391,101 @@ func (c *Client) OpenURL(ctx context.Context, rawURL string) error {
 		c.lg.Info("ТВ: адрес отправлен в браузер ТВ", "tv", c.cfg.IP, "url", u)
 	}
 	return nil
+}
+
+// NormalizeBrowserURL проверяет и нормализует адрес для браузера ТВ.
+//
+// Разрешены только http и https: `file:`, `javascript:`, `data:` и прочие схемы
+// браузер ТВ исполнил бы в своём контексте, а панель — не тот источник, которому
+// это можно доверять (C19). Адрес без схемы считается http (как в панели).
+func NormalizeBrowserURL(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return "", fmt.Errorf("%w: пустой адрес страницы", ErrBadInput)
+	}
+	if len(u) > maxBrowserURLLen {
+		return "", fmt.Errorf("%w: адрес длиннее %d символов", ErrBadInput, maxBrowserURLLen)
+	}
+	for _, r := range u {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%w: в адресе управляющий символ", ErrBadInput)
+		}
+	}
+	if !hasExplicitScheme(u) {
+		/* Адрес без схемы (в т. ч. host:port/путь) считаем http — как панель. */
+		u = "http://" + u
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return "", fmt.Errorf("%w: %q не похож на адрес страницы", ErrBadInput, raw)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("%w: схема %q не разрешена (только http/https)", ErrBadInput, parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return "", fmt.Errorf("%w: в адресе нет хоста", ErrBadInput)
+	}
+	parsed.Scheme = scheme
+	return parsed.String(), nil
+}
+
+// hasExplicitScheme отличает «javascript:alert(1)» (схема есть) от
+// «example.com:8000/page» (это host:port без схемы). url.Parse сам такую
+// разницу не видит: «example.com» для него — схема.
+func hasExplicitScheme(u string) bool {
+	if i := strings.Index(u, "://"); i > 0 {
+		return true
+	}
+	j := strings.Index(u, ":")
+	if j <= 0 {
+		return false
+	}
+	rest := u[j+1:]
+	k := 0
+	for k < len(rest) && rest[k] >= '0' && rest[k] <= '9' {
+		k++
+	}
+	// «example.com:8000», «example.com:8000/путь» — порт, а не схема.
+	if k > 0 && (k == len(rest) || rest[k] == '/' || rest[k] == '?' || rest[k] == '#') {
+		return false
+	}
+	return true
+}
+
+// NormalizeAppID проверяет appId приложения ТВ. Пустой, с «..» или с
+// разделителями пути — это уже не appId, а попытка увести REST-запрос на
+// другой маршрут ТВ (C19).
+func NormalizeAppID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", fmt.Errorf("%w: не указан appId приложения ТВ", ErrBadInput)
+	}
+	if len(id) > 128 {
+		return "", fmt.Errorf("%w: appId длиннее 128 символов", ErrBadInput)
+	}
+	if strings.Contains(id, "..") {
+		return "", fmt.Errorf("%w: appId не должен содержать «..»", ErrBadInput)
+	}
+	for _, r := range id {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' {
+			return "", fmt.Errorf("%w: недопустимый символ %q в appId", ErrBadInput, r)
+		}
+	}
+	return id, nil
+}
+
+// sleepCtx — пауза с уважением к отмене контекста.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // Info — device-info ТВ (модель, прошивка, разрешение) для диагностики.

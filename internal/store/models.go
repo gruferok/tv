@@ -69,7 +69,10 @@ type Playback struct {
 	Session       string
 	Mode          string
 	StartedAt     time.Time
-	EndedAt       time.Time
+	/* EndedAt — nil, пока сессия открыта. Указатель, а не time.Time: нулевое
+	   время в JSON с omitempty всё равно сериализуется («0001-01-01…»), и
+	   клиент считал открытую сессию закрытой (ревью 2026-10-29, C17). */
+	EndedAt       *time.Time
 	PositionSec   float64
 	DurationSec   float64
 	DroppedFrames int

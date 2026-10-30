@@ -154,7 +154,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 
 | Что | Периодичность | Как |
 |---|---|---|
-| Бэкап `config\` и `data\library.db` | раз в неделю / перед обновлением | `tools\backup.ps1` (zip в `D:\Backups\tv-<дата>.zip`) |
+| Бэкап `config\` и `data\library.db` | раз в неделю / перед обновлением | `tools\backup.ps1` (zip в `D:\Backups\tv-<дата>.zip`; снимок БД — `VACUUM INTO`, архив сначала собирается во временный файл и проверяется) |
 | Очистка кэша HLS/постеров/лог | автоматически (14 дней) | «Настройки → Обслуживание → Очистить сейчас» |
 | Проверка версии TorrServer | при каждом апдейте сервера | `/health` покажет рассинхрон версии |
 | Прогон `tools\net-check.ps1` | раз в неделю | проверяет Forwarding, DNS, правила, утечки |

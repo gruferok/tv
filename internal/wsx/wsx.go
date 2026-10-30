@@ -7,7 +7,9 @@
 //
 // Реализовано ровно то, что нужно этим протоколам: текстовые кадры с JSON,
 // маскирование клиентских кадров, ответы на ping, закрытие по таймауту.
-// Бинарные кадры и фрагментация произвольного размера не поддерживаются.
+// Бинарные кадры и фрагментация произвольного размера не поддерживаются;
+// суммарное сообщение ограничено (maxMessage), а серверный кадр с маской
+// считается нарушением протокола.
 package wsx
 
 import (
@@ -36,6 +38,14 @@ var wsGUID = []byte("258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
 // maxFrame — предохранитель: кадр больше этого считаем ошибкой протокола
 // (ответы ТВ и CDP измеряются килобайтами).
 const maxFrame = 16 << 20
+
+// maxMessage — предел СУММАРНОГО сообщения из фрагментов. Раньше ограничение
+// было только на кадр: сервер мог прислать 16 МиБ + 16 МиБ + … фрагментами, и
+// buf рос без границы (ревью 2026-10-29, C22).
+const maxMessage = 16 << 20
+
+// maxControlPayload — RFC 6455 §5.5: управляющий кадр ≤ 125 байт и не дробится.
+const maxControlPayload = 125
 
 // writeTimeout — ограничение на одну запись кадра (снимается после записи,
 // см. writeFrame: net.Conn понимает только абсолютные дедлайны).
@@ -316,18 +326,22 @@ func (c *Conn) readMessage() (byte, []byte, error) {
 		if length < 0 || length > maxFrame {
 			return 0, nil, fmt.Errorf("wsx: кадр %d байт вне допустимого размера", length)
 		}
+		/* Маска в протоколе идёт СРАЗУ после длины, ДО payload (RFC 6455 §5.2),
+		   а серверные кадры маской не закрываются вовсе (§5.1: клиент маскирует,
+		   сервер — нет). Раньше код читал payload, затем «маску» — то есть
+		   сдвигал разбор на 4 байта на любом кадре с флагом mask и получал мусор
+		   вместо данных. Теперь такой кадр — явная ошибка протокола, без
+		   чтения вслепую (ревью 2026-10-29, C22). */
+		if masked {
+			return 0, nil, fmt.Errorf("wsx: серверный кадр с маской — нарушение RFC 6455 §5.1")
+		}
+		if (opcode == 0x8 || opcode == 0x9 || opcode == 0xa) && (length > maxControlPayload || !fin) {
+			return 0, nil, fmt.Errorf("wsx: управляющий кадр opcode 0x%x длиной %d (допустимо ≤ %d и без фрагментации)",
+				opcode, length, maxControlPayload)
+		}
 		payload := make([]byte, length)
 		if _, err := io.ReadFull(c.br, payload); err != nil {
 			return 0, nil, fmt.Errorf("wsx: чтение данных кадра: %w", err)
-		}
-		if masked { // серверные кадры маской не закрываются, но на всякий случай поддержим
-			var mask [4]byte
-			if _, err := io.ReadFull(c.br, mask[:]); err != nil {
-				return 0, nil, fmt.Errorf("wsx: чтение маски кадра: %w", err)
-			}
-			for i := range payload {
-				payload[i] ^= mask[i%4]
-			}
 		}
 
 		switch opcode {
@@ -342,6 +356,9 @@ func (c *Conn) readMessage() (byte, []byte, error) {
 		case 0xa: // pong — игнорируем
 			continue
 		case 0x0: // продолжение
+			if len(buf)+len(payload) > maxMessage {
+				return 0, nil, fmt.Errorf("wsx: сообщение больше %d байт — отказ", maxMessage)
+			}
 			buf = append(buf, payload...)
 			if !fin {
 				continue

@@ -179,7 +179,8 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 		return map[string]any{
 			"files": res.Files, "dirs": res.Dirs, "skipped": res.Skipped,
 			"unchanged": res.Unchanged, "items": res.Items, "sources": res.Sources,
-			"roots": res.Roots, "warnings": res.Warnings, "mode": mode,
+			"missing": res.Missing,
+			"roots":   res.Roots, "warnings": res.Warnings, "mode": mode,
 		}, nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"jobId": jobID})
@@ -375,6 +376,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			MediaID: mediaID, SourceID: sourceID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
+			MaxHeight: plan.MaxHeight, MaxBitrateKbps: plan.MaxBitrateKbps, HDRToSDR: plan.HDRToSDR,
 		})
 		// Греем начало файла в моторе (preload уходит в фон внутри клиента):
 		// без читателя поднятая раздача куски не тянет, и старт упирался в
@@ -421,6 +423,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, err)
 			return
 		}
+		// Актуальные roots проверяются ДО планирования и запуска: путь из БД мог
+		// остаться с прошлой конфигурации, и тогда direct/remux/transcode читали
+		// файл вне разрешённых папок (ревью 2026-10-29, C03). Allowed раскрывает
+		// symlink/junction, поэтому ссылка внутри корня наружу тоже отклоняется.
+		if s.d.Files != nil && !s.d.Files.Allowed(src.Path) {
+			s.writeError(w, r, fsmedia.ErrOutsideRoots)
+			return
+		}
 		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
 		if err != nil {
 			s.writeError(w, r, err)
@@ -441,6 +451,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
+			MaxHeight: plan.MaxHeight, MaxBitrateKbps: plan.MaxBitrateKbps, HDRToSDR: plan.HDRToSDR,
 		})
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
@@ -507,6 +518,10 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := r.PathValue("session")
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	file := r.PathValue("file")
 	session, ok := s.d.Registry.Get(sessionID)
 	if !ok {
@@ -522,7 +537,9 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		body, err = s.d.HLS.MasterPlaylist(r.Context(), session)
 		contentType = "application/vnd.apple.mpegurl"
 	} else {
-		body, contentType, err = s.d.HLS.File(r.Context(), session, file)
+		// Query upstream сохраняем (TorrServer: video.m3u8?audio=2), свой token
+		// прокси вырежет сам.
+		body, contentType, err = s.d.HLS.FileRequest(r.Context(), session, file, r.URL.RawQuery)
 	}
 	if err != nil {
 		s.writeError(w, r, err)
@@ -577,6 +594,10 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 // handleHeartbeat — POST /api/v1/play/{session}/heartbeat
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req HeartbeatRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -645,6 +666,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 // handlePlayStop — POST /api/v1/play/{session}/stop
 func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	// Идентификатор приходит из URL и уходит в HLS.Stop → os.RemoveAll(cache/<id>).
+	// Без проверки формата "../../data" (через %2F) удалял каталог данных orc.
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req StopRequest
 	if r.ContentLength > 0 {
 		if err := decodeBody(w, r, &req); err != nil {
@@ -673,6 +700,10 @@ func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 // handlePlayError — POST /api/v1/play/{session}/error
 func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !playback.ValidSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+		return
+	}
 	var req PlayerErrorRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)

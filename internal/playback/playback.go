@@ -33,13 +33,13 @@ const (
 
 // Source — то, что просит клиент.
 type Source struct {
-	Type      string `json:"type"` // torrent | file
-	Hash      string `json:"hash,omitempty"`
-	FileID    int    `json:"fileId,omitempty"`
-	MediaID   string `json:"id,omitempty"`
-	AudioIdx  int    `json:"audioIdx,omitempty"`
-	SubsLang  string `json:"subsLang,omitempty"`
-	StartSec  float64 `json:"startPositionSec,omitempty"`
+	Type     string  `json:"type"` // torrent | file
+	Hash     string  `json:"hash,omitempty"`
+	FileID   int     `json:"fileId,omitempty"`
+	MediaID  string  `json:"id,omitempty"`
+	AudioIdx int     `json:"audioIdx,omitempty"`
+	SubsLang string  `json:"subsLang,omitempty"`
+	StartSec float64 `json:"startPositionSec,omitempty"`
 }
 
 // Plan — решение resolver'а.
@@ -53,6 +53,14 @@ type Plan struct {
 	VCodec    string  `json:"vcodec,omitempty"`
 	ACodec    string  `json:"acodec,omitempty"`
 	AudioIdx  int     `json:"audioIdx"`
+	/* MaxHeight/MaxBitrateKbps — ограничения, которые транскод ОБЯЗАН применить
+	   (docs/05 §3): 1080p и бюджет канала. Без них режим transcode был
+	   самоцелью: ffmpeg копировал исходное разрешение и CRF-качество, и файл
+	   100 Мбит/с после «перекодирования» всё равно не влезал в 63 Мбит/с
+	   (ревью 2026-10-29, C14). 0 — ограничения нет. */
+	MaxHeight      int  `json:"maxHeight,omitempty"`
+	MaxBitrateKbps int  `json:"maxBitrateKbps,omitempty"`
+	HDRToSDR       bool `json:"hdrToSdr,omitempty"`
 }
 
 // Resolver принимает решения о режиме воспроизведения.
@@ -214,6 +222,21 @@ func (r *Resolver) SetProfile(p config.TVProfile) {
 	r.mu.Unlock()
 }
 
+// isHDR сообщает, что поток в расширенном динамическом диапазоне. HLG
+// (arib-std-b67) — такой же HDR для панели: тонемап нужен и ему.
+func isHDR(hdr string) bool {
+	switch strings.ToLower(strings.TrimSpace(hdr)) {
+	case "hdr10", "hdr", "hlg", "smpte2084", "arib-std-b67":
+		return true
+	}
+	return false
+}
+
+// transcodeMaxHeight — потолок разрешения для транскода (docs/06 §5.2:
+// «scale до 1080p»). 4K→1080p — единственный способ уложить перекодирование
+// в реальное время на CPU без NVENC/QSV.
+const transcodeMaxHeight = 1080
+
 // ErrUnsupported — ТВ не сыграет этот файл ни в одном режиме.
 var ErrUnsupported = errors.New("формат не поддерживается телевизором")
 
@@ -229,7 +252,34 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 		return plan, err
 	}
 	r.applyLift(&plan, src)
+	// Ограничения навешиваются ПОСЛЕ подъёма режима: lift может превратить
+	// direct в transcode (switch_mode по heartbeat), и тогда ffmpeg обязан
+	// получить -maxrate и потолок 1080p. Раньше ограничения ставились только
+	// внутри planFile, и поднятый транскод шёл без них (ревью 2026-10-29, C14).
+	r.applyTranscodeLimits(&plan, src)
 	return plan, nil
+}
+
+// applyTranscodeLimits заполняет ограничения перекодирования.
+// Битрейт режем ВСЕГДА при transcode, даже если исходный поток в бюджет
+// влезал: CRF сам по себе не гарантирует пики. Разрешение — до 1080p
+// (docs/06 §5.2): 4K на CPU этого ПК не тянет в реальном времени, и
+// «перекодировали в 4K» означало буферизацию вместо снижения требований.
+func (r *Resolver) applyTranscodeLimits(plan *Plan, src store.MediaSource) {
+	if plan.Mode != ModeTranscode {
+		return
+	}
+	if plan.MaxBitrateKbps == 0 {
+		if budget := r.Profile().Video.MaxBitrateMbps * 1000; budget > 0 {
+			plan.MaxBitrateKbps = budget
+		} else if src.BitrateKbps > 0 {
+			// Бюджет не задан — хотя бы не раздувать поток выше исходного.
+			plan.MaxBitrateKbps = src.BitrateKbps
+		}
+	}
+	if plan.MaxHeight == 0 {
+		plan.MaxHeight = transcodeMaxHeight
+	}
 }
 
 // planFile — чистое решение по характеристикам источника, без памяти о прошлых попытках.
@@ -245,42 +295,82 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 	plan := Plan{StartSec: srcReq.StartSec, FileID: srcReq.FileID, VCodec: vcodec, ACodec: acodec, AudioIdx: srcReq.AudioIdx}
 	plan.Duration = durationSec
 
-	// 1. Контейнер/кодек не поддержан вообще → нужен транскод или отказ.
 	if container == "" {
 		container = "mkv" // контейнер неизвестен: считаем MKV (самый частый случай торрентов)
 	}
-	videoOK := profile.VideoSupported(vcodec, container)
-	if !videoOK && vcodec != "" {
-		// HEVC в недопустимом контейнере лечится ремуксом (перепаковкой без перекодирования).
-		if (vcodec == "hevc" || vcodec == "h265") && profile.Video.HEVC {
-			plan.Mode, plan.Reason = ModeRemux, "hevc в неподдерживаемом контейнере — перепаковка в MKV/TS"
-			return plan, nil
+	// Режим собирается из ВСЕХ ограничений сразу и берётся самый строгий.
+	// Раньше ветка «HEVC в неподдерживаемом контейнере» возвращала remux до
+	// проверок битрейта и HDR, и файл на 100 Мбит/с с HDR10 уезжал в ремукс,
+	// который не снижает ни битрейт, ни требования к HDR (ревью 2026-10-29, C14).
+	plan.Mode = ModeDirect
+	var reasons []string
+	want := func(mode, reason string) {
+		if modeRank(mode) > modeRank(plan.Mode) {
+			plan.Mode = mode
 		}
-		return Plan{}, fmt.Errorf("%w: видео %s/%s", ErrUnsupported, vcodec, container)
+		if reason != "" {
+			reasons = append(reasons, reason)
+		}
 	}
 
-	// 2. Звук: если первая дорожка не поддержана — ремукс; если и это не помогает — транскод.
+	videoOK := profile.VideoSupported(vcodec, container)
+	switch {
+	case vcodec == "":
+		// Кодек не подтверждён (локальный скан без ffprobe): нельзя утверждать,
+		// что он поддержан, но и перекодировать весь каталог вслепую нельзя.
+		// Играем по контейнеру и честно пишем причину.
+		if !profile.ContainerSupported(container) {
+			want(ModeRemux, "кодеки видео не подтверждены, контейнер "+container+" не поддержан — перепаковка в MKV/TS")
+		} else {
+			want(ModeDirect, "кодеки видео не подтверждены — direct по контейнеру "+container)
+		}
+	case !videoOK:
+		if profile.VideoCodecSupported(vcodec) {
+			// Кодек ТВ понимает, а контейнер — нет (HEVC в AVI, H.264 в MPG):
+			// лечится ремуксом, перекодирование не нужно.
+			want(ModeRemux, "контейнер "+container+" не поддержан — перепаковка в MKV/TS")
+		} else {
+			// Неподдерживаемый кодек (AV1, VP9, MPEG-4…) перекодируем в H.264:
+			// раньше такой файл отвергался как «формат не поддерживается», хотя
+			// транскод решает задачу (ревью 2026-10-29, C14).
+			want(ModeTranscode, "видео "+vcodec+"/"+container+" не поддержано — транскод в H.264")
+		}
+	}
+
+	// Звук: если дорожка не поддержана — как минимум ремукс; если и это не
+	// помогает — транскод (решается ниже по битрейту/HDR).
 	audioOK, certain := profile.AudioSupported(acodec)
 	if acodec != "" && (!audioOK || !certain) {
-		plan.Mode, plan.Reason = ModeRemux, "звук "+acodec+" не поддержан или не подтверждён (T-7) — транскод звука в AAC"
-	} else {
-		plan.Mode, plan.Reason = ModeDirect, "контейнер и кодеки поддержаны"
+		want(ModeRemux, "звук "+acodec+" не поддержан или не подтверждён (T-7) — транскод звука в AAC")
 	}
 
-	// 3. Битрейт выше бюджета канала → транскод (иначе ТВ будет буферизовать бесконечно).
-	budget := profile.Video.MaxBitrateMbps
-	if budget > 0 && src.BitrateKbps > 0 && src.BitrateKbps/1000 > budget {
-		plan.Mode = ModeTranscode
-		plan.Reason = fmt.Sprintf("битрейт %d Мбит/с выше бюджета %d Мбит/с", src.BitrateKbps/1000, budget)
+	// Битрейт выше бюджета канала → транскод (иначе ТВ будет буферизовать бесконечно).
+	// Считаем в кбит/с без округления и с запасом 15 % из docs/06 §5.2:
+	// потоку нужен не только средний битрейт, но и пики + служебный оверхед.
+	// Старое `BitrateKbps/1000 > budget` пропускало 63 400 кбит/с при бюджете
+	// 63 Мбит/с как «63 Мбит/с» — то есть direct ровно на границе обрыва.
+	budgetKbps := profile.Video.MaxBitrateMbps * 1000
+	// Сравнение без деления: bitrate × 1.15 > budget ⇔ bitrate × 115 > budget × 100.
+	// Деление на 100 отбрасывало дробную часть и пропускало поток на самой границе.
+	overBudget := budgetKbps > 0 && src.BitrateKbps*115 > budgetKbps*100
+	if overBudget {
+		want(ModeTranscode, fmt.Sprintf("битрейт %d кбит/с выше бюджета %d Мбит/с (с запасом 15%%)", src.BitrateKbps, profile.Video.MaxBitrateMbps))
 	}
 
-	// 4. HDR10 не подтверждён (T-6): если файл HDR, а ТВ не подтверждён — транскод в SDR.
-	if strings.EqualFold(src.HDR, "hdr10") && profile.Video.HDR10 != "true" {
-		plan.Mode = ModeTranscode
-		plan.Reason = "HDR10 не подтверждён на этом ТВ (тест T-6) — переводим в SDR"
+	// HDR10 не подтверждён (T-6): если файл HDR, а ТВ не подтверждён — транскод в SDR.
+	// Флаг HDRToSDR обязателен: без -vf tonemap ffmpeg выдаёт HDR-картинку с
+	// блёклыми цветами на SDR-панели — «перекодировали», а смотреть нельзя.
+	if isHDR(src.HDR) && profile.Video.HDR10 != "true" {
+		plan.HDRToSDR = true
+		want(ModeTranscode, "HDR10 не подтверждён на этом ТВ (тест T-6) — переводим в SDR")
 	}
+
 	if plan.Mode == "" {
 		plan.Mode = ModeDirect
+	}
+	plan.Reason = strings.Join(reasons, "; ")
+	if plan.Reason == "" {
+		plan.Reason = "контейнер и кодеки поддержаны"
 	}
 	_ = ctx
 	return plan, nil
@@ -309,10 +399,14 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 	if probed, err := r.engine.ProbeFile(ctx, info.Hash, fi.ID); err == nil {
 		fi.VCodec, fi.ACodec = probed.VCodec, probed.ACodec
 		fi.BitrateKbps, fi.DurationSec = probed.BitrateKbps, probed.DurationSec
+		/* HDR из ffprobe: без него resolver считал HDR10-раздачу обычной и
+		   отдавал её на неподтверждённую панель (ревью 2026-10-29, C14). */
+		fi.HDR = probed.HDR
 	}
 	src := store.MediaSource{
 		Type: "torrent", TorrentHash: info.Hash, FileIndex: fi.ID,
 		Container: extOf(fi.Path), VCodec: fi.VCodec, ACodec: fi.ACodec, BitrateKbps: fi.BitrateKbps,
+		Width: fi.Width, Height: fi.Height, HDR: fi.HDR,
 	}
 	plan, err := r.PlanFile(ctx, src, float64(fi.DurationSec), srcReq)
 	if err != nil {
@@ -325,37 +419,51 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 	return plan, nil
 }
 
+// extOf возвращает расширение имени файла в нижнем регистре.
+//
+// Считается только по последнему элементу пути и только если это не скрытый
+// файл без расширения: раньше `dir.d/file` давал «d/file», а `.hidden` —
+// «hidden», и по такому «расширению» Resolver выбирал режим (ревью 2026-10-29, C35).
 func extOf(path string) string {
-	i := strings.LastIndex(path, ".")
-	if i < 0 {
+	base := path
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	i := strings.LastIndex(base, ".")
+	if i <= 0 || i == len(base)-1 {
 		return ""
 	}
-	return strings.ToLower(path[i+1:])
+	return strings.ToLower(base[i+1:])
 }
 
 // ---------- сессии ----------
 
 // Session — активная сессия просмотра.
 type Session struct {
-	ID           string    `json:"session"`
-	Mode         string    `json:"mode"`
-	TVProfile    string    `json:"-"`
-	SourceType   string    `json:"sourceType"`
-	Hash         string    `json:"hash,omitempty"`
-	FileID       int       `json:"fileId,omitempty"`
-	MediaID      string    `json:"mediaItemId,omitempty"`
-	SourceID     string    `json:"mediaSourceId,omitempty"`
-	StartSec     float64   `json:"startPositionSec"`
-	PositionSec  float64   `json:"positionSec"`
-	BufferedSec  float64   `json:"bufferedSec"`
-	Dropped      int       `json:"droppedFrames"`
-	State        string    `json:"state"`
-	Generation   int       `json:"generation"`
-	CreatedAt    time.Time `json:"createdAt"`
-	LastSeen     time.Time `json:"lastSeen"`
-	StreamURL    string    `json:"stream"`
-	AudioIdx     int       `json:"audioIdx"`
-	SubsLang     string    `json:"subsLang,omitempty"`
+	ID          string    `json:"session"`
+	Mode        string    `json:"mode"`
+	TVProfile   string    `json:"-"`
+	SourceType  string    `json:"sourceType"`
+	Hash        string    `json:"hash,omitempty"`
+	FileID      int       `json:"fileId,omitempty"`
+	MediaID     string    `json:"mediaItemId,omitempty"`
+	SourceID    string    `json:"mediaSourceId,omitempty"`
+	StartSec    float64   `json:"startPositionSec"`
+	PositionSec float64   `json:"positionSec"`
+	BufferedSec float64   `json:"bufferedSec"`
+	Dropped     int       `json:"droppedFrames"`
+	State       string    `json:"state"`
+	Generation  int       `json:"generation"`
+	CreatedAt   time.Time `json:"createdAt"`
+	LastSeen    time.Time `json:"lastSeen"`
+	StreamURL   string    `json:"stream"`
+	AudioIdx    int       `json:"audioIdx"`
+	SubsLang    string    `json:"subsLang,omitempty"`
+	/* Ограничения транскода из Plan. Живут в сессии, потому что ffmpeg
+	   запускается по сессии (HLS.Start → ffmpegArgs), а не по плану. */
+	MaxHeight      int  `json:"-"`
+	MaxBitrateKbps int  `json:"-"`
+	HDRToSDR       bool `json:"-"`
 }
 
 // Registry хранит сессии в памяти (переживать перезапуск не обязаны: клиент перезапросит /play).
@@ -368,6 +476,27 @@ type Registry struct {
 // NewRegistry создаёт реестр сессий.
 func NewRegistry(lg *log.Logger) *Registry {
 	return &Registry{sessions: map[string]*Session{}, lg: lg}
+}
+
+// ValidSessionID проверяет, что строка — идентификатор сессии, созданный Registry.New
+// (префикс "s_", дальше строчные hex/цифры), и что её безопасно подставлять как
+// ОДИН элемент пути.
+//
+// Зачем: {session} приходит из URL и попадает в filepath.Join(cacheDir, session),
+// после чего HLS.Stop делает os.RemoveAll. ServeMux декодирует %2F в значении
+// параметра, поэтому "../../data" превращалось в путь к каталогу данных orc
+// (ревью 2026-10-29, находка о path traversal). Проверка формата, а не только
+// запрет "..", закрывает и абсолютные пути, и пустые имена.
+func ValidSessionID(id string) bool {
+	if len(id) < 3 || len(id) > 64 || !strings.HasPrefix(id, "s_") {
+		return false
+	}
+	for _, r := range id[2:] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // New создаёт сессию и регистрирует её.

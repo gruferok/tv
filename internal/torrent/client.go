@@ -111,6 +111,10 @@ type FileInfo struct {
 	Height      int    `json:"height,omitempty"`
 	BitrateKbps int    `json:"bitrateKbps,omitempty"`
 	DurationSec int    `json:"durationSec,omitempty"`
+	/* HDR — динамический диапазон из ffprobe (hdr10/hlg). Без него resolver
+	   не знает, что поток HDR, и отдаёт его на SDR-панель как есть
+	   (ревью 2026-10-29, C14). */
+	HDR string `json:"hdr,omitempty"`
 }
 
 // Info — состояние раздачи.
@@ -596,10 +600,11 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 	}
 	var probe struct {
 		Streams []struct {
-			CodecType string `json:"codec_type"`
-			CodecName string `json:"codec_name"`
-			Width     int    `json:"width"`
-			Height    int    `json:"height"`
+			CodecType     string `json:"codec_type"`
+			CodecName     string `json:"codec_name"`
+			Width         int    `json:"width"`
+			Height        int    `json:"height"`
+			ColorTransfer string `json:"color_transfer"`
 		} `json:"streams"`
 		Format struct {
 			Duration string `json:"duration"`
@@ -615,6 +620,7 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 		case "video":
 			if out.VCodec == "" {
 				out.VCodec, out.Width, out.Height = s.CodecName, s.Width, s.Height
+				out.HDR = hdrFromTransfer(s.ColorTransfer)
 			}
 		case "audio":
 			if out.ACodec == "" {
@@ -629,6 +635,20 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 		out.BitrateKbps = int(br / 1000)
 	}
 	return out, nil
+}
+
+// hdrFromTransfer переводит color_transfer ffprobe в метку HDR.
+// smpte2084 — PQ (HDR10), arib-std-b67 — HLG; всё остальное (bt709, smpte170m…)
+// обычный SDR. Пустая строка вместо «unknown»: старый ffprobe поля не отдаёт, и
+// выдумывать HDR по отсутствию данных нельзя.
+func hdrFromTransfer(transfer string) string {
+	switch strings.ToLower(strings.TrimSpace(transfer)) {
+	case "smpte2084":
+		return "hdr10"
+	case "arib-std-b67":
+		return "hlg"
+	}
+	return ""
 }
 
 // Remove удаляет раздачу из TorrServer (action=rem).
