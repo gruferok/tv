@@ -663,8 +663,12 @@ func hdrFromTransfer(transfer string) string {
 // только на предварительное закрытие GStreamer-сессий.
 func (c *Client) Remove(ctx context.Context, hash string, dropCache bool) error {
 	if dropCache {
-		// /gst/remove закрывает активные GStreamer-сессии, иначе файлы кэша могут быть заняты.
-		_, _ = c.do(ctx, http.MethodGet, "/gst/remove", nil, nil)
+		// /gst/remove закрывает GStreamer-сессию раздачи, иначе файлы кэша могут быть заняты.
+		// Хеш обязателен: мотор (YouROK/TorrServer, server/gstreamer/handlers.go)
+		// без него отвечает 400 ErrInvalidIdentifier — запрос без хеша был
+		// бесполезным, а сессия оставалась жить (ревью 5 #13, rev/2.md X-17).
+		// С хешем мотор снимает только сессию этой раздачи.
+		_, _ = c.do(ctx, http.MethodGet, "/gst/remove?hash="+url.QueryEscape(hash), nil, nil)
 	}
 	_, err := c.do(ctx, http.MethodPost, "/torrents", torrentsRequest{Action: "rem", Hash: hash}, nil)
 	return err

@@ -223,7 +223,7 @@ schema_version(version INT, applied_at TEXT);
 | preload начала файла | `GET /stream?link=<hash>&index=<id>&preload` — настоящий прогрев кэша мотора (`torr.Preload`, объём = CacheSize × PreloadCache% в настройках TorrServer); запрос долгий, orc держит его в фоне. Запускается при добавлении раздачи, по `POST …/preload` и перед просмотром |
 | удаление | `/torrents` (action=**rem** — мотор + БД + кэш). action=drop удалением НЕ является: только выгружает из памяти, раздача из БД возвращается в список |
 | настройки (битрейт, HW, HDR→SDR) | `GET/POST /gst/settings`, `GET/POST /settings`, `GET/POST /storage/settings` |
-| управление сессиями GStreamer | `/gst/remove`, `/gst/echo` |
+| управление сессиями GStreamer | `/gst/remove?hash=<hash>` (хеш обязателен: без него — 400 и сессия остаётся жить), `/gst/echo` |
 | загрузка `.torrent`-файла | `POST /torrent/upload` (ответ — один объект статуса) |
 | очистка кэша кусков | `POST /cache` (action) |
 | отметка «просмотрено» | `POST /viewed` |
