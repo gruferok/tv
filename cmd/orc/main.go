@@ -80,7 +80,7 @@ func main() {
 		os.Exit(1)
 	}
 	if *genToken {
-		fmt.Println(cfg.Auth.Token)
+		fmt.Println(cfg.Token())
 		return
 	}
 	if *debugMode {
@@ -175,7 +175,7 @@ func main() {
 	}
 
 	// 10. Домохозяйство: закрываем сессии без heartbeat, чистим кэш HLS.
-	go housekeeping(ctx, registry, hlsProxy, lg)
+	go housekeeping(ctx, registry, hlsProxy, st, lg)
 
 	// 11. Ожидание сигнала и корректное выключение.
 	sig := make(chan os.Signal, 1)
@@ -193,7 +193,7 @@ func main() {
 }
 
 // housekeeping — периодические фоновые действия orc.
-func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Proxy, lg *log.Logger) {
+func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Proxy, st *store.Store, lg *log.Logger) {
 	sessionTick := time.NewTicker(15 * time.Second)
 	cleanTick := time.NewTicker(6 * time.Hour)
 	defer sessionTick.Stop()
@@ -206,12 +206,28 @@ func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Pro
 			// 30 с без heartbeat — сессия мертва (телевизор выключили, сеть пропала).
 			for _, id := range reg.Reap(30 * time.Second) {
 				hlsProxy.Stop(id)
+				// Запись прогресса должна быть закрыта: иначе она навсегда
+				// остаётся «идущей» и портит историю (ревью 2026-10-29, C10).
+				if st != nil {
+					if err := st.Playback.Finish(context.WithoutCancel(ctx), id, 0, 0); err != nil {
+						lg.Warn("не удалось закрыть сессию прогресса", "session", id, "err", err.Error())
+					}
+				}
 			}
 		case <-cleanTick.C:
 			if n, err := hlsProxy.CleanupCache(14 * 24 * time.Hour); err != nil {
 				lg.Warn("не удалось почистить кэш HLS", "err", err.Error())
 			} else if n > 0 {
 				lg.Info("кэш HLS почищен", "removed", n)
+			}
+			// «Сиротские» записи прогресса (без записи каталога) старше 30 дней
+			// больше не нужны; история реальных просмотров не удаляется.
+			if st != nil {
+				if n, err := st.Playback.PruneOrphans(context.WithoutCancel(ctx), time.Now().AddDate(0, 0, -30)); err != nil {
+					lg.Warn("не удалось почистить записи прогресса", "err", err.Error())
+				} else if n > 0 {
+					lg.Info("удалены устаревшие записи прогресса", "removed", n)
+				}
 			}
 		}
 	}
@@ -231,7 +247,7 @@ func bootstrapConfig(path string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "создан новый конфиг: %s\n", path)
-	fmt.Fprintf(os.Stderr, "токен доступа (введите на ТВ в «Настройки → Сервер»): %s\n", cfg.Auth.Token)
+	fmt.Fprintf(os.Stderr, "токен доступа (введите на ТВ в «Настройки → Сервер»): %s\n", cfg.Token())
 	return nil
 }
 

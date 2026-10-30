@@ -2,6 +2,8 @@ package playback
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,12 +118,12 @@ func TestStarvingSignal(t *testing.T) {
 		state    string
 		want     bool
 	}{
-		{0, "playing", false},   // данных нет — не голодание
-		{0, "paused", false},    // пауза — не голодание
-		{0, "buffering", true},  // AVPlay сам сказал, что буферизует
-		{12, "playing", false},  // буфер есть
-		{0.5, "playing", true},  // клиент реально измерил «меньше 2 с»
-		{2, "playing", false},   // ровно два — уже не голодание
+		{0, "playing", false},  // данных нет — не голодание
+		{0, "paused", false},   // пауза — не голодание
+		{0, "buffering", true}, // AVPlay сам сказал, что буферизует
+		{12, "playing", false}, // буфер есть
+		{0.5, "playing", true}, // клиент реально измерил «меньше 2 с»
+		{2, "playing", false},  // ровно два — уже не голодание
 	}
 	for _, c := range cases {
 		if got := StarvingSignal(c.buffered, c.state); got != c.want {
@@ -253,5 +255,121 @@ func TestSetProfileAffectsPlan(t *testing.T) {
 	}
 	if plan2.Mode != ModeDirect {
 		t.Fatalf("после подъёма бюджета: режим %q, ожидался direct (конфиг применился не сразу)", plan2.Mode)
+	}
+}
+
+// ValidSessionID защищает filepath.Join(cacheDir, session) + os.RemoveAll:
+// идентификатор приходит из URL, поэтому подходить должен только формат,
+// который генерирует Registry.New (s_ + hex).
+func TestValidSessionID(t *testing.T) {
+	cases := []struct {
+		id   string
+		want bool
+	}{
+		{"s_7f3a", true},
+		{"s_9", true},
+		{"s_" + strings.Repeat("a", 32), true},
+		{"", false},
+		{"s_", false},
+		{"..", false},
+		{"s_..", false},
+		{"../../data", false},
+		{"s_7f3a/../..", false},
+		{"s_7F3A", false},
+		{"x_7f3a", false},
+		{"s_" + strings.Repeat("a", 63), false},
+	}
+	for _, c := range cases {
+		if got := ValidSessionID(c.id); got != c.want {
+			t.Errorf("ValidSessionID(%q) = %v, ожидалось %v", c.id, got, c.want)
+		}
+	}
+}
+
+// TestRegistryGetRace — регресс гонки C24. Get отдаёт снимок, поэтому читатель
+// (heartbeat/статус ТВ) не пересекается с писателем (Update из /progress).
+// На версии с указателем этот тест краснеет под -race: DATA RACE в Registry.Update.
+func TestRegistryGetRace(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_1a2b3c4d"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			reg.Update(s.ID, func(x *Session) { x.PositionSec = float64(i) })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var sink float64
+		for i := 0; i < 2000; i++ {
+			if got, ok := reg.Get(s.ID); ok {
+				sink += got.PositionSec
+			}
+		}
+		_ = sink
+	}()
+	wg.Wait()
+}
+
+// TestRegistryUpdateReturnsSnapshot — регресс гонки C24 (вторая половина).
+// Update возвращал живую запись: обработчик heartbeat читал её поля после снятия
+// блокировки, пока следующий /progress писал их же. На версии с указателем тест
+// краснеет под -race (DATA RACE в Registry.Update против чтения got.PositionSec).
+func TestRegistryUpdateReturnsSnapshot(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_2b3c4d5e"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			reg.Update(s.ID, func(x *Session) { x.PositionSec = float64(i) })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var sink float64
+		for i := 0; i < 2000; i++ {
+			if got, ok := reg.Update(s.ID, func(x *Session) { x.BufferedSec = float64(i) }); ok {
+				sink += got.PositionSec + got.BufferedSec
+			}
+		}
+		_ = sink
+	}()
+	wg.Wait()
+}
+
+// TestRegistryNewReturnsSnapshot — третья половина той же гонки: New отдавал тот же
+// указатель, что лежал в карте, и handlePlay писал в него StreamURL/State без блокировки,
+// пока Registry.List/Get читали сессию (GET /api/v1/bundle, диагностика).
+func TestRegistryNewReturnsSnapshot(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_3c4d5e6f"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			reg.Update(s.ID, func(x *Session) { x.StreamURL = "u" })
+			s.StreamURL = "не должно влиять на реестр"
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var sink int
+		for i := 0; i < 2000; i++ {
+			for _, item := range reg.List() {
+				sink += len(item.StreamURL)
+			}
+		}
+		_ = sink
+	}()
+	wg.Wait()
+	// Контракт: снимок не связан с реестром.
+	got, ok := reg.Get(s.ID)
+	if !ok || got.StreamURL == "не должно влиять на реестр" {
+		t.Fatalf("New вернул не снимок: %+v", got)
 	}
 }

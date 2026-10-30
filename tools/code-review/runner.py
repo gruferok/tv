@@ -99,6 +99,19 @@ def run_agent(key, script, repo, timeout):
     return payload
 
 
+def agent_status(res):
+    """Статус агента: ✅ только если агент реально выполнился и не нашёл
+    блокеров/важных. Раньше ✅ ставился и при находках, и при падении внутри
+    проверки (такое падение приходило как finding «Агент упал»), поэтому отчёт
+    выглядел зелёным при красном прогоне (ревью 2026-10-29, R9-07)."""
+    if res.get("error"):
+        return "❌ " + str(res["error"])
+    serious = [f for f in res.get("findings", []) if f.get("severity") in ("blocker", "major")]
+    if serious:
+        return "❌ блокеров/важных: %d" % len(serious)
+    return "✅"
+
+
 def build_report(results, started_at, repo):
     counts = {s: 0 for s in SEVERITY_ORDER}
     findings = []
@@ -126,7 +139,7 @@ def build_report(results, started_at, repo):
     lines.append("|---|---|---|---|---|")
     for res in results:
         key = res["agent"].split("-")[0]
-        status = "❌ " + res["error"] if res.get("error") else "✅"
+        status = agent_status(res)
         lines.append("| %s | %s | %d | %s | %.1f |"
                      % (res["agent"], MANDATES.get(key, ""), len(res.get("findings", [])), status, res.get("seconds", 0)))
     lines.append("")
@@ -218,6 +231,10 @@ def main():
             json.dump(res, fh, ensure_ascii=False, indent=1)
     print(report)
     print("Отчёт: docs/specs/code-review-report.md")
+    # Код возврата — часть контракта гейта: при блокерах/важных или сбое агента
+    # прогон не «зелёный», даже если отчёт сгенерирован.
+    if counts.get("blocker", 0) or counts.get("major", 0) or any(r.get("error") for r in results):
+        return 1
     return 0
 
 

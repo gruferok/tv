@@ -64,7 +64,17 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(errNoTVLink))
 		return
 	}
-	since := int64(queryInt(r, "since", 0, 0, 0))
+	/* since — 64-битный курсор. Раньше это был queryInt с потолком 1 000 000:
+	   `since=1000001` молча превращался в 0, и приложение повторно применяло
+	   последние команды на каждом опросе (ревью 2026-10-29, C12). */
+	since, supplied, err := queryInt64(r, "since")
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if !supplied {
+		since = 0
+	}
 	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
 	if wait <= 0 {
 		wait = 30 * time.Second
@@ -81,7 +91,17 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "seq": lastSeq(cmds)})
+	/* seq — номер последней ОТДАННОЙ команды, а не голова очереди: между
+	   возвратом Wait и формированием ответа в очередь могла лечь новая команда,
+	   и клиент, приняв голову за курсор, пропустил бы её. epoch — метка запуска
+	   orc: после перезапуска seq снова начинается с 1, и без эпохи клиент с
+	   большим since не увидел бы новых команд (ревью 2026-10-29, C12). */
+	writeJSON(w, http.StatusOK, map[string]any{
+		"commands": cmds,
+		"seq":      lastSeq(cmds),
+		"head":     s.d.Link.Seq(),
+		"epoch":    s.d.Link.Epoch(),
+	})
 }
 
 // handleTVCommandsPost — POST /api/v1/tv/commands: панель (или телефон) шлёт команду.
@@ -152,9 +172,30 @@ func (s *Server) handleTVRemoteKey(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("не указан ключ ТВ (например KEY_VOLUP)"))
 		return
 	}
+	/* C19: предел нажатий — явная 400, а не молчаливое урезание: панель должна
+	   знать, что часть нажатий не уйдёт, иначе счётчик в интерфейсе врёт. */
+	if req.Times > tvctl.MaxKeyTimes {
+		s.writeError(w, r, errBadRequest("times больше %d: за один запрос не более %d нажатий",
+			tvctl.MaxKeyTimes, tvctl.MaxKeyTimes))
+		return
+	}
+	if req.Times < 0 {
+		s.writeError(w, r, errBadRequest("times не может быть отрицательным"))
+		return
+	}
 	hold := time.Duration(0)
 	if req.Hold {
 		hold = 700 * time.Millisecond
+	}
+	/* Удержания длятся дольше кликов: 20 × (700 мс + пауза) уже не влезают в
+	   15-секундный контекст запроса, и половина нажатий уходила бы в отмену. */
+	if hold > 0 {
+		const reqBudget = 13 * time.Second
+		if n := tvctl.ClampKeyTimes(req.Times); time.Duration(n)*(hold+tvctl.KeyGap) > reqBudget {
+			s.writeError(w, r, errBadRequest("слишком долгое удержание: times=%d по %s не влезает в %s",
+				n, hold, reqBudget))
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

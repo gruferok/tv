@@ -106,6 +106,23 @@ def run(root):
         out.append(finding("minor", "internal/config/config.go", 0, "Секции конфига вне примера",
                            "В коде есть секции, которых нет в примере docs/06 §3: " + ", ".join(unknown_top) + ".",
                            "Дополнить пример конфига — иначе пользователь о них не узнает."))
+    # Ключи конфига, которые читают python-инструменты, должны существовать
+    # в структурах Go: иначе инструмент молча берёт свой дефолт и игнорирует
+    # настройку пользователя (было: dns.allowCIDR вместо dns.allowCidr).
+    sections = {k.split(".")[0] for k in ck}
+    for rel in ("tools/gen-proxy-rules.py",):
+        if not os.path.exists(os.path.join(root, rel)):
+            continue
+        for no, line in enumerate(read(root, rel).split("\n"), 1):
+            for m in re.finditer(r"get\(cfg,\s*'([A-Za-z0-9_.]+)'", line):
+                key = m.group(1)
+                if key.split(".")[0] not in sections:
+                    continue  # раздела в конфиге нет (настройка из tv.env) — не наша забота
+                if key in ck:
+                    continue
+                out.append(finding("major", rel, no, "Инструмент читает несуществующий ключ конфига",
+                                   f"Ключ «{key}» есть в {rel}, но в структурах конфига его нет.",
+                                   "Взять настоящее имя ключа (например dns.allowCidr)."))
     # Дефолты: значения из Default() должны попадать в пример.
     defaults = read(root, "internal/config/config.go")
     if "func Default()" not in defaults:

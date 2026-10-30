@@ -16,7 +16,10 @@ type LibraryItem struct {
 	Progress    float64   `json:"progress,omitempty"`
 	Title       string    `json:"title,omitempty"`
 	StartedAt   time.Time `json:"startedAt"`
-	EndedAt     time.Time `json:"endedAt,omitempty"`
+	/* Указатель: у открытой сессии endedAt нет вовсе. С time.Time omitempty
+	   не работает — клиент видел «0001-01-01T00:00:00Z» и считал запись
+	   закрытой (ревью 2026-10-29, C17). */
+	EndedAt *time.Time `json:"endedAt,omitempty"`
 }
 
 // handleContinue — GET /api/v1/continue: «Продолжить просмотр» (незакрытые позиции > 30 с).
@@ -53,7 +56,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 
 // libraryItem дотягивает заголовок из каталога (если запись ещё в БД) и считает прогресс.
 func (s *Server) libraryItem(r *http.Request, mediaID, sourceID, session, mode string, pos, dur float64,
-	started, ended time.Time) LibraryItem {
+	started time.Time, ended *time.Time) LibraryItem {
 	item := LibraryItem{
 		MediaID: mediaID, SourceID: sourceID, Session: session, Mode: mode,
 		PositionSec: pos, DurationSec: dur, StartedAt: started, EndedAt: ended,

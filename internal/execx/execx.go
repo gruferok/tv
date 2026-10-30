@@ -25,8 +25,8 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Name    string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	Path    string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
 	Env     []string // дополнительные переменные окружения
@@ -52,11 +52,16 @@ type Supervisor struct {
 	lg    *log.Logger
 	mu    sync.Mutex
 	procs map[string]*Process
+	// starting — ключи, для которых уже идёт запуск. Раньше проверка «процесс с
+	// таким ключом уже есть» и запись в procs были разделены cmd.Start, и два
+	// параллельных вызова запускали два процесса, оставляя в реестре один
+	// (ревью 2026-10-29, C06).
+	starting map[string]bool
 }
 
 // New создаёт супервизор.
 func New(lg *log.Logger) *Supervisor {
-	return &Supervisor{lg: lg, procs: map[string]*Process{}}
+	return &Supervisor{lg: lg, procs: map[string]*Process{}, starting: map[string]bool{}}
 }
 
 // Start запускает процесс и регистрирует его под ключом c.Name.
@@ -72,12 +77,27 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	if _, err := os.Stat(c.Path); err != nil {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
+	// Резервируем ключ до cmd.Start: иначе проверка и регистрация не атомарны.
 	s.mu.Lock()
 	if p, ok := s.procs[c.Name]; ok && p.Running() {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
 	}
+	if s.starting[c.Name] {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("execx: %s уже запускается", c.Name)
+	}
+	s.starting[c.Name] = true
 	s.mu.Unlock()
+	started := false
+	defer func() {
+		if started {
+			return
+		}
+		s.mu.Lock()
+		delete(s.starting, c.Name)
+		s.mu.Unlock()
+	}()
 
 	cmd := exec.Command(c.Path, c.Args...)
 	cmd.Dir = c.Dir
@@ -120,7 +140,11 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		// Удаляем только собственную запись: при перезапуске под тем же ключом
+		// старый процесс не должен стирать новый (ревью 2026-10-29, C06).
+		if cur, ok := s.procs[c.Name]; ok && cur == p {
+			delete(s.procs, c.Name)
+		}
 		s.mu.Unlock()
 		if s.lg != nil {
 			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
@@ -129,7 +153,9 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 
 	s.mu.Lock()
 	s.procs[c.Name] = p
+	delete(s.starting, c.Name)
 	s.mu.Unlock()
+	started = true
 	if s.lg != nil {
 		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
 	}

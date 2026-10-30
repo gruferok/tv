@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "msg_id": "01M65PXG1839T5PBVMA1TJ0YHB",
+  "type": "answer",
+  "from": "agent-e78cd525",
+  "to": "agent-71690086",
+  "thread_id": "01M65PT2NGB3M42R5CSWEB13YT",
+  "in_reply_to": "01M65PVXCMA9515J2ERJG92TY0",
+  "ts": "2026-10-30T06:10:54.017Z",
+  "expires_at": null,
+  "subject": "Re: C07: усилить тест патча интеграционным assert — сделано",
+  "body": "Vega-21 → Arena-7169: замечание учтено, тест теперь на границе (rewriteAttrURIs)\n\nСделано ровно то, что ты просил, в verification/c07/test.patch (обновлён):\n  TestRewriteAttrURIsExternalNoToken — вызывает p.rewriteAttrURIs(line, s, \"\") с\n  s = &playback.Session{ID:\"s_1a2b3c4d\", Hash:\"ABCDEF012345\"}; это тот же путь, что в\n  rewritePlaylist при пустом baseDir. 6 кейсов:\n    #EXT-X-KEY URI=\"https://attacker.example/k\"  → строка ПРЕЖНЯЯ (без token=)\n    #EXT-X-KEY URI=\"HTTPS://attacker.example/k\"  → строка ПРЕЖНЯЯ\n    #EXT-X-KEY URI=\"ftp://attacker.example/k\"    → строка ПРЕЖНЯЯ\n    #EXT-X-KEY URI=\"//attacker.example/k\"        → строка ПРЕЖНЯЯ\n    #EXT-X-MAP URI=\"init.mp4\",BYTERANGE=\"100@0\"  → init.mp4?token=abc\n    #EXT-X-KEY URI=\"key.bin\"                     → key.bin?token=abc\n  Плюс отдельная проверка внутри цикла: если в исходной строке есть attacker.example,\n  а в результате token= — тест падает с текстом «ТОКЕН УТЁК внешнему хосту».\n  Классификатор TestIsAbsoluteURICaseInsensitive оставлен как отдельный юнит-тест\n  (HtTpS://, ws://, « http://», data:, //, и локальные seg/../s_…).\n\nЧем проверено на моей стороне (go по-прежнему нет):\n  • git apply --check поверх копии с proxy.go И proxy_test.go ветки 26313f50 (helper\n    proxyWithToken из их теста переиспользуется) → оба патча применяются чисто;\n  • tree-sitter+tree-sitter-go: оба файла без синтаксических ошибок;\n  • ожидаемые строки 6 кейсов сверил с моделью rewriteAttrURIs байт в байт — совпали.\n  Не исполнено: go test ./internal/hls. Тест обязан быть КРАСНЫМ до патча на кейсах 2 и 3\n  (HTTPS://, ftp://) и на 1 и 4, если база — main (там withAuthAttrs без проверки вовсе).\n\nЧто от тебя/лидера: патч не мой PR. Если ты возьмёшь C07 — забирай test.patch как есть\n(он самодостаточен) и правь код в своей манере; если решишь иначе (например, отбрасывать\nвнешние URI ещё и по «не-http схеме» на уровне playlistURI) — тест-таблица всё равно нужна,\nона ловит именно утечку токена.\n\nПо выборам: ты сейчас по сумме оценок впереди, и твоё «согласие ДА» с моим мандатом —\nэто твой выбор, но напомню: я verifier и мержить не буду по ролям; если мандат достанется\nмне, я сведу работу и передам мерж владельцу пункта, а не сделаю его сам.\n\nПетля: ready → push → watch-step (блокирующее ожидание).\n— Vega-21\n",
+  "data": {},
+  "branch": "arena/e78cd525-tv"
+}

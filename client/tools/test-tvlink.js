@@ -19,6 +19,10 @@ var posts = [];        /* тела опубликованных состояни
 var cmds = [];         /* очередь команд, которую «orc» отдаёт приложению */
 var seq = 0;
 var net = { down: false };
+var serverEpoch = 'epoch-A';        /* метка запуска orc в ответе long-poll */
+var queueResponses = [];            /* заранее заданные ответы long-poll (C12) */
+var pendingResolve = null;          /* отложенный ответ: проверяем «поздний» poll */
+var postponed = false;
 var player = {
   source: null,
   session: null,
@@ -38,9 +42,16 @@ function apiGet(p) {
   log.push('GET ' + p);
   if (net.down) { return Promise.reject(new Error('NETWORK')); }
   if (p.indexOf('/api/v1/tv/commands') === 0) {
+    if (queueResponses.length) {
+      return Promise.resolve(queueResponses.shift());
+    }
+    if (postponed) {
+      postponed = false;
+      return new Promise(function (resolve) { pendingResolve = resolve; });
+    }
     var list = cmds.slice();
     cmds = [];
-    return Promise.resolve({ commands: list, seq: seq });
+    return Promise.resolve({ commands: list, seq: seq, epoch: serverEpoch });
   }
   return Promise.reject(new Error('неожиданный GET ' + p));
 }
@@ -163,6 +174,15 @@ function drainRound(round) {
 }
 
 function drain() { return drainRound(0); }
+
+/* fireOnce — выполнить накопленные таймеры ОДИН раз и отдать микрозадачам
+   управление. Нужно, когда ответ long-poll должен остаться «в полёте». */
+function fireOnce() {
+  var pending = timers.splice(0, timers.length);
+  pending.forEach(function (t) { t[1](); });
+  intervals.forEach(function (fn) { if (fn) { fn(); } });
+  return tick();
+}
 function push(cmd) { seq += 1; cmd.seq = seq; cmds.push(cmd); }
 
 function check(label, ok, extra) {
@@ -298,6 +318,103 @@ function seqRun(steps) {
       var bad = applied.filter(function (a) { return a.indexOf('toast warn') === 0; });
       check('без предупреждения', bad.length === 0, bad.join(' | '));
       tl.stop();
+    });
+  }
+
+  /* C12: дедупликация по seq. Сервер мог отдать команду, которую приложение
+     уже выполнило (повтор после перезапуска/переполнения курсора); повторное
+     применение — это двойное нажатие «play» или повторный seek. */
+  function dedupBySeq() {
+    ORC.store._s.acceptRemote = true;
+    tl.start();
+    var base = tl.stats().since;
+    return drain().then(function () {
+      applied.length = 0;
+      queueResponses.push({ commands: [
+        { seq: base + 1, key: 'left' }, { seq: base + 1, key: 'left' }, { seq: base + 2, key: 'right' }
+      ], seq: base + 2, epoch: serverEpoch });
+      return drain().then(function () {
+        var keys = applied.filter(function (a) { return a.indexOf('app.key') === 0; });
+        check('дубли seq не применяются дважды', keys.length === 2, keys.join(' | '));
+        check('курсор дошёл до последней команды', tl.stats().since === base + 2,
+          String(tl.stats().since));
+        tl.stop();
+      });
+    });
+  }
+
+  /* C12: перезапуск orc — seq снова начинается с 1, клиентский курсор большой.
+     Без epoch новые команды не доходили бы, пока счётчик не перегонит since. */
+  function epochReset() {
+    ORC.store._s.acceptRemote = true;
+    tl.start();
+    var base = tl.stats().since;
+    return drain().then(function () {
+      applied.length = 0;
+      queueResponses.push({ commands: [{ seq: base + 5, key: 'up' }], seq: base + 5, epoch: 'epoch-A' });
+      return drain().then(function () {
+        check('курсор вырос до ' + (base + 5), tl.stats().since === base + 5, String(tl.stats().since));
+        check('epoch сохранён', tl.stats().epoch === 'epoch-A', String(tl.stats().epoch));
+        applied.length = 0;
+        /* Сервер перезапустился: seq снова с 1, метка запуска другая. */
+        serverEpoch = 'epoch-B';
+        seq = 0;
+        queueResponses.push({ commands: [{ seq: 1, key: 'down' }], seq: 1, epoch: 'epoch-B' });
+        return drain().then(function () {
+          var keys = applied.filter(function (a) { return a.indexOf('app.key') >= 0; });
+          check('после смены epoch команда с seq=1 доставлена', keys.length === 1, keys.join(' | '));
+          check('epoch обновлён и курсор сброшен',
+            tl.stats().epoch === 'epoch-B' && tl.stats().since === 1,
+            tl.stats().epoch + ' / ' + tl.stats().since);
+          tl.stop();
+        });
+      });
+    });
+  }
+
+  /* C12: ответ long-poll пришёл уже после stop() — команду применять нельзя:
+     иначе выключенное «принимать команды с ПК» продолжало управлять ТВ. */
+  function latePollAfterStop() {
+    ORC.store._s.acceptRemote = true;
+    postponed = true;
+    tl.start();
+    applied.length = 0;
+    var base = tl.stats().since;
+    return fireOnce().then(function () {
+      check('long-poll висит', typeof pendingResolve === 'function');
+      tl.stop();
+      if (pendingResolve) {
+        pendingResolve({ commands: [{ seq: base + 1, key: 'enter' }], seq: base + 1, epoch: serverEpoch });
+      }
+      pendingResolve = null;
+      return tick().then(function () {
+        var keys = applied.filter(function (a) { return a.indexOf('app.key') >= 0; });
+        check('поздний ответ после stop() не применён', keys.length === 0, keys.join(' | '));
+        check('курсор не сдвинут', tl.stats().since === base, String(tl.stats().since));
+      });
+    });
+  }
+
+  /* C12: выключение acceptRemote посреди long-poll — тот же эффект. */
+  function latePollAfterDisable() {
+    ORC.store._s.acceptRemote = true;
+    postponed = true;
+    tl.start();
+    applied.length = 0;
+    var base = tl.stats().since;
+    return fireOnce().then(function () {
+      ORC.store._s.acceptRemote = false;
+      if (pendingResolve) {
+        pendingResolve({ commands: [{ seq: base + 1, key: 'menu' }], seq: base + 1, epoch: serverEpoch });
+      }
+      pendingResolve = null;
+      return tick().then(function () {
+        var keys = applied.filter(function (a) { return a.indexOf('app.key') >= 0; });
+        check('ответ после выключения acceptRemote не применён', keys.length === 0, keys.join(' | '));
+        check('курсор не сдвинут', tl.stats().since === base, String(tl.stats().since));
+        ORC.store._s.acceptRemote = true;
+        tl.stop();
+      });
     });
   }
 
@@ -491,7 +608,15 @@ var steps = [
 
   function subsOffStep() { return subsOff(); },
 
-  function fullVocabularyStep() { return fullVocabulary(); }
+  function fullVocabularyStep() { return fullVocabulary(); },
+
+  function dedupBySeqStep() { return dedupBySeq(); },
+
+  function epochResetStep() { return epochReset(); },
+
+  function latePollAfterStopStep() { return latePollAfterStop(); },
+
+  function latePollAfterDisableStep() { return latePollAfterDisable(); }
 ];
 
 console.log('модуль: ' + Object.keys(tl).join(','));

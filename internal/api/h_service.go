@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -37,10 +39,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.TorrServer = "down"
 	if s.d.Torrent != nil {
-		if err := s.d.Torrent.Health(ctx); err == nil {
+		// «down» — TorrServer не слушает порт (ErrNotRunning), это 503;
+		// любая другая ошибка (таймаут, 500 мотора) — «degraded», orc работает
+		// и остальное доступно (ревью 2026-10-29, C16).
+		switch err := s.d.Torrent.Health(ctx); {
+		case err == nil:
 			resp.TorrServer = "ok"
-		} else if err.Error() != "" {
+		case errors.Is(err, torrent.ErrNotRunning):
+			resp.TorrServer = "down"
+			resp.TorrServerError = err.Error()
+		default:
 			resp.TorrServer = "degraded"
+			resp.TorrServerError = err.Error()
 		}
 	} else {
 		resp.TorrServer = "unknown"
@@ -93,7 +103,7 @@ func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
 		APIVersion:   "v1",
 		ORCVersion:   version.String(),
-		AuthDisabled: s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "",
+		AuthDisabled: !s.d.Cfg.AuthRequired(),
 		ErrorCodes: []string{
 			CodeBadRequest, CodeAuthFailed, CodeNotFound, CodeConflict, CodeTVUnsupported,
 			CodeBitrateTooHigh, CodeSourceNotReady, CodeTorrentNoPieces, CodeInternal,
@@ -128,21 +138,19 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.d.Cfg
-	/* Сначала проверяем ВСЁ, потом применяем: раньше files применялись до
-	   проверки playback, и ответ 400 «ничего не сохранено» оставлял изменённые
-	   в памяти корни (ревью 10 от 25.10.2026, п.7.1). */
 	if req.Files != nil && len(req.Files.Roots) == 0 {
 		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
 		return
 	}
-	if req.Playback != nil && (req.Playback.LinkBudgetPercent <= 0 || req.Playback.LinkBudgetPercent > 100) {
-		s.writeError(w, r, errBadRequest("playback.linkBudgetPercent должен быть 1..100"))
-		return
-	}
-	/* Изменение полей и запись — один шаг: конфиг параллельно пишет ещё и
-	   фоновый колбэк токена паринга ТВ (cmd/orc). */
+	/* Изменения применяются к памяти и к диску одним шагом: проверка → запись →
+	   публикация в runtime (roots, профиль ТВ). Раньше roots применялись до
+	   SaveLocked, и ответ 500 оставлял в памяти новые корни, которых нет на
+	   диске (ревью 2026-10-29, C11). */
 	cfg.Begin()
 	defer cfg.End()
+
+	oldFiles, oldPlayback, oldLog := cfg.Files, cfg.Playback, cfg.Log
+	changedFiles, changedPlayback := false, false
 	if req.Files != nil {
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
 		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
@@ -156,14 +164,55 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 			merged.ExcludeGlobs = cfg.Files.ExcludeGlobs
 		}
 		cfg.Files = merged
-		// Пересобираем раздатчик файлов, чтобы новые корни применились сразу.
-		if s.d.Files != nil {
-			s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
-		}
+		changedFiles = true
 	}
 	if req.Playback != nil {
-		req.Playback.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
-		cfg.Playback = *req.Playback
+		// Тоже частичное обновление: PUT только с linkBudgetPercent раньше
+		// обнулял playTimeoutSec и hlsCacheSegments.
+		merged := *req.Playback
+		if merged.PlayTimeoutSec <= 0 {
+			merged.PlayTimeoutSec = cfg.Playback.PlayTimeoutSec
+		}
+		if merged.HLSCacheSegments <= 0 {
+			merged.HLSCacheSegments = cfg.Playback.HLSCacheSegments
+		}
+		merged.SegmentSec = 4 // поддерживается только 4 с (см. конфиг)
+		cfg.Playback = merged
+		changedPlayback = true
+	}
+	if req.Log != nil {
+		merged := *req.Log
+		if merged.Level == "" {
+			merged.Level = cfg.Log.Level
+		}
+		if merged.Dir == "" {
+			merged.Dir = cfg.Log.Dir
+		}
+		if merged.KeepDays <= 0 {
+			merged.KeepDays = cfg.Log.KeepDays
+		}
+		cfg.Log = merged
+	}
+	// Полная проверка конфига до записи: точечные проверки выше не покрывали
+	// диапазоны портов и прочие инварианты (ревью 2026-10-29, C11).
+	if err := cfg.Validate(); err != nil {
+		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
+		s.writeError(w, r, errBadRequest(err.Error()))
+		return
+	}
+	if err := cfg.SaveLocked(cfg.Path); err != nil {
+		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
+		s.writeError(w, r, errInternal(err))
+		return
+	}
+	if changedFiles && s.d.Files != nil {
+		s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
+		// Уже открытые сессии могли читать файлы, которые новыми корнями
+		// запрещены: останавливаем их, иначе ffmpeg продолжит отдавать поток
+		// из папки, которой больше нет в настройках (ревью 2026-10-29, C03).
+		s.revokeSessionsOutsideRoots()
+	}
+	if changedPlayback {
 		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
 		/* Resolver держит свою копию профиля: без этого новый бюджет канала
 		   применялся к решениям о direct/remux/transcode только после перезапуска
@@ -171,16 +220,6 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		if s.d.Resolver != nil {
 			s.d.Resolver.SetProfile(s.d.TV)
 		}
-	}
-	if req.Log != nil {
-		if req.Log.Level == "" {
-			req.Log.Level = cfg.Log.Level
-		}
-		cfg.Log = *req.Log
-	}
-	if err := cfg.SaveLocked(cfg.Path); err != nil {
-		s.writeError(w, r, errInternal(err))
-		return
 	}
 	if s.d.Log != nil {
 		s.d.Log.Info("конфиг обновлён через API",
@@ -334,4 +373,32 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(digits)
+}
+
+// revokeSessionsOutsideRoots останавливает HLS/файловые сессии, чьи источники
+// больше не входят в разрешённые корни (после правки files.roots).
+func (s *Server) revokeSessionsOutsideRoots() {
+	if s.d == nil || s.d.Registry == nil || s.d.Files == nil || s.d.Store == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, sess := range s.d.Registry.List() {
+		if sess.SourceType != "file" || sess.SourceID == "" {
+			continue
+		}
+		src, err := s.d.Store.Media.Source(ctx, sess.SourceID)
+		if err != nil || s.d.Files.Allowed(src.Path) {
+			continue
+		}
+		if s.d.HLS != nil {
+			s.d.HLS.Stop(sess.ID)
+		}
+		s.d.Registry.Remove(sess.ID)
+		if s.d.Store.Playback != nil {
+			_ = s.d.Store.Playback.Finish(ctx, sess.ID, 0, 0)
+		}
+		if s.d.Log != nil {
+			s.d.Log.Warn("сессия остановлена: источник вне новых roots", "session", sess.ID, "sourceId", sess.SourceID)
+		}
+	}
 }
