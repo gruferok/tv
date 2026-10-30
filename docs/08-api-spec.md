@@ -236,7 +236,7 @@ Authorization: Bearer <token>
   "durationSec":9300, "startPositionSec":1420, "reason":"audio dts→aac",
   "audio":[ {"idx":0,"lang":"rus","codec":"dts","channels":6,"chosen":false},
             {"idx":1,"lang":"eng","codec":"aac","channels":2,"chosen":true} ],
-  "subs":[ {"lang":"ru","title":"Форсированные","url":"http://192.168.1.10:8001/api/v1/subs/s_7f3a/ru.vtt","default":true} ],
+  "subs":[ {"lang":"ru","title":"Форсированные","url":"http://192.168.1.10:8001/api/v1/subs/s_7f3a/ru.vtt","default":true} ],   // сейчас всегда [] — см. §5, статус subs
   "files":[ {"id":2,"path":"Dune.2021.2160p.mkv"} ] }
 ```
 Поведение:
@@ -297,6 +297,11 @@ Authorization: Bearer <token>
 
 ### `GET /api/v1/subs/{session}/{lang}.vtt`
 WebVTT (внешний файл, извлечённые из контейнера или сконвертированные). `Content-Type: text/vtt; charset=utf-8`.
+
+> **Статус: не реализовано.** Сейчас endpoint отвечает `501 NOT_IMPLEMENTED`
+> (заглушка, Спринт 2), а в ответе `POST /api/v1/play` поле `subs` всегда
+> пустое (`[]`). Клиентский оверлей и парсер VTT готовы — не хватает только
+> серверного извлечения дорожек (`docs/07` §8).
 
 ### `GET /api/v1/subs/{session}/{lang}.json` (опционально, для отладки)
 Массив реплик `{start,end,text}` — используется, если клиент захочет рисовать субтитры сам без VTT-парсера.
