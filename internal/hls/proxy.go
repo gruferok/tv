@@ -196,7 +196,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	delete(p.errs, s.ID)
 	p.mu.Unlock()
 	go p.watchProc(s.ID, proc)
-	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6.5).
+	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6, п. 6).
 	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
 		// Неуспешный старт не должен оставлять работающий процесс и запись в картах.
 		p.stopProc(s.ID, proc)
@@ -742,7 +742,7 @@ type LocalSource struct {
 	StartSec    float64
 }
 
-// ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).
+// ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6).
 // Важно: `-force_key_frames` имеет смысл ТОЛЬКО при перекодировании — при `-c copy`
 // флаги игнорируются, и границы сегментов берутся по существующим keyframe.
 func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []string {
@@ -762,15 +762,31 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 		args = append(args, "-map", "0:v:0", "-c:v", "copy")
 		args = append(args, "-map", fmt.Sprintf("0:a:%d?", src.AudioIdx), "-c:a", "aac", "-ac", "2", "-b:a", "192k")
 	case playback.ModeTranscode:
+		// Управление качеством зависит от энкодера: -crf понимают только
+		// libx264/libx265. NVENC/QSV на -crf падают («crf not supported»), то
+		// есть при h264Encoder=h264_nvenc транскод не запускался вовсе
+		// (найдено при разборе C14, ревью 2026-10-29).
+		args = append(args, "-map", "0:v:0", "-c:v", p.videoCodec())
+		args = append(args, p.qualityArgs()...)
+		/* Бюджет канала: CRF не ограничивает пики, и «перекодированный» файл
+		   100 Мбит/с всё равно не влезал в 63 Мбит/с ТВ (ревью 2026-10-29, C14).
+		   -maxrate режет пиковую скорость, -bufsize (2×) — окно VBV. */
+		if s.MaxBitrateKbps > 0 {
+			args = append(args,
+				"-maxrate", strconv.Itoa(s.MaxBitrateKbps)+"k",
+				"-bufsize", strconv.Itoa(2*s.MaxBitrateKbps)+"k")
+		}
+		if vf := transcodeFilters(s); vf != "" {
+			args = append(args, "-vf", vf)
+		}
 		args = append(args,
-			"-map", "0:v:0", "-c:v", p.videoCodec(), "-preset", "veryfast", "-crf", "20",
 			"-pix_fmt", "yuv420p",
 			// keyframe-выравнивание: только здесь флаг имеет эффект (перекодирование включено).
 			"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", seg),
 			"-sc_threshold", "0",
 			"-map", fmt.Sprintf("0:a:%d?", src.AudioIdx), "-c:a", "aac", "-ac", "2", "-b:a", "192k")
 	}
-	// Храним только последние hlsCacheSegments сегментов (docs/06 §6.3):
+	// Храним только последние hlsCacheSegments сегментов (docs/06 §6, п. 3):
 	// раньше параметр не использовался, жил EVENT-плейлист, и кэш рос без границы.
 	// Сегменты старше окна удаляет сам ffmpeg; плейлист скользящий (MEDIA-SEQUENCE
 	// растёт), поэтому ссылок на удалённые файлы в нём нет.
@@ -787,6 +803,44 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 		"-hls_segment_filename", filepath.Join(dir, "seg-%06d.ts"),
 		filepath.Join(dir, "master.m3u8"))
 	return args
+}
+
+// transcodeFilters собирает -vf для транскода: тонемап HDR10→SDR и ограничение
+// разрешения. Порядок важен: сначала тонемап в исходном разрешении, затем
+// уменьшение — так zscale не работает с уже прореженной хромой.
+//
+// Тонемап требует ffmpeg, собранный с zimg (фильтр zscale). Без него ffmpeg
+// завершится с ошибкой «No such filter: 'zscale'», и это честнее, чем отдать
+// на SDR-панель HDR-поток с блёклыми цветами (docs/06 §6, п. 4).
+func transcodeFilters(s *playback.Session) string {
+	parts := make([]string, 0, 2)
+	if s != nil && s.HDRToSDR {
+		parts = append(parts, "zscale=t=linear:npl=100,format=gbrpf32le,"+
+			"zscale=p=bt709,tonemap=tonemap=hable:desat=0,"+
+			"zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+	}
+	if s != nil && s.MaxHeight > 0 {
+		// Одинарные кавычки оставляем в самой строке: запятая внутри min() —
+		// аргумент выражения, а не разделитель фильтров.
+		parts = append(parts, fmt.Sprintf("scale=-2:'min(ih,%d)'", s.MaxHeight))
+	}
+	return strings.Join(parts, ",")
+}
+
+// qualityArgs — параметры кодирования под конкретный энкодер.
+//
+// libx264: CRF 20 — «визуально прозрачно» при разумном CPU.
+// NVENC: VBR + CQ 20 и -b:v 0 (иначе CQ игнорируется и включается CBR).
+// QSV: global_quality (аналог CQ) + veryfast (у QSV нет x264-пресетов).
+func (p *Proxy) qualityArgs() []string {
+	switch p.videoCodec() {
+	case "h264_nvenc":
+		return []string{"-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"}
+	case "h264_qsv":
+		return []string{"-preset", "veryfast", "-global_quality", "20"}
+	default:
+		return []string{"-preset", "veryfast", "-crf", "20"}
+	}
 }
 
 func (p *Proxy) videoCodec() string {

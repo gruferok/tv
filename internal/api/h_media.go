@@ -376,6 +376,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			MediaID: mediaID, SourceID: sourceID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
+			MaxHeight: plan.MaxHeight, MaxBitrateKbps: plan.MaxBitrateKbps, HDRToSDR: plan.HDRToSDR,
 		})
 		// Греем начало файла в моторе (preload уходит в фон внутри клиента):
 		// без читателя поднятая раздача куски не тянет, и старт упирался в
@@ -450,6 +451,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
+			MaxHeight: plan.MaxHeight, MaxBitrateKbps: plan.MaxBitrateKbps, HDRToSDR: plan.HDRToSDR,
 		})
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.

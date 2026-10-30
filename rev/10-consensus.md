@@ -293,11 +293,33 @@
 |---|---|
 | `waitSegments` принимает `n > 0` + `#EXT-X-ENDLIST` в `master.m3u8` | `internal/hls/proxy.go` (`playlistComplete`) |
 | Незавершённый плейлист без ENDLIST и пустой каталог по-прежнему `ErrSegmentNotReady` | `internal/hls/proxy.go` |
-| Контракт обновлён | `docs/06-server-spec.md` §6.5 |
+| Контракт обновлён | `docs/06-server-spec.md` §6, п. 6 |
 
 Тесты: `TestWaitSegmentsAcceptsCompleteShortPlaylist`, `TestWaitSegmentsStillWaitsWithoutEndlist`, `TestWaitSegmentsEmptyDir`.
 
 Доказательство на исходном коде: клип с одним сегментом и ENDLIST даёт `ErrSegmentNotReady` по таймауту.
+
+### C14 — resolver: все ограничения сразу, транскод с бюджетом и тонемапом ✅ (закрыта resolver-часть)
+
+| Что | Файлы |
+|---|---|
+| Нет ранних `return`: кодек, контейнер, звук, битрейт и HDR собираются вместе, режим — самый строгий | `internal/playback/playback.go` (`planFile`, `want`/`modeRank`) |
+| Неизвестный ТВ кодек (AV1/VP9/MPEG-4) → `transcode`, а не `ErrUnsupported` | `internal/playback/playback.go` |
+| Контейнер вне `containers` при знакомом кодеке → `remux` (`ContainerSupported`) | `internal/config/tvprofile.go`, `internal/playback/playback.go` |
+| Бюджет: `bitrate × 115 > budget × 100` (запас 15 %, без целочисленного деления) | `internal/playback/playback.go` |
+| Ограничения транскода в плане: `MaxBitrateKbps`, `MaxHeight=1080`, `HDRToSDR`; ставятся и после lift | `internal/playback/playback.go` (`applyTranscodeLimits`) |
+| ffmpeg: `-maxrate`/`-bufsize`, `scale=-2:'min(ih,1080)'`, цепочка `zscale`+`tonemap`, качество под энкодер (`-crf`/`-cq`/`-global_quality`) | `internal/hls/proxy.go` (`ffmpegArgs`, `transcodeFilters`, `qualityArgs`) |
+| HDR из ffprobe: `color_transfer` → `hdr10`/`hlg` в `FileInfo` и в `MediaSource` | `internal/torrent/client.go`, `internal/playback/playback.go` (`PlanTorrent`) |
+| Ограничения копируются в сессию | `internal/api/h_media.go` |
+| Контракт и обоснования | `docs/06-server-spec.md` §5.2, §6 |
+
+Тесты: `TestPlanFileHevcAviHdrHighBitrateTranscodes` (сценарий находок #11–#12), `TestPlanFileHevcAviWithinBudgetRemuxes`, `TestPlanFileUnsupportedCodecTranscodes`, `TestPlanFileHdrConfirmedStaysDirect`, `TestPlanFileBitrateBoundary`, `TestPlanFileH264InUnknownContainerRemuxes`, `TestLiftedTranscodeGetsLimits`, `TestTranscodeAppliesBitrateBudget`, `TestTranscodeWithoutBudgetHasNoRateFlags`, `TestTranscodeToneMapsHDRToSDR`, `TestTranscodeAppliesMaxHeight`, `TestQualityArgsPerEncoder`, `TestProbeFileDetectsHDR`, `TestProbeFileSDRHasNoHDR`, `TestHDRFromTransfer`.
+
+Доказательство на исходном коде: `remux` вместо `transcode` (HEVC/AVI+HDR10+100 Мбит), ошибка `формат не поддерживается` на AV1, `direct` для H.264/AVI, `direct` для 54 783 кбит/с при бюджете 63 000; в `proxy.go` исходной версии нет `-maxrate`/`tonemap`.
+
+**Ограничение проверки:** ffmpeg в песочнице отсутствует — проверены только аргументы и решения резолвера; живой HDR10-образец и железо ТВ не задействованы. Для локальных файлов поле `hdr` никем не заполняется (сканер без ffprobe) — HDR-детект работает для торрентов, остальное остаётся в #16.
+
+**Что из C14 осталось открытым:** #29 — выбранное в настройках клиента качество («до 1080p», «экономия») по-прежнему не передаётся в `/play` и на сервер не влияет; #16 — duration/прогресс (Resolver получает нулевую длительность локального файла). Оба пункта требуют контракта с клиентом и не входят в эту правку.
 
 ### C35 — три известных падения `go test` устранены ✅
 
@@ -314,14 +336,14 @@
 | Проверка | Результат |
 |---|---|
 | `go vet ./...` | успешно |
-| `go test ./...` (копия с настоящим SQLite-драйвером; песочница собирает через заглушку `modernc.org/sqlite`) | все тесты проходят, включая ранее падавшие `TestIDsAreStableAndCaseInsensitive`, `TestParseName`, `TestExtOf` (C35) |
-| `go test -race` по `api`, `hls`, `playback` (новые тесты) | успешно |
+| `go test -count=1 ./...` в копии с настоящим SQLite (`mattn/go-sqlite3`, CGO, модуль взят через `GOPROXY=direct`) | все 13 пакетов с тестами проходят, включая ранее падавшие `TestIDsAreStableAndCaseInsensitive`, `TestParseName`, `TestExtOf` (C35) |
+| `go test -count=1 -race ./...` (та же копия) | все пакеты успешно |
 | ES5-гейт и Node-харнессы (7 файлов) | успешно |
 | Python-гейты 8–12, 14 | успешно; `check-gotests` — 92 функции, 11 пакетов |
 | `tools/review/runner.py`, `tools/code-review/runner.py` | 0 блокеров/важных/мелких, только info |
 
-**Честное ограничение:** `go test ./...` выполнялся с локальной заглушкой `modernc.org/sqlite` (модуль недоступен из песочницы), поэтому поведение реальной SQLite не проверялось; заглушка не входит в коммит. Windows-служба, PowerShell, Tizen/AVPlay и настоящий TorrServer не запускались.
+**Честное ограничение:** `go test ./...` и `-race` прогнаны в копии репозитория, где драйвер `modernc.org/sqlite` заменён на `mattn/go-sqlite3` (CGO) — чистый `modernc` из песочницы не скачивается. Замена живёт только в `/tmp`, в коммит не входит; SQL-диалект и pragma-строки при замене правились, поэтому поведение именно `modernc` не проверялось. Windows-служба, PowerShell, Tizen/AVPlay, настоящий TorrServer и ffmpeg не запускались.
 
 ### Что дальше
 
-Волна 1 закрыта (C03–C10), в волне 2 закрыты C11, C15 и C16. Дальше — C12 TVLink/сессии, C13 AVPlay, C14 resolver. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 закрыта (C03–C10), в волне 2 закрыты C11, C14, C15 и C16. Дальше — C12 TVLink/сессии и C13 AVPlay. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.

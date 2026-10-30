@@ -154,7 +154,7 @@ func TestFailedStartStopsProcess(t *testing.T) {
 }
 
 // Параметры ffmpeg: окно из hlsCacheSegments и удаление старых сегментов —
-// иначе кэш растёт без границы (docs/06 §6.3, находка 08).
+// иначе кэш растёт без границы (docs/06 §6, п. 3; находка 08).
 func TestFFmpegArgsLimitSegmentCache(t *testing.T) {
 	p := newTestProxy(t, "ffmpeg", 2, 12)
 	args := strings.Join(p.ffmpegArgs(session("s_eeeeee"), LocalSource{Path: "movie.mkv"}, "/cache/s_eeeeee"), " ")

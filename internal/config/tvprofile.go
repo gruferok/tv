@@ -4,15 +4,15 @@ package config
 // Создаётся по итогам Sprint 0 (docs/specs/hardware-verification.md) и правится в веб-морде
 // без пересборки клиента. Профиль — единственный источник решений Playback Resolver'а.
 type TVProfile struct {
-	Model      string           `json:"model"`
-	Tizen      string           `json:"tizen"`
-	MaxLinkMbps int             `json:"maxLinkMbps"`
-	Containers []string         `json:"containers"`
-	Video      TVProfileVideo   `json:"video"`
-	Audio      TVProfileAudio   `json:"audio"`
-	HLS        TVProfileHLS     `json:"hls"`
-	Subtitles  TVProfileSubs    `json:"subtitles"`
-	Network    TVProfileNetwork `json:"network"`
+	Model       string           `json:"model"`
+	Tizen       string           `json:"tizen"`
+	MaxLinkMbps int              `json:"maxLinkMbps"`
+	Containers  []string         `json:"containers"`
+	Video       TVProfileVideo   `json:"video"`
+	Audio       TVProfileAudio   `json:"audio"`
+	HLS         TVProfileHLS     `json:"hls"`
+	Subtitles   TVProfileSubs    `json:"subtitles"`
+	Network     TVProfileNetwork `json:"network"`
 }
 
 // TVProfileVideo — что ТВ умеет по видео.
@@ -37,9 +37,9 @@ type TVProfileAudio struct {
 
 // TVProfileHLS — параметры HLS для этого ТВ.
 type TVProfileHLS struct {
-	Preferred      string `json:"preferred"` // ts|fmp4 (для Tizen 3.0 — ts)
-	SegmentSec     int    `json:"segmentSec"`
-	KeyframeAligned bool  `json:"keyframeAligned"`
+	Preferred       string `json:"preferred"` // ts|fmp4 (для Tizen 3.0 — ts)
+	SegmentSec      int    `json:"segmentSec"`
+	KeyframeAligned bool   `json:"keyframeAligned"`
 }
 
 // TVProfileSubs — способ показа субтитров (свой оверлей, docs/07 §8).
@@ -118,21 +118,66 @@ func (p TVProfile) AudioSupported(codec string) (bool, bool) {
 	}
 }
 
+// ContainerSupported сообщает, открывает ли ТВ этот контейнер вообще.
+// Пустой список в профиле означает «ограничения нет»: старые конфиги без
+// Containers не должны внезапно начинать ремуксить всё подряд.
+func (p TVProfile) ContainerSupported(container string) bool {
+	if len(p.Containers) == 0 {
+		return true
+	}
+	c := normalizeCodec(container)
+	if c == "" {
+		return true
+	}
+	for _, allowed := range p.Containers {
+		if normalizeCodec(allowed) == c {
+			return true
+		}
+	}
+	return false
+}
+
 // VideoSupported сообщает, играет ли ТВ видеокодек в контейнере напрямую.
 // HEVC на Tizen 3.0 идёт только в MKV/MP4/TS (docs/02, ADR-6).
+//
+// Контейнер проверяется для ЛЮБОГО кодека: раньше H.264 в .avi/.mpg считался
+// поддержанным (проверялся только кодек), /play отдавал direct, и ТВ пытался
+// открыть файл, который не открывает (ревью 2026-10-29, C14).
 func (p TVProfile) VideoSupported(vcodec, container string) bool {
+	if !p.ContainerSupported(container) {
+		return false
+	}
+	if !p.VideoCodecSupported(vcodec) {
+		return false
+	}
 	c := normalizeCodec(container)
+	if isHEVC(vcodec) {
+		// HEVC в контейнерах помимо MKV/MP4/TS ТВ не открывает (docs/02, ADR-6):
+		// лечится ремуксом, поэтому проверка контейнера живёт здесь, а не в
+		// VideoCodecSupported (иначе H.264 в том же AVI считался бы неподдержанным
+		// кодеком и уезжал в транскод вместо перепаковки).
+		return c == "mkv" || c == "mp4" || c == "ts"
+	}
+	return true
+}
+
+// VideoCodecSupported — понимает ли ТВ кодек ВНЕ ЗАВИСИМОСТИ от контейнера.
+// Нужен резолверу, чтобы отличить «не тот контейнер» (ремукс) от «не тот
+// кодек» (транскод).
+func (p TVProfile) VideoCodecSupported(vcodec string) bool {
 	switch normalizeCodec(vcodec) {
 	case "hevc", "h265":
-		if !p.Video.HEVC {
-			return false
-		}
-		return c == "mkv" || c == "mp4" || c == "ts"
+		return p.Video.HEVC
 	case "h264", "avc1", "avc":
 		return p.Video.H264
 	default:
 		return false
 	}
+}
+
+func isHEVC(vcodec string) bool {
+	c := normalizeCodec(vcodec)
+	return c == "hevc" || c == "h265"
 }
 
 func normalizeCodec(s string) string {
