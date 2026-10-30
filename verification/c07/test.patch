@@ -1,0 +1,41 @@
+--- /dev/null	2026-06-15 17:00:00.821923143 +0000
++++ b/internal/hls/proxy_absuri_test.go	2026-10-30 06:08:40.896849838 +0000
+@@ -0,0 +1,38 @@
++package hls
++
++import "testing"
++
++// Внешний URI из плейлиста не должен получать токен orc ни в каком написании:
++// плейлист приходит из торрент-контента, то есть из недоверенных данных.
++// Регрессия находки C07: раньше распознавались только префиксы в нижнем регистре.
++func TestIsAbsoluteURICaseInsensitive(t *testing.T) {
++	external := []string{
++		"https://attacker.example/k",
++		"HTTPS://attacker.example/k",
++		"HtTpS://attacker.example/k",
++		"http://attacker.example/k",
++		"ftp://attacker.example/k",
++		"ws://attacker.example/k",
++		"rtmp://attacker.example/k",
++		"data:text/plain,x",
++		"//attacker.example/k",
++		" http://attacker.example/k",
++	}
++	for _, uri := range external {
++		if !isAbsoluteURI(uri) {
++			t.Errorf("isAbsoluteURI(%q) = false, ожидалось true: внешний URI получил бы токен", uri)
++		}
++	}
++	local := []string{
++		"seg/init.mp4",
++		"seg/00001.ts",
++		"../seg/00001.ts",
++		"s_1a2b3c4d/master.m3u8",
++		"",
++	}
++	for _, uri := range local {
++		if isAbsoluteURI(uri) {
++			t.Errorf("isAbsoluteURI(%q) = true, ожидалось false: локальный сегмент остался бы без токена", uri)
++		}
++	}
++}
