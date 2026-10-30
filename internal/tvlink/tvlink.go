@@ -17,6 +17,7 @@ package tvlink
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -81,19 +82,19 @@ type UIState struct {
 
 // PlayState — что играет прямо сейчас.
 type PlayState struct {
-	Active      bool    `json:"active"`
-	Session     string  `json:"session,omitempty"`
-	Kind        string  `json:"kind,omitempty"` // torrent | file | online
-	Title       string  `json:"title,omitempty"`
-	PositionSec float64 `json:"positionSec"`
-	DurationSec float64 `json:"durationSec"`
-	State       string  `json:"state"` // playing | paused | stopped | buffering
-	Mode        string  `json:"mode,omitempty"`
-	Audio       string      `json:"audio,omitempty"`
-	Subs        string      `json:"subs,omitempty"`
-	SubsTracks  []SubsTrack `json:"subsTracks,omitempty"`
+	Active      bool         `json:"active"`
+	Session     string       `json:"session,omitempty"`
+	Kind        string       `json:"kind,omitempty"` // torrent | file | online
+	Title       string       `json:"title,omitempty"`
+	PositionSec float64      `json:"positionSec"`
+	DurationSec float64      `json:"durationSec"`
+	State       string       `json:"state"` // playing | paused | stopped | buffering
+	Mode        string       `json:"mode,omitempty"`
+	Audio       string       `json:"audio,omitempty"`
+	Subs        string       `json:"subs,omitempty"`
+	SubsTracks  []SubsTrack  `json:"subsTracks,omitempty"`
 	AudioTracks []AudioTrack `json:"audioTracks,omitempty"`
-	BufferedSec int         `json:"bufferedSec"`
+	BufferedSec int          `json:"bufferedSec"`
 }
 
 // NetState — связность (панель показывает, почему команда не доходит).
@@ -153,6 +154,12 @@ type Hub struct {
 	ttl time.Duration
 	max int
 
+	/* epoch — идентификатор запуска orc. seq живёт только в памяти и после
+	   перезапуска начинается заново с 1, а клиент хранит свой курсор since:
+	   без эпохи новые команды не доходили, пока счётчик не перегонит старый
+	   курсор (ревью 2026-10-29, C12). */
+	epoch string
+
 	mu          sync.Mutex
 	seq         int64
 	queue       []Command
@@ -170,7 +177,28 @@ func New(lg *log.Logger, ttl time.Duration, max int) *Hub {
 	if max <= 0 {
 		max = 200
 	}
-	return &Hub{lg: lg, ttl: ttl, max: max, changed: make(chan struct{})}
+	return &Hub{lg: lg, ttl: ttl, max: max, changed: make(chan struct{}), epoch: newEpoch()}
+}
+
+// newEpoch — метка запуска: время создания хаба + случайный хвост.
+// Секретов здесь нет, длина фиксированная, значение только сравнивается.
+func newEpoch() string {
+	var buf [6]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%d-%x", time.Now().Unix(), buf)
+}
+
+// Epoch — идентификатор текущего запуска orc. Приложение сравнивает его со
+// своим: несовпадение означает «orc перезапустился, курсор since недействителен».
+func (h *Hub) Epoch() string { return h.epoch }
+
+// Seq — последний выданный номер команды (курсор long-poll).
+func (h *Hub) Seq() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.seq
 }
 
 // PushKey — команда класса «ввод» (панель = второй пульт).

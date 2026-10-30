@@ -58,6 +58,30 @@
   var playOpts = null;        /* дорожка/субтитры исходного запроса — переживают switchMode */
   var switchCount = 0;
   var lastSwitchAt = 0;
+  /* playGen — поколение запуска. Каждый новый старт/останов/перестроение
+     увеличивает его; все асинхронные продолжения (ответ /play, prepareAsync,
+     таймеры, события AVPlay) сверяют своё поколение с текущим и молча
+     завершаются, если оно устарело. Без этого поздний success-callback после
+     stop() вызывал play() и «воскрешал» уже закрытый плеер, а ответ /play,
+     пришедший после смены источника, перезаписывал session/plan чужой сессией
+     (ревью 2026-10-29, C13). */
+  var playGen = 0;
+
+  function newGeneration() {
+    playGen += 1;
+    return playGen;
+  }
+
+  function generationCurrent(gen) {
+    return gen === playGen;
+  }
+
+  /* cancelledError — отличимая ошибка «запуск отменён», её не показываем. */
+  function cancelledError() {
+    var err = new Error('запуск отменён');
+    err.code = 'PLAYER_CANCELLED';
+    return err;
+  }
 
   /* ensurePlayerObject() — плагин AVPlay живёт в <object type="application/avplayer">.
      В обычной сборке он уже есть в index.html. Вариант сборки без этого элемента
@@ -186,7 +210,14 @@
 
   /* ---- AVPlay-события ---- */
 
-  function makeListener(onFailed, isPrepared, onFirstPlaytime, preparationContext) {
+  function makeListener(onFailed, isPrepared, onFirstPlaytime, preparationContext, gen) {
+    /* Слушатель живёт дольше своего запуска: AVPlay может прислать ошибку или
+       завершение уже после stop()/нового старта. Такие события относятся к
+       прошлому поколению и не должны гасить чужую сессию (ревью 2026-10-29, C13). */
+    function stale() {
+      return gen !== undefined && !generationCurrent(gen);
+    }
+
     function detailsWithContext(extra) {
       var details = preparationContext ? preparationContext() : {};
       var key;
@@ -234,6 +265,7 @@
         }
       },
       onstreamcompleted: function () {
+        if (stale()) { return; }
         ORC.store.clearResume(resumeKey(currentSource));
         setState('ended');
         emit('ended', { position: position, duration: duration });
@@ -241,6 +273,7 @@
         stopProgress();
       },
       onerror: function (err) {
+        if (stale()) { return; }
         if (!session && state === 'error') { return; }
         var code = safeDiagnosticText(err && err.name ? err.name : 'PLAYER_ERROR_UNKNOWN');
         var avplayMessage = safeDiagnosticText(err && err.message ? err.message : '');
@@ -298,14 +331,19 @@
     return ORC.api.play(req);
   }
 
-  function playWithReadyRetry(source, startPositionSec, opts, waitedMs) {
+  function playWithReadyRetry(source, startPositionSec, opts, waitedMs, gen) {
+    if (gen !== undefined && !generationCurrent(gen)) {
+      return Promise.reject(cancelledError());
+    }
     return requestPlay(source, startPositionSec, opts).catch(function (err) {
+      if (gen !== undefined && !generationCurrent(gen)) { throw cancelledError(); }
       var isReady = err && (err.code === 'SOURCE_NOT_READY' || err.code === 'TORRENT_NO_PIECES');
       if (isReady && waitedMs < READY_MAX_MS) {
         setState('preparing', 'Ждём первых секунд потока…');
-        return new Promise(function (resolve) {
+        return new Promise(function (resolve, reject) {
           window.setTimeout(function () {
-            resolve(playWithReadyRetry(source, startPositionSec, opts, waitedMs + READY_RETRY_MS));
+            if (gen !== undefined && !generationCurrent(gen)) { reject(cancelledError()); return; }
+            resolve(playWithReadyRetry(source, startPositionSec, opts, waitedMs + READY_RETRY_MS, gen));
           }, READY_RETRY_MS);
         });
       }
@@ -374,7 +412,8 @@
 
   /* ---- открытие/переоткрытие сессии ---- */
 
-  function openStream(streamUrl, startPositionSec, timeoutMs) {
+  function openStream(streamUrl, startPositionSec, timeoutMs, gen) {
+    if (gen === undefined) { gen = playGen; }
     if (!avplay()) {
       setState('error', 'AVPlay недоступен (запустите приложение на телевизоре)');
       emit('error', { code: 'NO_AVPLAY', message: 'AVPlay недоступен', position: startPositionSec || 0 });
@@ -387,8 +426,19 @@
       var firstPlaytimeReported = false;
       var startedAt = nowMs();
       var timeout = timeoutMs || PREPARE_TIMEOUT_MS;
+      /* Запуск отменён (stop/новый старт/перестроение): не трогаем ни AVPlay,
+         ни сервер — ими уже владеет следующее поколение. */
+      function cancelled() {
+        return !generationCurrent(gen);
+      }
       function fail(message, code) {
         if (finished) { return; }
+        if (cancelled()) {
+          finished = true;
+          if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+          reject(cancelledError());
+          return;
+        }
         message = safeDiagnosticText(message);
         code = safeDiagnosticText(code || 'PLAYER_PREPARE_FAILED');
         finished = true;
@@ -427,6 +477,12 @@
 
       function onPrepared() {
         if (finished) { return; }
+        if (cancelled()) {
+          finished = true;
+          if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+          reject(cancelledError());
+          return;
+        }
         playbackDiagnostic('player-prepared', 'AVPlay подготовил поток', {
           elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
         });
@@ -458,6 +514,13 @@
       }
 
       function onPrepareError(error) {
+        if (finished) { return; }
+        if (cancelled()) {
+          finished = true;
+          if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+          reject(cancelledError());
+          return;
+        }
         var code = error && error.name ? error.name : 'AVPLAY_PREPARE_FAILED';
         var message = error && error.message ? error.message : (typeof error === 'string' ? error : 'подготовка отклонена');
         fail('AVPlay prepareAsync: ' + safeDiagnosticText(message), code);
@@ -466,6 +529,11 @@
       function onAvplayFailed(error) {
         if (finished) { return; }
         finished = true;
+        if (cancelled()) {
+          if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+          reject(cancelledError());
+          return;
+        }
         if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
         reject(error);
       }
@@ -473,6 +541,12 @@
       prepareTimer = window.setTimeout(function () {
         fail('AVPlay не подготовил поток за ' + (timeout / 1000) + ' с', 'AVPLAY_PREPARE_TIMEOUT');
       }, timeout);
+
+      if (cancelled()) {
+        if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
+        reject(cancelledError());
+        return;
+      }
 
       try {
         /* Слой показываем ДО open(): к моменту success-callback разметка уже в layout.
@@ -493,7 +567,7 @@
             prepareCallbackReceived: prepared,
             buffering: buffering
           };
-        }));
+        }, gen));
         /* В Tizen prepareAsync принимает success/error callbacks. onprepared —
            не событие setListener; ожидание его оставляло плеер в READY до timeout. */
         webapis.avplay.prepareAsync(onPrepared, onPrepareError);
@@ -520,6 +594,7 @@
 
   function startSession(source, opts) {
     opts = opts || {};
+    var gen = newGeneration();
     currentSource = source;
     resolvedFileID = source && source.fileId ? source.fileId : 0;
     /* Новый запрос пользователя — начинаем счётчик перестроек заново. */
@@ -535,7 +610,17 @@
       }
     }
     setState('preparing', 'Отправляю запрос на сервер…');
-    return playWithReadyRetry(source, resumeFrom, opts, 0).then(function (res) {
+    return playWithReadyRetry(source, resumeFrom, opts, 0, gen).then(function (res) {
+      if (!generationCurrent(gen)) {
+        /* Пока ждали /play, пользователь остановил просмотр или начал другой
+           источник. Сессия, которую сервер уже создал, больше никому не нужна:
+           закрываем её сразу, иначе она живёт до reap (30 с), греет ffmpeg и
+           держит каталог кэша (ревью 2026-10-29, C12/C13). */
+        if (res && res.session) {
+          ORC.api.stop(res.session, res.startPositionSec || 0).catch(function () {});
+        }
+        throw cancelledError();
+      }
       if (!res || !res.stream) {
         throw new ORC.api.ApiError(500, 'BAD_PLAY_RESPONSE', 'Сервер не вернул поток');
       }
@@ -555,7 +640,8 @@
          редкий Range-кусок, оставляет сессию без heartbeat и сервер удаляет её
          через 30 секунд ещё до нашего таймаута. */
       startHeartbeat();
-      return openStream(res.stream, position, prepareTimeoutFor(source, res)).then(function () {
+      return openStream(res.stream, position, prepareTimeoutFor(source, res), gen).then(function () {
+        if (!generationCurrent(gen)) { throw cancelledError(); }
         startProgress();
         return plan;
       });
@@ -569,6 +655,7 @@
     var at = position;
     var src = currentSource;
     if (!src) { return Promise.resolve(false); }
+    var gen = newGeneration();
     /* Ограничители: не чаще одного перестроения в 20 с и не больше трёх подряд.
        Дальше честно сообщаем, что поток сам не поднимается, — иначе бесконечная
        карусель stop/open на ТВ. */
@@ -589,6 +676,10 @@
     /* Дорожку и субтитры сохраняем: раньше перестроение сбрасывало выбор
        пользователя на первую дорожку. */
     return requestPlay(src, at, playOpts || {}).then(function (res) {
+      if (!generationCurrent(gen)) {
+        if (res && res.session) { ORC.api.stop(res.session, at).catch(function () {}); }
+        throw cancelledError();
+      }
       plan = res;
       session = res.session;
       resolvedFileID = res.fileId || (src && src.fileId) || 0;
@@ -600,11 +691,13 @@
         stream: safeStreamUrl(res.stream)
       });
       startHeartbeat();
-      return openStream(res.stream, position, prepareTimeoutFor(src, res)); /* новый поток на той же позиции */
+      return openStream(res.stream, position, prepareTimeoutFor(src, res), gen); /* новый поток на той же позиции */
     }).then(function () {
+      if (!generationCurrent(gen)) { throw cancelledError(); }
       startProgress();
       return true;
     }).catch(function (err) {
+      if (err && err.code === 'PLAYER_CANCELLED') { throw err; }
       if (state !== 'error') {
         setState('error', ORC.err(err));
         ORC.ui.toast('Не удалось перестроить поток: ' + ORC.err(err), 'error');
@@ -617,6 +710,10 @@
     if (!avplay() || !session) { return Promise.resolve(false); }
     var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
     var tries = 0;
+    /* Пауза запоминается ДО setState('buffering'): иначе в финальном .then
+       state уже 'buffering', условие «было паузе» не срабатывало, и seek на
+       паузе запускал воспроизведение (ревью 2026-10-29, C13). */
+    var wasPaused = state === 'paused';
 
     function attempt() {
       tries += 1;
@@ -653,13 +750,21 @@
 
     setState('buffering', 'Перематываю…');
     return attempt().then(function (ok) {
-      setState(state === 'paused' ? 'paused' : 'playing');
+      setState(wasPaused ? 'paused' : 'playing');
+      if (wasPaused) {
+        /* AVPlay после setCurrentTime может сам перейти в PLAYING — возвращаем паузу. */
+        try { webapis.avplay.pause(); } catch (e) { /* уже на паузе */ }
+      }
       if (ok) { emit('time', { position: position, duration: duration }); }
       return ok;
     });
   }
 
   function close(reason) {
+    /* Останавливаем поколение ДО любых действий: всё, что сейчас летит
+       (ответ /play, prepareAsync, таймеры), станет устаревшим и не сможет
+       заново открыть поток после выхода из плеера (ревью 2026-10-29, C13). */
+    newGeneration();
     stopHeartbeat();
     stopProgress();
     saveLocalPosition();
@@ -692,7 +797,12 @@
         ORC.ui.toast('Плеер доступен только на телевизоре (нет webapis.avplay)', 'error');
         return Promise.reject(new Error('AVPlay недоступен'));
       }
-      stopAvplay();
+      /* Прежняя сессия закрывается ПЕРЕД новым /play: прямой stopAvplay()
+         оставлял серверную сессию, ffmpeg и запись истории открытыми, а панель
+         показывала «играет» старый источник (ревью 2026-10-29, C12).
+         close() сохраняет локальную позицию, отправляет /stop и только потом
+         начинается новый запуск. */
+      close('switch');
       return startSession(source, opts || {});
     },
 

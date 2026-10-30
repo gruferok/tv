@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"orc/internal/fsmedia"
@@ -195,6 +196,26 @@ func queryInt(r *http.Request, name string, def, min, max int) int {
 		return max
 	}
 	return n
+}
+
+// queryInt64 — как queryInt, но для 64-битных курсоров (since в /tv/commands).
+// Отличие принципиальное: молча вернуть значение по умолчанию нельзя. Раньше
+// `since` шёл через queryInt с потолком 1 000 000, и `since=1000001` превращался
+// в 0 — сервер отдавал последние команды, приложение применяло их повторно
+// (ревью 2026-10-29, C12). Здесь мусор и отрицательные значения — ошибка 400.
+func queryInt64(r *http.Request, name string) (int64, bool, error) {
+	v := strings.TrimSpace(r.URL.Query().Get(name))
+	if v == "" {
+		return 0, false, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, false, errBadRequest("параметр %s должен быть целым числом (получено %q)", name, v)
+	}
+	if n < 0 {
+		return 0, false, errBadRequest("параметр %s не может быть отрицательным", name)
+	}
+	return n, true, nil
 }
 
 func parsePositiveInt(s string) (int, error) {

@@ -483,7 +483,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 |---|---|---|---|
 | `GET` | `/api/v1/tv/state` | `{has, stale, ageMs, state:{app, ui, play, net, accepting, updatedAt}}` — зеркало ТВ (форма ниже) | панель (опрос 1 Гц) |
 | `POST` | `/api/v1/tv/state` | приложение → `{app, ui, play, net, accepting}` (+`updatedAt`) → `{ok, updatedAt}` | приложение |
-| `GET` | `/api/v1/tv/commands?since=<seq>` | long-poll ≤ `tvlink.longPollSec` (30 с): `{commands:[{seq, key\|action, args, text, holdMs}], seq}`; команда отдаётся сразу, не дожидаясь таймаута | приложение |
+| `GET` | `/api/v1/tv/commands?since=<seq>` | long-poll ≤ `tvlink.longPollSec` (30 с): `{commands:[{seq, key\|action, args, text, holdMs}], seq, head, epoch}`; команда отдаётся сразу, не дожидаясь таймаута | приложение |
 | `POST` | `/api/v1/tv/commands` | `{"key":"up"}` либо `{"action":"play","args":{…}}` либо `{"text":"…"}` (+`holdMs`) → `{seq}`; `key` вместе с `action` — `400` | панель |
 | `POST` | `/api/v1/tv/remote/key` | `{ "key":"KEY_VOLUP", "times":1, "hold":false }` — ключ ТВ-уровня (WS-remote ТВ, порт 8001/8002 ТВ) | панель |
 | `POST` | `/api/v1/tv/remote/app` | `{ "appId":"Jellyfin01.App" }` — запустить приложение ТВ (в т.ч. своё) | панель |
@@ -502,6 +502,14 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 
 Команда `text` — ввод текста в открытую на ТВ виртуальную клавиатуру (`client/js/vkbd.js`);
 спецзначение `"\b"` — стереть символ. Длиннее 512 символов текст обрезается на клиенте.
+
+**Курсор `since` и метка запуска `epoch` (ревью 10, C12).** `since` — 64-битное целое ≥ 0;
+не число, дробь или отрицательное значение → `400 BAD_REQUEST` (раньше параметр молча обрезался
+до 0 при значении > 1 000 000, и приложение повторно применяло последние команды).
+`seq` в ответе — номер последней **отданной** команды (курсор двигается только по ней),
+`head` — текущая голова очереди (диагностика), `epoch` — метка запуска orc.
+`seq` живёт в памяти и после перезапуска начинается с 1, поэтому приложение обязано сравнить
+`epoch` со своим и при несовпадении сбросить курсор в 0; команды с `seq ≤ since` не применяются.
 
 Состояние (`POST`/`GET /api/v1/tv/state`), которое приложение публикует раз в секунду:
 

@@ -64,7 +64,17 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(errNoTVLink))
 		return
 	}
-	since := int64(queryInt(r, "since", 0, 0, 0))
+	/* since — 64-битный курсор. Раньше это был queryInt с потолком 1 000 000:
+	   `since=1000001` молча превращался в 0, и приложение повторно применяло
+	   последние команды на каждом опросе (ревью 2026-10-29, C12). */
+	since, supplied, err := queryInt64(r, "since")
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if !supplied {
+		since = 0
+	}
 	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
 	if wait <= 0 {
 		wait = 30 * time.Second
@@ -81,7 +91,17 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "seq": lastSeq(cmds)})
+	/* seq — номер последней ОТДАННОЙ команды, а не голова очереди: между
+	   возвратом Wait и формированием ответа в очередь могла лечь новая команда,
+	   и клиент, приняв голову за курсор, пропустил бы её. epoch — метка запуска
+	   orc: после перезапуска seq снова начинается с 1, и без эпохи клиент с
+	   большим since не увидел бы новых команд (ревью 2026-10-29, C12). */
+	writeJSON(w, http.StatusOK, map[string]any{
+		"commands": cmds,
+		"seq":      lastSeq(cmds),
+		"head":     s.d.Link.Seq(),
+		"epoch":    s.d.Link.Epoch(),
+	})
 }
 
 // handleTVCommandsPost — POST /api/v1/tv/commands: панель (или телефон) шлёт команду.

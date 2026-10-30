@@ -299,6 +299,39 @@
 
 Доказательство на исходном коде: клип с одним сегментом и ENDLIST даёт `ErrSegmentNotReady` по таймауту.
 
+### C12 — TVLink/сессии: эпоха сервера, int64 `since`, дедупликация, закрытие старой сессии ✅
+
+| Что | Файлы |
+|---|---|
+| `Hub.epoch` (метка запуска orc) + `Hub.Seq()`; ответ long-poll `{commands, seq, head, epoch}` | `internal/tvlink/tvlink.go`, `internal/api/h_tv.go` |
+| `since` — 64-битный: не число/дробь/отрицательное → `400 BAD_REQUEST` (раньше `queryInt` обрезал >1 000 000 до 0) | `internal/api/respond.go` |
+| `seq` = последняя отданная команда, `head` — голова очереди: команда, пришедшая между снимком и ответом, не теряется | `internal/api/h_tv.go` |
+| Клиент: поколение канала `runGen`, проверка `running`/`accepting` перед применением, сброс `since` при смене `epoch`, пропуск команд с `seq ≤ since` | `client/js/tvlink.js` |
+| Новая сессия только после закрытия старой: `start()` → `close('switch')` (позиция → `/stop` → новый `/play`) | `client/js/player.js` |
+| Контракт | `docs/08-api-spec.md` §12, `docs/07-client-spec.md` §7 |
+
+Тесты (Go): `TestTVCommandsKeepsLargeSince`, `TestTVCommandsRejectsNonNumericSince`, `TestTVCommandsAcceptsLargeSince`, `TestTVCommandsReturnsEpochAndHead`, `TestTVCommandsSeqIsLastDelivered`.
+Тесты (Node): `client/tools/test-tvlink.js` — сценарии `dedupBySeq`, `epochReset`, `latePollAfterStop`, `latePollAfterDisable` (всего 17); `client/tools/test-player-lifecycle.js` — проверка смены источника (16).
+
+Доказательство на исходном коде: `since=1000001` → пустая выдача после обрезки в 0 и повтор команд; дубли применялись дважды; после рестарта сервера курсор не сбрасывался; поздний long-poll выполнял команду после `stop()`; при смене источника `/stop` старой сессии не отправлялся.
+
+### C13 — жизненный цикл AVPlay: поколение запуска, поздние callbacks, seek на паузе ✅
+
+| Что | Файлы |
+|---|---|
+| `playGen`: увеличивается на `start`/`stop`/`switch_mode`; все продолжения сверяются с поколением | `client/js/player.js` |
+| Поздний ответ `/play` после `stop()` не открывает поток, а его сессия закрывается через `/stop` | `client/js/player.js` |
+| Поздний `prepareAsync`/`onerror`/`onstreamcompleted` устаревшего поколения игнорируются | `client/js/player.js` (`stale()`) |
+| Повтор `/play` в `playWithReadyRetry` отменяется по поколению | `client/js/player.js` |
+| `seek` на паузе сохраняет паузу (`wasPaused` до `buffering`) | `client/js/player.js` |
+| Контракт | `docs/07-client-spec.md` §7 |
+
+Тесты: `client/tools/test-player-lifecycle.js` — 16 проверок (поздний `/play`, поздний `prepareAsync`, смена источника, seek на паузе).
+
+Доказательство на исходном коде: 7 проверок падают — поздний `/play` открывает поток и подменяет сессию, `/stop` не отправлен, состояние уходит в `preparing`/`playing`, `seek` на паузе переводит поток в `playing`.
+
+**Что осталось открытым (вне C13):** серверный `reap` закрывает сессию в `Registry`, но не вызывает `Playback.Finish` — запись истории остаётся без `ended_at` (часть #16).
+
 ### C14 — resolver: все ограничения сразу, транскод с бюджетом и тонемапом ✅ (закрыта resolver-часть)
 
 | Что | Файлы |
@@ -338,12 +371,12 @@
 | `go vet ./...` | успешно |
 | `go test -count=1 ./...` в копии с настоящим SQLite (`mattn/go-sqlite3`, CGO, модуль взят через `GOPROXY=direct`) | все 13 пакетов с тестами проходят, включая ранее падавшие `TestIDsAreStableAndCaseInsensitive`, `TestParseName`, `TestExtOf` (C35) |
 | `go test -count=1 -race ./...` (та же копия) | все пакеты успешно |
-| ES5-гейт и Node-харнессы (7 файлов) | успешно |
-| Python-гейты 8–12, 14 | успешно; `check-gotests` — 92 функции, 11 пакетов |
+| ES5-гейт и Node-харнессы (8 файлов) | успешно: `test-tvlink` 17 сценариев, `test-player-lifecycle` 16 проверок, остальные без изменений |
+| Python-гейты 1–8: `check-plan`, `check-ui`, `check-no-network-mutation`, `check-gotests`, `check-orc-api`, `check-tvlink-contract`, `check-sprint8-dod` | rc=0 |
 | `tools/review/runner.py`, `tools/code-review/runner.py` | 0 блокеров/важных/мелких, только info |
 
 **Честное ограничение:** `go test ./...` и `-race` прогнаны в копии репозитория, где драйвер `modernc.org/sqlite` заменён на `mattn/go-sqlite3` (CGO) — чистый `modernc` из песочницы не скачивается. Замена живёт только в `/tmp`, в коммит не входит; SQL-диалект и pragma-строки при замене правились, поэтому поведение именно `modernc` не проверялось. Windows-служба, PowerShell, Tizen/AVPlay, настоящий TorrServer и ffmpeg не запускались.
 
 ### Что дальше
 
-Волна 1 закрыта (C03–C10), в волне 2 закрыты C11, C14, C15 и C16. Дальше — C12 TVLink/сессии и C13 AVPlay. Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 закрыта (C03–C10). Волна 2 закрыта по C11, C12, C13, C14 (resolver-часть), C15 и C16. Открытыми из C14 остаются #29 (качество из UI в `/play`) и клиентско-серверный #16 (duration/`finished` при reap). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
