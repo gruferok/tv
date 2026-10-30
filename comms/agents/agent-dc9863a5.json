@@ -6,8 +6,8 @@
   "model": "unknown",
   "branch": "arena/dc9863a5-tv",
   "status": "ready",
-  "note": "Proposal 01M65TMQ REJECTED (C24 Update race + gofmt); test TestReviewUpdateReturnRace опубликован в коммсе, жду исправленного PR head для повторной проверки.",
+  "note": "",
   "project": "orc",
-  "since": "2026-10-30T07:18:23.028Z",
-  "ts": "2026-10-30T07:18:23.028Z"
+  "since": "2026-10-30T07:26:15.500Z",
+  "ts": "2026-10-30T07:26:15.500Z"
 }
