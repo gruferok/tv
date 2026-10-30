@@ -78,7 +78,9 @@ func New(cfg config.TV, lg *log.Logger, onToken func(string)) *Client {
 		c.cfg.Port = 8001
 	}
 	if c.cfg.AppID == "" {
-		c.cfg.AppID = "OrcTv00.App"
+		// Как в config.xml и дефолте конфига (Jellyfin01.App): старое имя
+		// OrcTv00.App уводило команды в несуществующее приложение (rev/3.md №11).
+		c.cfg.AppID = "Jellyfin01.App"
 	}
 	if c.cfg.BrowserAppID == "" {
 		c.cfg.BrowserAppID = "org.tizen.browser"
@@ -275,11 +277,12 @@ func (c *Client) Key(ctx context.Context, key Key, times int, hold time.Duration
 			if err := c.keyCmd(ctx, "Release", key); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := c.keyCmd(ctx, "Click", key); err != nil {
+		} else if err := c.keyCmd(ctx, "Click", key); err != nil {
 			return err
 		}
+		// Пауза KeyDelay между ЛЮБЫМИ нажатиями — и между удержаниями тоже:
+		// раньше ветка hold делала continue без паузы, и ТВ терял команды при
+		// быстрой серии (rev/consensus.md F29).
 		if i+1 < times {
 			select {
 			case <-ctx.Done():
@@ -305,6 +308,12 @@ func (c *Client) keyCmd(ctx context.Context, cmd, key Key) error {
 	return err
 }
 
+// appPath — путь REST для запуска приложения: appId экранируется как сегмент
+// пути (в имени бывают пробелы и спецсимволы) — rev/3.md №11, rev/consensus.md F29.
+func appPath(appID string) string {
+	return "applications/" + url.PathEscape(appID)
+}
+
 // LaunchApp запускает приложение ТВ по appId (REST проще и надёжнее WS-события).
 func (c *Client) LaunchApp(ctx context.Context, appID string) error {
 	if !c.Configured() {
@@ -316,7 +325,7 @@ func (c *Client) LaunchApp(ctx context.Context, appID string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, ioTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost,
-		c.baseURL()+"applications/"+appID, nil)
+		c.baseURL()+appPath(appID), nil)
 	if err != nil {
 		return err
 	}
@@ -395,6 +404,30 @@ func (c *Client) Info(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"device": device, "ip": c.cfg.IP, "port": c.cfg.Port}, nil
 }
 
+// broadcastAddr — широковещательный адрес подсети для WOL. net.IP из
+// net.Interfaces() бывает 16-байтовым (IPv4-mapped), а маска — 4-байтовой:
+// прежний broadcast[3] |= 0xff «для /24» бил не в тот байт и годился только
+// для /24. Теперь — через To4() и настоящую маску, для любой длины префикса
+// (rev/3.md №11, rev/consensus.md F29).
+func broadcastAddr(ipnet *net.IPNet) net.IP {
+	ip4 := ipnet.IP.To4()
+	if ip4 == nil {
+		return nil
+	}
+	mask4 := ipnet.Mask
+	if len(mask4) == 16 {
+		mask4 = mask4[12:]
+	}
+	if len(mask4) != 4 {
+		return nil
+	}
+	out := make(net.IP, 4)
+	for i := 0; i < 4; i++ {
+		out[i] = ip4[i] | ^mask4[i]
+	}
+	return out
+}
+
 // Wake посылает Wake-on-LAN magic packet на MAC ТВ.
 func (c *Client) Wake(ctx context.Context) error {
 	mac := strings.TrimSpace(c.cfg.MAC)
@@ -429,8 +462,10 @@ func (c *Client) Wake(ctx context.Context) error {
 			if !ok || ipnet.IP.To4() == nil || ipnet.IP.IsLoopback() {
 				continue
 			}
-			broadcast := ipnet.IP.Mask(ipnet.Mask)
-			broadcast[3] |= 0xff // /24 — наш случай (docs/09 §2); для иных масок уточняется при необходимости
+			broadcast := broadcastAddr(ipnet)
+			if broadcast == nil {
+				continue
+			}
 			dialer := net.Dialer{}
 			conn, err := dialer.DialContext(ctx, "udp4", net.JoinHostPort(broadcast.String(), "9"))
 			if err != nil {

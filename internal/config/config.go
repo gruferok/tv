@@ -191,7 +191,7 @@ type TV struct {
 	Port         int    `json:"port"`         // 8001 | 8002 — из порта выводится схема: 8002 → wss
 	Token        string `json:"token"`        // токен паринга WS-remote
 	MAC          string `json:"mac"`          // для Wake-on-LAN (кнопка «Разбудить» в панели)
-	AppID        string `json:"appId"`        // наше приложение: OrcTv00.App
+	AppID        string `json:"appId"`        // наше приложение: Jellyfin01.App (как в client/config.xml)
 	BrowserAppID string `json:"browserAppId"` // штатный браузер ТВ: org.tizen.browser
 	KeyDelayMs   int    `json:"keyDelayMs"`   // пауза между ключами (ТВ не любит очередь)
 }
