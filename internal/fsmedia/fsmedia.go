@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"orc/internal/config"
@@ -29,9 +30,24 @@ var ErrNotAFile = errors.New("не файл")
 
 // Server — листинг «полки» и раздача файлов.
 type Server struct {
+	// mu защищает cfg: корни, исключения и расширения меняются на ходу из
+	// веб-морды (PUT /api/v1/config), а сканирование читает их параллельно —
+	// без блокировки это гонка данных (ревью 6/9/10, rev/2.md X-11).
+	mu  sync.RWMutex
 	cfg config.Files
 	st  *store.Store
 	lg  *log.Logger
+}
+
+// snapshot — копия настроек «полки» под блокировкой (срезы копируются).
+func (s *Server) snapshot() config.Files {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := s.cfg
+	out.Roots = append([]string(nil), s.cfg.Roots...)
+	out.ExcludeGlobs = append([]string(nil), s.cfg.ExcludeGlobs...)
+	out.Extensions = append([]string(nil), s.cfg.Extensions...)
+	return out
 }
 
 // New создаёт сервер раздачи файлов.
@@ -63,17 +79,19 @@ func (s *Server) SetRoots(roots []string, excludeGlobs, extensions []string) {
 			clean = append(clean, filepath.Clean(abs))
 		}
 	}
+	s.mu.Lock()
 	s.cfg.Roots = clean
 	if excludeGlobs != nil {
-		s.cfg.ExcludeGlobs = excludeGlobs
+		s.cfg.ExcludeGlobs = append([]string(nil), excludeGlobs...)
 	}
 	if len(extensions) > 0 {
-		s.cfg.Extensions = extensions
+		s.cfg.Extensions = append([]string(nil), extensions...)
 	}
+	s.mu.Unlock()
 }
 
 // Roots отдаёт разрешённые корни (для веб-морды и диагностики).
-func (s *Server) Roots() []string { return append([]string(nil), s.cfg.Roots...) }
+func (s *Server) Roots() []string { return s.snapshot().Roots }
 
 // Allowed проверяет, что путь находится внутри разрешённого корня.
 //
@@ -105,7 +123,7 @@ func (s *Server) Allowed(path string) bool {
 // Корень тоже проверяется в раскрытом виде: разрешённая папка сама может быть
 // junction'ом (D:\Movies → E:\Films), и путь из листинга придёт уже физическим.
 func (s *Server) withinRoots(clean string) bool {
-	for _, root := range s.cfg.Roots {
+	for _, root := range s.snapshot().Roots {
 		if sameOrInside(clean, root) {
 			return true
 		}
@@ -158,7 +176,7 @@ func resolvePath(path string) string {
 // IsMediaFile сообщает, относится ли расширение к поддерживаемым.
 func (s *Server) IsMediaFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
-	for _, e := range s.cfg.Extensions {
+	for _, e := range s.snapshot().Extensions {
 		if strings.ToLower(e) == ext {
 			return true
 		}
@@ -182,8 +200,9 @@ type Entry struct {
 func (s *Server) List(path, sortBy string) ([]Entry, error) {
 	if path == "" {
 		// Пустой путь — показываем корни как «папки верхнего уровня».
-		out := make([]Entry, 0, len(s.cfg.Roots))
-		for _, r := range s.cfg.Roots {
+		roots := s.snapshot().Roots
+		out := make([]Entry, 0, len(roots))
+		for _, r := range roots {
 			out = append(out, Entry{Type: "dir", Name: r, Path: r})
 		}
 		return out, nil
@@ -233,7 +252,7 @@ func (s *Server) List(path, sortBy string) ([]Entry, error) {
 
 func (s *Server) excluded(path string) bool {
 	slash := filepath.ToSlash(strings.ToLower(path))
-	for _, g := range s.cfg.ExcludeGlobs {
+	for _, g := range s.snapshot().ExcludeGlobs {
 		g = strings.ToLower(strings.TrimSpace(g))
 		if g == "" {
 			continue

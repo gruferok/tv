@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -325,12 +326,18 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 	return plan, nil
 }
 
+// extOf — расширение файла без точки (в нижнем регистре).
+//
+// Считаем по ИМЕНИ файла, а не по всему пути: «dir.d/file» — файл без
+// расширения (раньше получалось «d/file» — контейнер определялся неверно),
+// а «.hidden» — скрытый файл, а не файл с расширением «hidden».
 func extOf(path string) string {
-	i := strings.LastIndex(path, ".")
-	if i < 0 {
+	base := filepath.Base(path)
+	dot := strings.LastIndex(base, ".")
+	if dot <= 0 {
 		return ""
 	}
-	return strings.ToLower(path[i+1:])
+	return strings.ToLower(base[dot+1:])
 }
 
 // ---------- сессии ----------
@@ -384,18 +391,32 @@ func (r *Registry) New(s Session) *Session {
 	r.mu.Lock()
 	r.sessions[s.ID] = &s
 	r.mu.Unlock()
-	return &s
+	// Вызывающему — копию: внутренний указатель отдавать нельзя, иначе запись
+	// в него идёт мимо мьютекса (ревью 5/6/9/10, rev/2.md X-11).
+	cp := s
+	return &cp
 }
 
-// Get возвращает сессию.
+// Get возвращает КОПИЮ сессии.
+//
+// Копия, а не внутренний указатель: читатели (PositionSec/State/Dropped) иначе
+// читали бы поля сессии без блокировки, пока heartbeat их меняет (гонка данных,
+// ревью 5 #22 / 6 / 9 / 10, rev/2.md X-11).
 func (r *Registry) Get(id string) (*Session, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	s, ok := r.sessions[id]
-	return s, ok
+	if !ok {
+		return nil, false
+	}
+	cp := *s
+	return &cp, true
 }
 
 // Update применяет изменения к сессии (позиция/буфер/дропы/состояние).
+//
+// Возвращает копию — как и Get: отдавать внутренний указатель после отпускания
+// мьютекса нельзя (rev/2.md X-11).
 func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -405,7 +426,8 @@ func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	}
 	fn(s)
 	s.LastSeen = time.Now().UTC()
-	return s, true
+	cp := *s
+	return &cp, true
 }
 
 // Remove закрывает сессию.

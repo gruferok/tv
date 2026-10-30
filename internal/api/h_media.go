@@ -391,8 +391,13 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			// уходили в HLS/GST, а HLS.Start падал на /gst heartbeat
 			// штатного мотора — просмотр не стартовал вовсе (полевой
 			// разбор 25.10.2026).
-			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg))
-			session.State = "playing"
+			// Поля сессии меняем через реестр: он отдаёт копии, и запись
+			// напрямую в снимок осталась бы в реестре незамеченной
+			// (ревью 5/6/9/10, rev/2.md X-11).
+			session = s.updateSession(session.ID, func(sess *playback.Session) {
+				sess.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg))
+				sess.State = "playing"
+			})
 			s.logPlaybackSession(r, session, plan, sourceID)
 			s.persistPlaybackStart(r, session, plan, sourceID)
 			writeJSON(w, http.StatusOK, PlayResponse{
@@ -402,7 +407,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
+		session = s.updateSession(session.ID, func(sess *playback.Session) {
+			sess.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
+		})
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
@@ -452,8 +459,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		})
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
-			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg))
-			session.State = "playing"
+			session = s.updateSession(session.ID, func(sess *playback.Session) {
+				sess.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg))
+				sess.State = "playing"
+			})
 			s.logPlaybackSession(r, session, plan, src.ID)
 			s.persistPlaybackStart(r, session, plan, src.ID)
 			writeJSON(w, http.StatusOK, PlayResponse{
@@ -462,7 +471,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
+		session = s.updateSession(session.ID, func(sess *playback.Session) {
+			sess.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
+		})
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
@@ -477,6 +488,21 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.writeError(w, r, errBadRequest("source.type должен быть torrent или file"))
 	}
+}
+
+// updateSession применяет изменения к сессии в реестре и возвращает её копию.
+//
+// Реестр отдаёт копии (rev/2.md X-11), поэтому менять поля сессии можно только
+// через него — иначе изменения остались бы в снимке, а не в реестре.
+func (s *Server) updateSession(id string, fn func(*playback.Session)) *playback.Session {
+	if s.d.Registry == nil {
+		return &playback.Session{ID: id}
+	}
+	updated, ok := s.d.Registry.Update(id, fn)
+	if !ok || updated == nil {
+		return &playback.Session{ID: id}
+	}
+	return updated
 }
 
 func (s *Server) logPlaybackSession(r *http.Request, session *playback.Session, plan playback.Plan, sourceID string) {

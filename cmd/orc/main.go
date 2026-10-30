@@ -80,7 +80,7 @@ func main() {
 		os.Exit(1)
 	}
 	if *genToken {
-		fmt.Println(cfg.Auth.Token)
+		fmt.Println(cfg.Token())
 		return
 	}
 	if *debugMode {
@@ -231,7 +231,7 @@ func bootstrapConfig(path string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "создан новый конфиг: %s\n", path)
-	fmt.Fprintf(os.Stderr, "токен доступа (введите на ТВ в «Настройки → Сервер»): %s\n", cfg.Auth.Token)
+	fmt.Fprintf(os.Stderr, "токен доступа (введите на ТВ в «Настройки → Сервер»): %s\n", cfg.Token())
 	return nil
 }
 

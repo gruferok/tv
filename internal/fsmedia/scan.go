@@ -268,8 +268,15 @@ func ItemIDFor(path string) string { return hashID("m", filepath.Clean(path)+"|f
 // и он обязан быть стабильным, иначе каждая сессия создаёт новую запись каталога.
 func HashID(prefix, key string) string { return hashID(prefix, key) }
 
+// hashID — стабильный короткий id по ключу.
+//
+// Ключ нормализуется: разделители каталогов приводим к «/» и регистр — к
+// нижнему на ВСЕХ платформах. Иначе id одного и того же файла зависел бы от
+// формы пути («D:\Movies\Дюна.mkv» и «d:/movies/Дюна.mkv» — это один файл
+// на Windows, но разные ключи → разные id и «потерянные» записи каталога).
 func hashID(prefix, key string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(filepath.Clean(key)))))
+	norm := strings.ReplaceAll(filepath.Clean(key), "\\", "/")
+	sum := sha256.Sum256([]byte(strings.ToLower(norm)))
 	return prefix + "_" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -285,7 +292,12 @@ var (
 // год — первое отдельное число 1900..2099, название — всё до него. Полноценное
 // распознавание сезонов/эпизодов — задача каталога (Sprint 4, docs/06 §5).
 func ParseName(name string) (string, int) {
-	base := filepath.Base(name)
+	// Имя файла — часть после последнего разделителя. Разделители учитываем и
+	// оба вида: путь мог прийти из Windows-конфига или из сообщения клиента.
+	base := name
+	if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
+		base = base[i+1:]
+	}
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	if base == "" {
 		return name, 0
