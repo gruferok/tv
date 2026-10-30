@@ -242,7 +242,7 @@
 - **Цель:** ТВ резолвит `orc.local` и локальные имена, реклама режется, утечек нет.
 - **Файлы:** создать `internal/dns/`, `internal/api/h_net.go` (доп.), `docs/08`, `docs/06` §2.
 - **Самопроверка:** `python3 tools/check-gotests.py && python3 tools/code-review/runner.py --jobs 8`.
-- **Приёмка:** слушает `dns.listen` (по умолчанию `0.0.0.0:53`), отвечает только клиентам из `dns.allowCIDR`; локальные имена (`orc.local`, имена хостов ПК) отвечаются самим; внешние имена — через `dns.upstreams` с кэшем `dns.cacheSec`; `dns.blocklist` режет по суффиксам; UDP и TCP; пакет внесён в `docs/06` §2 и `c01_structure.py`; тесты: кэш, блок-лист, allowCIDR, отказ от чужого клиента.
+- **Приёмка:** слушает `dns.listen` (по умолчанию `0.0.0.0:53`), отвечает только клиентам из `dns.allowCidr`; локальные имена (`orc.local`, имена хостов ПК) отвечаются самим; внешние имена — через `dns.upstreams` с кэшем `dns.cacheSec`; `dns.blocklist` режет по суффиксам; UDP и TCP; пакет внесён в `docs/06` §2 и `c01_structure.py`; тесты: кэш, блок-лист, allowCidr, отказ от чужого клиента.
 - **Зависит от:** P-21
 - **Проверка:** headless + runtime
 

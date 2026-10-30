@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -22,15 +24,16 @@ var ErrNoRoots = errors.New("не заданы папки для сканиро�
 
 // ScanResult — итог сканирования корней.
 type ScanResult struct {
-	Files     int      `json:"files"`               // найдено медиа-файлов
-	Dirs      int      `json:"dirs"`                // просмотрено каталогов
-	Skipped   int      `json:"skipped"`             // файлов с неподдерживаемым расширением
-	Unchanged int      `json:"unchanged"`           // уже в каталоге и не менялись (incremental)
-	Items     int      `json:"items"`               // записей каталога записано/обновлено
-	Sources   int      `json:"sources"`             // источников записано/обновлено
-	Roots     []string `json:"roots"`               // какие корни обошли
-	Warnings  []string `json:"warnings,omitempty"`  // что пропущено и почему
-	DryRun    bool     `json:"dryRun,omitempty"`    // без записи в БД (s.st == nil)
+	Files     int      `json:"files"`              // найдено медиа-файлов
+	Dirs      int      `json:"dirs"`               // просмотрено каталогов
+	Skipped   int      `json:"skipped"`            // файлов с неподдерживаемым расширением
+	Unchanged int      `json:"unchanged"`          // уже в каталоге и не менялись (incremental)
+	Missing   int      `json:"missing"`            // помечено отсутствующими на диске (MarkMissing)
+	Items     int      `json:"items"`              // записей каталога записано/обновлено
+	Sources   int      `json:"sources"`            // источников записано/обновлено
+	Roots     []string `json:"roots"`              // какие корни обошли
+	Warnings  []string `json:"warnings,omitempty"` // что пропущено и почему
+	DryRun    bool     `json:"dryRun,omitempty"`   // без записи в БД (s.st == nil)
 }
 
 // Progress — обратный вызов о ходе сканирования (для задач jobs.Manager).
@@ -54,8 +57,9 @@ const batchSize = 200
 //   - mode: "incremental" (по умолчанию) пропускает файлы, у которых в каталоге
 //     уже есть источник с теми же size и mtime; "full" перезаписывает всё.
 //
-// Что НЕ делает: не удаляет из каталога записи о файлах, которых больше нет на
-// диске (для этого нужен проход по всем источникам — отдельная задача, docs/06 §4).
+// После успешного прохода по корню помечает отсутствующие файлы (MarkMissing):
+// пропавший фильм пропадает из «Главной», но остаётся в истории. Файлы вне
+// успешно обойдённых корней и всё, что видел скан, не трогаются.
 func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress Progress) (ScanResult, error) {
 	if mode == "" {
 		mode = "incremental"
@@ -68,6 +72,11 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 	}
 
 	res := ScanResult{Roots: make([]string, 0, len(roots)), DryRun: s.st == nil}
+	// seen — все медиафайлы, которые скан реально видел (включая unchanged).
+	// okRoots — корни, обход которых завершился без ошибки: только по ним можно
+	// утверждать, что отсутствующий в seen файл действительно исчез.
+	seen := make(map[string]bool, 1024)
+	var okRoots []string
 	var items []store.MediaItem
 	var sources []store.MediaSource
 	var fatal error // ошибка записи в БД: обход прекращаем, а не «успешно» теряем пачку
@@ -143,6 +152,7 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 				return nil
 			}
 			res.Files++
+			seen[path] = true
 			if mode != "full" && s.st != nil {
 				// Уже в каталоге и файл не менялся — не трогаем строки: повторный
 				// скан большой библиотеки иначе пишет тысячи одинаковых UPDATE.
@@ -180,6 +190,8 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 				return res, ctx.Err()
 			}
 			res.Warnings = append(res.Warnings, "обход "+clean+": "+walkErr.Error())
+		} else if walkErr == nil {
+			okRoots = append(okRoots, clean)
 		}
 		if err := flush(); err != nil {
 			return res, err
@@ -190,6 +202,11 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 	}
 	if err := flush(); err != nil {
 		return res, err
+	}
+	if s.st != nil && len(okRoots) > 0 {
+		if err := s.markMissing(ctx, okRoots, seen, &res); err != nil {
+			return res, err
+		}
 	}
 	if s.lg != nil && len(res.Warnings) > 0 {
 		s.lg.Warn("скан каталога завершён с предупреждениями",
@@ -216,7 +233,13 @@ func ItemIDFor(path string) string { return hashID("m", filepath.Clean(path)+"|f
 func HashID(prefix, key string) string { return hashID(prefix, key) }
 
 func hashID(prefix, key string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(filepath.Clean(key)))))
+	// Разделители и регистр нормализуются независимо от платформы: на Windows
+	// «D:\\Movies\\X.mkv» и «d:/movies/x.mkv» — один файл, и id не должен от них
+	// зависеть (ревью 2026-10-29, C35). filepath.ToSlash на Linux обратный слэш
+	// не трогает, поэтому заменяем его явно.
+	key = strings.ReplaceAll(key, "\\", "/")
+	key = path.Clean(key)
+	sum := sha256.Sum256([]byte(strings.ToLower(key)))
 	return prefix + "_" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -232,7 +255,13 @@ var (
 // год — первое отдельное число 1900..2099, название — всё до него. Полноценное
 // распознавание сезонов/эпизодов — задача каталога (Sprint 4, docs/06 §5).
 func ParseName(name string) (string, int) {
-	base := filepath.Base(name)
+	// Имя может быть как базовым, так и полным путём (в том числе Windows-путём
+	// с обратными слэшами на Linux): берём последний элемент по обоим
+	// разделителям, иначе в название попадал весь каталог (ревью 2026-10-29, C35).
+	base := name
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	if base == "" {
 		return name, 0
@@ -259,4 +288,54 @@ func ParseName(name string) (string, int) {
 		return base, year
 	}
 	return human, year
+}
+
+// markMissing помечает файловые источники, которых больше нет на диске, но
+// только внутри успешно обойдённых корней и только те, что скан не видел
+// (исключённые глобами файлы существуют и остаются в каталоге).
+func (s *Server) markMissing(ctx context.Context, roots []string, seen map[string]bool, res *ScanResult) error {
+	all, err := s.st.Media.FileSources(ctx)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, src := range all {
+		if seen[src.Path] {
+			continue
+		}
+		if !underAnyRoot(src.Path, roots) {
+			continue
+		}
+		if _, statErr := os.Stat(src.Path); statErr == nil || !os.IsNotExist(statErr) {
+			// Файл на месте (например, отфильтрован исключением) или ошибка доступа:
+			// «отсутствующим» не помечаем.
+			continue
+		}
+		missing = append(missing, src.ID)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := s.st.Media.MarkMissing(ctx, missing); err != nil {
+		return err
+	}
+	res.Missing = len(missing)
+	return nil
+}
+
+// underAnyRoot — путь лежит внутри одного из корней (с учётом разделителя).
+func underAnyRoot(path string, roots []string) bool {
+	for _, root := range roots {
+		if path == root {
+			return true
+		}
+		prefix := root
+		if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+			prefix += string(os.PathSeparator)
+		}
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }

@@ -97,7 +97,7 @@ python3 tools\gen-proxy-rules.py --tv 192.168.1.60 --pc 192.168.1.10 --browser c
 ```
 
 Скрипт берёт `tv.ip`, `tv.port`, `http.apiPort/hlsPort/filesPort`, `dns.listen`,
-`dns.allowCIDR`, `browser.binary` из `config/orc.config.json` и печатает блоки для
+`dns.allowCidr`, `browser.binary` из `config/orc.config.json` и печатает блоки для
 вставки. Пример вывода (sing-box):
 
 ```text

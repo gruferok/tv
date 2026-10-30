@@ -71,8 +71,13 @@ def go_files(pkg_dir):
 
 
 def parse_go(text):
-    from tree_sitter import Language, Parser
-    import tree_sitter_go
+    try:
+        from tree_sitter import Language, Parser
+        import tree_sitter_go
+    except ImportError as exc:  # noqa: BLE001 - подсказать точную команду установки
+        raise SystemExit('check-gotests: нет Python-парсеров Go. Установите '
+                         '`python3 -m pip install -r tools/code-review/requirements.txt` '
+                         '(исходная ошибка: %s)' % exc)
     parser = Parser(Language(tree_sitter_go.language()))
     return parser.parse(text.encode('utf-8')).root_node
 

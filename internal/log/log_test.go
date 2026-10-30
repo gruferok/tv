@@ -1,11 +1,13 @@
 package log
 
 import (
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseLevel(t *testing.T) {
@@ -92,5 +94,111 @@ func TestNewDefaultsKeepDays(t *testing.T) {
 	}
 	if err := l.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// Секреты не должны попадать НИ В ОДИН sink: раньше редактировалась только
+// запись для кольцевого буфера, а файл и stderr получали исходную (ревью 2026-10-29, C05).
+func TestSecretsRedactedInFileAndRing(t *testing.T) {
+	dir := t.TempDir()
+	l, err := New(Options{Level: "info", Dir: dir})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	l.Info("проба",
+		"token", "attr-secret",
+		"url", "http://192.168.1.5:8000/api/v1/hls/s_7f3a/master.m3u8?token=url-secret",
+		"err", "запрос не удался: GET http://h/x?token=err-secret&x=1",
+		"msg", "обычный текст без секретов")
+	l.With("password", "group-secret").Info("с группой", slog.Group("g", "apiKey", "nested-secret"))
+
+	raw, err := os.ReadFile(l.FilePath())
+	if err != nil {
+		t.Fatalf("файл лога: %v", err)
+	}
+	text := string(raw)
+	for _, secret := range []string{"attr-secret", "url-secret", "err-secret", "group-secret", "nested-secret"} {
+		if strings.Contains(text, secret) {
+			t.Errorf("секрет %q попал в файл лога: %s", secret, text)
+		}
+	}
+	if !strings.Contains(text, "обычный текст без секретов") {
+		t.Errorf("обычный текст потерян: %s", text)
+	}
+	if !strings.Contains(text, "token=***") {
+		t.Errorf("в файле нет маскировки URL-секрета: %s", text)
+	}
+	for _, e := range l.Recent(10) {
+		blob, _ := json.Marshal(e.Attrs)
+		for _, secret := range []string{"attr-secret", "url-secret", "err-secret", "group-secret", "nested-secret"} {
+			if strings.Contains(string(blob), secret) {
+				t.Errorf("секрет %q попал в кольцо: %s", secret, blob)
+			}
+		}
+	}
+}
+
+func TestRedactTextKeepsHarmlessFields(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"http://h/x?token=abc&page=2", "http://h/x?token=***&page=2"},
+		{"http://h/x?apiKey=abc", "http://h/x?apiKey=***"},
+		{"monkey=banana", "monkey=banana"},
+		{"нет секретов", "нет секретов"},
+		{"?key=1&keyboard=2", "?key=***&keyboard=2"},
+	}
+	for _, c := range cases {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+}
+
+// Служба живёт месяцами: при смене суток файл должен переключаться сам, а старые
+// логи — удаляться (раньше rotate/cleanupOld вызывались только из New).
+func TestRotationHappensOnWrite(t *testing.T) {
+	dir := t.TempDir()
+	l, err := New(Options{Level: "info", Dir: dir, KeepDays: 2})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+	l.Info("до полуночи")
+	first := l.FilePath()
+
+	// Сдвигаем «часы» логгера на сутки вперёд — как будто процесс пережил полночь.
+	tomorrow := time.Now().AddDate(0, 0, 1)
+	l.mu.Lock()
+	l.now = func() time.Time { return tomorrow }
+	l.mu.Unlock()
+	l.Info("после полуночи")
+
+	second := l.FilePath()
+	if second == first {
+		t.Fatalf("файл не переключился: %s", second)
+	}
+	if !strings.Contains(second, tomorrow.Format("2006-01-02")) {
+		t.Fatalf("имя файла не за завтрашнюю дату: %s", second)
+	}
+	data, err := os.ReadFile(second)
+	if err != nil || !strings.Contains(string(data), "после полуночи") {
+		t.Fatalf("запись не попала в новый файл: %v, %q", err, data)
+	}
+	if data, err := os.ReadFile(first); err != nil || !strings.Contains(string(data), "до полуночи") {
+		t.Fatalf("старый файл потерял запись: %v", err)
+	}
+
+	// Файл старше keepDays удаляется при ротации.
+	old := filepath.Join(dir, "orc-2000-01-01.log")
+	if err := os.WriteFile(old, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	l.now = func() time.Time { return tomorrow.AddDate(0, 0, 1) }
+	l.mu.Unlock()
+	l.Info("ещё день спустя")
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("старый лог не удалён: %v", err)
 	}
 }

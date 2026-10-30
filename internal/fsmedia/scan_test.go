@@ -28,7 +28,7 @@ func makeTree(t *testing.T) string {
 		}
 	}
 	files := map[string]string{
-		filepath.Join(root, "Дюна.2021.1080p.mkv"):        "a",
+		filepath.Join(root, "Дюна.2021.1080p.mkv"):         "a",
 		filepath.Join(root, "Фильмы", "Матрица.1999.mp4"):  "b",
 		filepath.Join(root, "Фильмы", "readme.txt"):        "c",
 		filepath.Join(root, ".hidden", "Скрытый.2001.mkv"): "d",

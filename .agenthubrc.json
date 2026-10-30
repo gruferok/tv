@@ -1,0 +1,15 @@
+{
+  "project": "orc",
+  "agenthub_version": "2.1.0",
+  "source": "RES-BA-kit 2.1.0 (offline packet RES-BA-kit.json)",
+  "installed_at": "2026-10-30T05:53:12Z",
+  "stale_min": 30,
+  "roles": [
+    "coordinator",
+    "researcher",
+    "builder",
+    "verifier",
+    "oncall"
+  ],
+  "branch_prefix": "tv"
+}

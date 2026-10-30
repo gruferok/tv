@@ -5,9 +5,13 @@
   Что делает:
     1. читает BACKUP_DIR из tools/tv.env (по умолчанию — подкаталог backups рядом с конфигом);
     2. складывает config, data (SQLite + постеры) и хвост логов в один zip;
-    3. исключает из архива кэш HLS и торрент-кэш — они восстанавливаются сами;
-    4. удаляет старые архивы, оставляя последние 8;
-    5. проверяет, что архив читается, и пишет отчёт в консоль.
+    3. снимок SQLite делает через `VACUUM INTO` (bin\sqlite3.exe), если он есть:
+       копия файла .db при живом WAL теряет подтверждённые записи;
+    4. исключает из архива кэш HLS и торрент-кэш — они восстанавливаются сами;
+    5. сначала собирает и проверяет временный архив, затем атомарно заменяет им
+       tv-<дата>.zip (сбой не должен уничтожать прошлый бэкап);
+    6. удаляет старые архивы, оставляя последние 8;
+    7. проверяет, что архив читается, и пишет отчёт в консоль.
 
   Примеры:
     .\tools\backup.ps1
@@ -87,10 +91,30 @@ if ($DryRun) {
 }
 
 Copy-Item -LiteralPath $Config -Destination (Join-Path $stageRoot 'config') -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Path (Join-Path $stageRoot 'data') -Force | Out-Null
+$stageData = Join-Path $stageRoot 'data'
+New-Item -ItemType Directory -Path $stageData -Force | Out-Null
+$dbPath = Join-Path $Data 'library.db'
+$dbSnapshotted = $false
+if (Test-Path -LiteralPath $dbPath) {
+    $sqliteExe = Join-Path $projectRoot 'bin\sqlite3.exe'
+    if (Test-Path -LiteralPath $sqliteExe) {
+        # VACUUM INTO читает базу через SQLite, включая журнал WAL, поэтому в
+        # снимке есть все подтверждённые записи (docs/06 §4).
+        $snapshot = (Join-Path $stageData 'library.db').Replace("'", "''")
+        & $sqliteExe $dbPath ("VACUUM INTO '" + $snapshot + "'")
+        if ($LASTEXITCODE -ne 0) {
+            throw ("sqlite3 VACUUM INTO завершился с кодом " + $LASTEXITCODE + ". Бэкап не создан.")
+        }
+        $dbSnapshotted = $true
+    } else {
+        Write-Warning 'bin\sqlite3.exe не найден: копирую library.db вместе с -wal/-shm. Для живой базы такой снимок может быть неконсистентным.'
+    }
+}
 if (Test-Path -LiteralPath $Data) {
-    Get-ChildItem -LiteralPath $Data -Force | Where-Object { $_.Name -ne 'cache' } | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageRoot 'data') -Recurse -Force
+    Get-ChildItem -LiteralPath $Data -Force | Where-Object {
+        $_.Name -ne 'cache' -and -not ($dbSnapshotted -and $_.Name.StartsWith('library.db'))
+    } | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $stageData -Recurse -Force
     }
 }
 if (Test-Path -LiteralPath $Logs) {
@@ -103,18 +127,23 @@ if (Test-Path -LiteralPath $Logs) {
 
 $stamp = (Get-Date).ToString('yyyy-MM-dd')
 $zipPath = Join-Path $Destination ('tv-' + $stamp + '.zip')
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
+# Собираем во временный файл и проверяем его ДО замены: раньше прошлый архив
+# удалялся заранее, и сбой Compress-Archive оставлял день без бэкапа.
+$tmpZip = $zipPath + '.tmp'
+if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force }
+Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $tmpZip -CompressionLevel Optimal
 Remove-Item -LiteralPath $stageRoot -Recurse -Force
 
 # Проверка читаемости архива: битый бэкап хуже отсутствующего.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+$zip = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)
 $entries = $zip.Entries.Count
 $zip.Dispose()
 if ($entries -lt 1) {
+    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
     throw 'Архив пустой — проверьте пути config/data.'
 }
+Move-Item -LiteralPath $tmpZip -Destination $zipPath -Force
 
 $old = Get-ChildItem -LiteralPath $Destination -Filter 'tv-*.zip' -File |
     Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep
