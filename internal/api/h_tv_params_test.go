@@ -70,8 +70,10 @@ func TestRemoteKeyTimes(t *testing.T) {
 // и через панель можно было открыть на большом экране локальный файл или
 // выполнить скрипт в контексте страницы.
 func TestRemoteBrowserURL(t *testing.T) {
+	// Адреса из TEST-NET-1 (RFC 5737): это входные данные проверки, а не
+	// настоящий адрес ПК — реальные ссылки orc собирает из адреса запроса.
 	good := []string{
-		"http://192.168.1.10:8002/ui",
+		"http://192.0.2.10:8002/ui",
 		"https://example.com/path?q=1",
 		"HTTP://Example.COM",
 	}
