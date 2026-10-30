@@ -526,8 +526,20 @@
     switchCount = 0;
     lastSwitchAt = 0;
     playOpts = { audioTrack: opts.audioTrack, subsTrack: opts.subsTrack };
-    var resumeFrom = opts.startPositionSec || 0;
-    if (!resumeFrom) {
+    /* Явный старт с нуля отличается от «позиция не передана».
+       Раньше здесь стояло «opts.startPositionSec || 0» и проверка «!resumeFrom»:
+       ЛЮБОЙ вызов без позиции (в том числе осознанный «смотреть с начала»)
+       превращался в 0, а 0 — в «взять локальную позицию». То есть запустить фильм
+       заново с ТВ было невозможно: плеер каждый раз возвращал на 40-ю минуту.
+       Теперь: передано число (в том числе 0) — играем ровно оттуда;
+       «restart: true» — с нуля и забыть сохранённую позицию; ничего не передано —
+       «продолжить» с локальной позиции. */
+    var hasStart = typeof opts.startPositionSec === 'number' && isFinite(opts.startPositionSec);
+    var resumeFrom = hasStart ? Math.max(0, opts.startPositionSec) : 0;
+    if (opts.restart === true) {
+      ORC.store.clearResume(resumeKey(source));
+      resumeFrom = 0;
+    } else if (!hasStart) {
       var local = ORC.store.resume(resumeKey(source));
       if (local && local.pos > 5) {
         resumeFrom = local.pos;

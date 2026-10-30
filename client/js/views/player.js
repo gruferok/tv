@@ -13,10 +13,14 @@
   ORC.playback = {
     start: function (source, opts) {
       opts = opts || {};
+      /* startPositionSec передаём только если он действительно задан: «|| 0»
+         стирал разницу между «с начала» (0) и «не указано» (продолжить), и
+         «смотреть заново» на ТВ не работало (см. player.startSession). */
       ORC.app.go('player', {
         source: source,
         title: opts.title || '',
-        startPositionSec: opts.startPositionSec || 0,
+        startPositionSec: typeof opts.startPositionSec === 'number' ? opts.startPositionSec : undefined,
+        restart: opts.restart === true,
         audioTrack: opts.audioTrack,
         subsTrack: opts.subsTrack
       });
@@ -224,7 +228,8 @@
 
         ORC.player.start(source, {
           title: (params && params.title) || '',
-          startPositionSec: (params && params.startPositionSec) || 0,
+          startPositionSec: params && typeof params.startPositionSec === 'number' ? params.startPositionSec : undefined,
+          restart: !!(params && params.restart),
           audioTrack: params && params.audioTrack,
           subsTrack: params && params.subsTrack
         }).then(function () {

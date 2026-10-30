@@ -158,10 +158,21 @@
       ORC.focus.focusFirst();
     }
 
+    /* resumeOpt(item) — позиция для «Продолжить».
+       Берём серверную, только если она реально есть: «item.positionSec || 0»
+       подставлял 0, а 0 теперь означает «играть с начала» — то есть «Продолжить»
+       на фильме с неизвестной позицией запускал бы его с нуля и затирал
+       локальную позицию с ТВ. Если позиции нет — undefined, и плеер возьмёт
+       сохранённую на телевизоре. */
+    function resumeOpt(item) {
+      var pos = item && typeof item.positionSec === 'number' ? item.positionSec : 0;
+      return pos > 0 ? pos : undefined;
+    }
+
     function open(item) {
       if (!item) { return; }
       if (item.kind === 'file') {
-        ORC.playback.start({ type: 'file', id: item.id }, { title: item.title, startPositionSec: item.positionSec || 0 });
+        ORC.playback.start({ type: 'file', id: item.id }, { title: item.title, startPositionSec: resumeOpt(item) });
         return;
       }
       if (item.kind === 'torrent') {
@@ -171,7 +182,7 @@
         if (item.playable && item.hash) {
           ORC.playback.start(
             { type: 'torrent', hash: item.hash, fileId: item.fileId || 0 },
-            { title: item.title, startPositionSec: item.positionSec || 0 }
+            { title: item.title, startPositionSec: resumeOpt(item) }
           );
           return;
         }
