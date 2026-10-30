@@ -18,7 +18,19 @@ import (
 func (s *Server) authMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/api/v1/health" || !strings.HasPrefix(path, "/api/") {
+		if path == "/api/v1/health" {
+			// Health доступен без токена, но не из внешней сети: снаружи он
+			// превращался в бесплатный пробник «есть ли orc» и дергал TorrServer
+			// на каждый запрос (ревью 2026-10-29, C16).
+			if !s.clientAllowed(r) {
+				s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
+					Message: "доступ разрешён только из локальной сети (auth.allowLanOnly)"})
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !strings.HasPrefix(path, "/api/") {
 			// Статика веб-морды сама покажет форму ввода токена.
 			next.ServeHTTP(w, r)
 			return
@@ -37,11 +49,18 @@ func (s *Server) authMW(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.d.Cfg.Auth.Disabled || s.d.Cfg.Auth.Token == "" {
+		if !s.d.Cfg.AuthRequired() {
 			next.ServeHTTP(w, r)
 			return
 		}
-		want := s.d.Cfg.Auth.Token
+		want := s.d.Cfg.Token()
+		// Пустой токен при включённой авторизации — «не настроено», а не «пускать
+		// всех»: иначе окно ротации или потерянный токен открывали API.
+		if want == "" {
+			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,
+				Message: "токен не настроен на сервере"})
+			return
+		}
 		got := bearer(r)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			s.writeError(w, r, &apiError{Status: http.StatusUnauthorized, Code: CodeAuthFailed,

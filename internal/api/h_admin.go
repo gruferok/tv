@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"orc/internal/config"
 	"orc/internal/torrent"
 )
 
@@ -15,17 +16,22 @@ import (
 // Токен меняется по кнопке в веб-морде: после этого ТВ нужно один раз ввести новый токен.
 // Возвращаем новый токен один раз в ответе (в логи он не попадает).
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
-	old := s.d.Cfg.Auth.Token
-	s.d.Cfg.Begin()
-	defer s.d.Cfg.End()
-	s.d.Cfg.Auth.Token = ""
-	token, err := s.d.Cfg.EnsureTokenLocked()
+	cfg := s.d.Cfg
+	// Новый токен готовим ДО изменения конфига: обнуление Token перед генерацией
+	// оставляло окно, в котором пустой токен означал «авторизация выключена».
+	token, err := config.NewToken()
 	if err != nil {
-		s.d.Cfg.Auth.Token = old
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	if err := s.d.Cfg.SaveLocked(s.d.Cfg.Path); err != nil {
+	cfg.Begin()
+	defer cfg.End()
+	old := cfg.Token()
+	cfg.SetToken(token)
+	if err := cfg.SaveLocked(cfg.Path); err != nil {
+		// Без отката клиент получил бы 500 и старый токен, а сервер — новый:
+		// ТВ/панель ловили 401 до перезапуска orc.
+		cfg.SetToken(old)
 		s.writeError(w, r, errInternal(err))
 		return
 	}

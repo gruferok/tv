@@ -31,6 +31,14 @@
   var stateTimer = null;
   var running = false;
   var since = 0;
+  /* epoch — метка запуска orc из ответа long-poll. seq живёт в памяти сервера
+     и после перезапуска начинается заново, поэтому при смене epoch курсор
+     сбрасывается: иначе новые команды не доходили, пока счётчик не перегонит
+     старый since (ревью 2026-10-29, C12). */
+  var epoch = '';
+  /* runGen — поколение канала: start()/stop() увеличивают его, и ответ,
+     пришедший после остановки, уже не применяется. */
+  var runGen = 0;
   var fails = 0;
   var queue = [];                /* источники для next/prev (очередь серий/файлов) */
   var lastPostOk = false;
@@ -221,18 +229,37 @@
 
   function poll() {
     if (!running || !accepting()) { return; }
+    var gen = runGen;
     ORC.api.get('/api/v1/tv/commands?since=' + since, { timeout: POLL_TIMEOUT_MS, retries: 0 })
       .then(function (res) {
+        /* Канал выключили (пользователь снял «принимать команды», смена сервера,
+           выход) или перезапустили, пока висел long-poll: ответ уже не наш —
+           команду применять нельзя (ревью 2026-10-29, C12). */
+        if (gen !== runGen || !running || !accepting()) { return; }
         fails = 0;
+        if (res && res.epoch) {
+          if (epoch && res.epoch !== epoch) {
+            /* orc перезапустился: его seq снова с 1, старый курсор недействителен. */
+            since = 0;
+            if (window.console && console.info) { console.info('tvlink: сервер перезапустился — курсор команд сброшен'); }
+          }
+          epoch = res.epoch;
+        }
         var list = (res && res.commands) || [];
         var i;
         for (i = 0; i < list.length; i += 1) {
-          if (list[i].seq > since) { since = list[i].seq; }
+          var seq = Number(list[i].seq) || 0;
+          /* Дедупликация: команда с seq не больше курсора уже выполнена.
+             Раньше такие команды применялись повторно (двойное нажатие,
+             повторное «play» после переполнения курсора). */
+          if (seq <= since) { continue; }
+          since = seq;
           apply(list[i]);
         }
         if (res && res.seq > since) { since = res.seq; }
         schedule(0);
       }, function (err) {
+        if (gen !== runGen) { return; }
         fails += 1;
         var wait = BACKOFF_MS[Math.min(fails - 1, BACKOFF_MS.length - 1)] || 1000;
         /* Нет связи — это не авария: ТВ могла перезагрузиться, orc — перезапуститься. */
@@ -335,6 +362,7 @@
     /* start() — начать приём команд и публикацию состояния (вызывается из app.js). */
     start: function () {
       if (running) { return; }
+      runGen += 1;
       running = true;
       fails = 0;
       startStateTimer();
@@ -345,6 +373,7 @@
     /* stop() — остановить канал (смена сервера, выход). */
     stop: function () {
       running = false;
+      runGen += 1;   /* ответ, который уже летит, станет устаревшим */
       if (timer) { window.clearTimeout(timer); timer = null; }
       stopStateTimer();
     },
@@ -364,6 +393,7 @@
       return {
         running: running,
         since: since,
+        epoch: epoch,
         fails: fails,
         accepting: accepting(),
         queue: queue.length,

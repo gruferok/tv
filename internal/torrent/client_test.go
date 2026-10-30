@@ -78,13 +78,17 @@ func TestMax64Int(t *testing.T) {
 // listBody отдаётся на action=list, getBody — на action=get; счётчики
 // позволяют проверить, что лишних запросов клиент не делает.
 type fakeTorrServer struct {
-	gets    int32
-	adds    int32
-	rems    int32
-	drops   int32
-	ffps    int32
-	streams int32
-	plays   int32
+	gets       int32
+	adds       int32
+	rems       int32
+	drops      int32
+	ffps       int32
+	ffpBody    string // тело ответа /ffp/<hash>/<id>; пусто — 404, как у штатного TorrServer
+	streams    int32
+	plays      int32
+	gstRemoves int32
+	// lastGstRemoveQuery — с каким хешем клиент закрывал GStreamer-сессию.
+	lastGstRemoveQuery atomic.Value // string
 	// lastStreamQuery/lastPlayRange — что клиент реально прислал в
 	// preload-запросе и в прямой отдаче (проверяют тесты preload/StreamFile).
 	lastStreamQuery atomic.Value // string
@@ -117,6 +121,18 @@ func (f *fakeTorrServer) handler(t *testing.T) http.Handler {
 			_, _ = io.WriteString(w, "0123456789")
 			return
 		}
+		if r.URL.Path == "/gst/remove" {
+			// Настоящий TorrServer: без хеша — 400 ErrInvalidIdentifier,
+			// с хешем — 200 и снимает сессию только этой раздачи.
+			atomic.AddInt32(&f.gstRemoves, 1)
+			f.lastGstRemoveQuery.Store(r.URL.RawQuery)
+			if r.URL.Query().Get("hash") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"success":true}`)
+			return
+		}
 		if r.URL.Path != "/torrents" && !strings.HasPrefix(r.URL.Path, "/ffp/") {
 			// Служебные пути форка (/gst/remove и т.п.) штатный TorrServer не
 			// знает — 404 без тела, клиент обязан это переживать молча.
@@ -125,6 +141,10 @@ func (f *fakeTorrServer) handler(t *testing.T) http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/ffp/") {
 			atomic.AddInt32(&f.ffps, 1)
+			if f.ffpBody != "" {
+				_, _ = io.WriteString(w, f.ffpBody)
+				return
+			}
 			// Штатный TorrServer без форка /ffp не знает: 404.
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -490,6 +510,27 @@ func TestRemoveUsesRem(t *testing.T) {
 	}
 }
 
+// TestRemoveClosesOnlyItsOwnGstSession — удаление раздачи закрывает
+// GStreamer-сессию ИМЕННО этой раздачи.
+//
+// Регрессия (ревью 5 #13, rev/2.md X-17): orc звал GET /gst/remove без хеша,
+// а мотор (YouROK/TorrServer, server/gstreamer/handlers.go) без хеша отвечает
+// 400 ErrInvalidIdentifier — запрос был бесполезным, а сессия оставалась жить.
+func TestRemoveClosesOnlyItsOwnGstSession(t *testing.T) {
+	f := &fakeTorrServer{}
+	c := newFakeClient(t, f)
+	if err := c.Remove(context.Background(), "abc123", true); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if atomic.LoadInt32(&f.gstRemoves) != 1 {
+		t.Fatalf("gst/remove вызван %d раз, ожидался 1", atomic.LoadInt32(&f.gstRemoves))
+	}
+	q, _ := f.lastGstRemoveQuery.Load().(string)
+	if !strings.Contains(q, "hash=abc123") {
+		t.Fatalf("gst/remove без хеша раздачи: query=%q, ожидался hash=abc123", q)
+	}
+}
+
 // TestParseTorrentSingleShapes — все формы одиночного ответа и пустое тело.
 func TestParseTorrentSingleShapes(t *testing.T) {
 	cases := []struct {
@@ -517,5 +558,57 @@ func TestParseTorrentSingleShapes(t *testing.T) {
 	}
 	if _, _, err := parseTorrentSingle([]byte(`не json`)); err == nil {
 		t.Errorf("битый JSON обязан давать ошибку разбора, а не молчаливые нули")
+	}
+}
+
+// C14: ffprobe через TorrServer отдаёт color_transfer — по нему resolver
+// понимает, что поток HDR, и включает тонемап. Раньше поле не читалось, и
+// HDR10-раздача уезжала на SDR-панель как обычный direct.
+func TestProbeFileDetectsHDR(t *testing.T) {
+	f := &fakeTorrServer{ffpBody: `{"streams":[{"codec_type":"video","codec_name":"hevc",` +
+		`"width":3840,"height":2160,"color_transfer":"smpte2084"},` +
+		`{"codec_type":"audio","codec_name":"eac3"}],` +
+		`"format":{"duration":"7200.5","bit_rate":"85000000"}}`}
+	c := newFakeClient(t, f)
+	fi, err := c.ProbeFile(context.Background(), "abc", 7)
+	if err != nil {
+		t.Fatalf("ProbeFile: %v", err)
+	}
+	if fi.HDR != "hdr10" {
+		t.Errorf("HDR=%q, ожидалось hdr10 (color_transfer=smpte2084)", fi.HDR)
+	}
+	if fi.VCodec != "hevc" || fi.ACodec != "eac3" || fi.BitrateKbps != 85000 {
+		t.Errorf("ffprobe разобран неверно: %+v", fi)
+	}
+}
+
+func TestProbeFileSDRHasNoHDR(t *testing.T) {
+	f := &fakeTorrServer{ffpBody: `{"streams":[{"codec_type":"video","codec_name":"h264",` +
+		`"width":1920,"height":1080,"color_transfer":"bt709"}],"format":{"duration":"60"}}`}
+	c := newFakeClient(t, f)
+	fi, err := c.ProbeFile(context.Background(), "abc", 1)
+	if err != nil {
+		t.Fatalf("ProbeFile: %v", err)
+	}
+	if fi.HDR != "" {
+		t.Errorf("SDR-файл помечен как HDR (%q) — тонемап испортит цвета", fi.HDR)
+	}
+	if fi.Height != 1080 {
+		t.Errorf("Height=%d, ожидалось 1080", fi.Height)
+	}
+}
+
+func TestHDRFromTransfer(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"smpte2084", "hdr10"},
+		{"SMPTE2084", "hdr10"},
+		{" arib-std-b67 ", "hlg"},
+		{"bt709", ""},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := hdrFromTransfer(c.in); got != c.want {
+			t.Errorf("hdrFromTransfer(%q)=%q, ожидалось %q", c.in, got, c.want)
+		}
 	}
 }

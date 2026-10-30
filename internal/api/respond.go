@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"orc/internal/fsmedia"
@@ -29,6 +30,10 @@ const (
 	CodeNetRuleBlocked  = "NET_RULE_BLOCKED"
 	CodeUpstreamDown    = "UPSTREAM_DOWN"
 	CodeNotImplemented  = "NOT_IMPLEMENTED"
+	// CodeSessionRunning / CodeTooManyStreams: одна сессия — один ffmpeg, и не
+	// больше ffmpeg.maxConcurrent одновременно (ревью 2026-10-29, C06).
+	CodeSessionRunning = "SESSION_RUNNING"
+	CodeTooManyStreams = "TOO_MANY_STREAMS"
 )
 
 // apiError — ошибка с кодом и HTTP-статусом.
@@ -134,8 +139,17 @@ func classify(err error) *apiError {
 			}}
 	case errors.Is(err, torrent.ErrNotReady), errors.Is(err, hls.ErrSegmentNotReady):
 		return &apiError{Status: http.StatusFailedDependency, Code: CodeSourceNotReady, Message: err.Error()}
+	case errors.Is(err, hls.ErrSessionRunning):
+		return &apiError{Status: http.StatusConflict, Code: CodeSessionRunning,
+			Message: "поток этой сессии уже готовится — дождитесь старта или остановите сессию"}
+	case errors.Is(err, hls.ErrTooManyStreams):
+		return &apiError{Status: http.StatusServiceUnavailable, Code: CodeTooManyStreams,
+			Message: "на ПК уже идёт максимальное число потоков — остановите лишнее воспроизведение",
+			Details: map[string]any{"hint": "лимит задаётся в config\\orc.config.json → ffmpeg.maxConcurrent"}}
 	case errors.Is(err, playback.ErrUnsupported):
 		return &apiError{Status: http.StatusConflict, Code: CodeTVUnsupported, Message: err.Error()}
+	case errors.Is(err, hls.ErrInvalidFileName):
+		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, fsmedia.ErrOutsideRoots):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
@@ -182,6 +196,26 @@ func queryInt(r *http.Request, name string, def, min, max int) int {
 		return max
 	}
 	return n
+}
+
+// queryInt64 — как queryInt, но для 64-битных курсоров (since в /tv/commands).
+// Отличие принципиальное: молча вернуть значение по умолчанию нельзя. Раньше
+// `since` шёл через queryInt с потолком 1 000 000, и `since=1000001` превращался
+// в 0 — сервер отдавал последние команды, приложение применяло их повторно
+// (ревью 2026-10-29, C12). Здесь мусор и отрицательные значения — ошибка 400.
+func queryInt64(r *http.Request, name string) (int64, bool, error) {
+	v := strings.TrimSpace(r.URL.Query().Get(name))
+	if v == "" {
+		return 0, false, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, false, errBadRequest("параметр %s должен быть целым числом (получено %q)", name, v)
+	}
+	if n < 0 {
+		return 0, false, errBadRequest("параметр %s не может быть отрицательным", name)
+	}
+	return n, true, nil
 }
 
 func parsePositiveInt(s string) (int, error) {

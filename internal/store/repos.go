@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -15,14 +15,38 @@ func iso(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.UTC().Format(time.RFC3339)
+	// RFC3339Nano, а не RFC3339: без долей секунды mtime из БД никогда не
+	// совпадал с файловым временем, и каждый скан заново обрабатывал весь
+	// каталог (ревью 2026-10-29, C09).
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// isoPtr — время-указатель в строку БД: nil и нулевое время дают "".
+func isoPtr(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return iso(*t)
+}
+
+// parseISOPtr — обратное к isoPtr: пустая строка → nil (сессия ещё открыта).
+func parseISOPtr(s string) *time.Time {
+	if s == "" {
+		return nil
+	}
+	t := parseISO(s)
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func parseISO(s string) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
-	t, err := time.Parse(time.RFC3339, s)
+	// RFC3339Nano разбирает и старые записи без долей секунды.
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
 		return time.Time{}
 	}
@@ -45,10 +69,21 @@ INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,po
                        duration_sec,rating,genres_json,created_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
-  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
-  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
-  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
-  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  kind=excluded.kind,
+  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE title END,
+  year=excluded.year,
+  -- Обогащённые поля (TMDb/ffprobe) сканер не знает и передаёт NULL: COALESCE
+  -- сохраняет ранее заполненные значения, иначе повторный скан стирал описание,
+  -- постеры и длительность (ревью 2026-10-29, C09).
+  orig_title=CASE WHEN excluded.orig_title<>'' THEN excluded.orig_title ELSE orig_title END,
+  tmdb_id=CASE WHEN excluded.tmdb_id<>0 THEN excluded.tmdb_id ELSE tmdb_id END,
+  imdb_id=CASE WHEN excluded.imdb_id<>'' THEN excluded.imdb_id ELSE imdb_id END,
+  overview=CASE WHEN excluded.overview<>'' THEN excluded.overview ELSE overview END,
+  poster_local=CASE WHEN excluded.poster_local<>'' THEN excluded.poster_local ELSE poster_local END,
+  backdrop_local=CASE WHEN excluded.backdrop_local<>'' THEN excluded.backdrop_local ELSE backdrop_local END,
+  duration_sec=CASE WHEN excluded.duration_sec<>0 THEN excluded.duration_sec ELSE duration_sec END,
+  rating=CASE WHEN excluded.rating<>0 THEN excluded.rating ELSE rating END,
+  genres_json=CASE WHEN excluded.genres_json<>'' THEN excluded.genres_json ELSE genres_json END,
   updated_at=excluded.updated_at`,
 		m.ID, m.Kind, m.Title, m.OrigTitle, m.Year, nullInt(m.TMDBID), m.IMDBID, m.Overview,
 		m.PosterLocal, m.BackdropLocal, m.DurationSec, m.Rating, m.GenresJSON,
@@ -107,19 +142,38 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   media_item_id=excluded.media_item_id, type=excluded.type, path=excluded.path, size=excluded.size,
   mtime=excluded.mtime, torrent_hash=excluded.torrent_hash, file_index=excluded.file_index,
-  container=excluded.container, vcodec=excluded.vcodec, acodec=excluded.acodec, width=excluded.width,
-  height=excluded.height, bitrate_kbps=excluded.bitrate_kbps, audio_tracks_json=excluded.audio_tracks_json,
-  sub_tracks_json=excluded.sub_tracks_json, hdr=excluded.hdr, missing=excluded.missing`
+  container=excluded.container, missing=excluded.missing,
+  -- Технические поля заполняет ffprobe, сканер передаёт пустые: не затираем их
+  -- повторным сканом (ревью 2026-10-29, C09).
+  vcodec=CASE WHEN excluded.vcodec<>'' THEN excluded.vcodec ELSE vcodec END,
+  acodec=CASE WHEN excluded.acodec<>'' THEN excluded.acodec ELSE acodec END,
+  width=CASE WHEN excluded.width<>0 THEN excluded.width ELSE width END,
+  height=CASE WHEN excluded.height<>0 THEN excluded.height ELSE height END,
+  bitrate_kbps=CASE WHEN excluded.bitrate_kbps<>0 THEN excluded.bitrate_kbps ELSE bitrate_kbps END,
+  audio_tracks_json=CASE WHEN excluded.audio_tracks_json<>'' THEN excluded.audio_tracks_json ELSE audio_tracks_json END,
+  sub_tracks_json=CASE WHEN excluded.sub_tracks_json<>'' THEN excluded.sub_tracks_json ELSE sub_tracks_json END,
+  hdr=CASE WHEN excluded.hdr<>'' THEN excluded.hdr ELSE hdr END`
 
 const upsertItemSQL = `
 INSERT INTO media_item(id,kind,title,orig_title,year,tmdb_id,imdb_id,overview,poster_local,backdrop_local,
                        duration_sec,rating,genres_json,created_at,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
-  kind=excluded.kind, title=excluded.title, orig_title=excluded.orig_title, year=excluded.year,
-  tmdb_id=excluded.tmdb_id, imdb_id=excluded.imdb_id, overview=excluded.overview,
-  poster_local=excluded.poster_local, backdrop_local=excluded.backdrop_local,
-  duration_sec=excluded.duration_sec, rating=excluded.rating, genres_json=excluded.genres_json,
+  kind=excluded.kind,
+  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE title END,
+  year=excluded.year,
+  -- Обогащённые поля (TMDb/ffprobe) сканер не знает и передаёт NULL: COALESCE
+  -- сохраняет ранее заполненные значения, иначе повторный скан стирал описание,
+  -- постеры и длительность (ревью 2026-10-29, C09).
+  orig_title=CASE WHEN excluded.orig_title<>'' THEN excluded.orig_title ELSE orig_title END,
+  tmdb_id=CASE WHEN excluded.tmdb_id<>0 THEN excluded.tmdb_id ELSE tmdb_id END,
+  imdb_id=CASE WHEN excluded.imdb_id<>'' THEN excluded.imdb_id ELSE imdb_id END,
+  overview=CASE WHEN excluded.overview<>'' THEN excluded.overview ELSE overview END,
+  poster_local=CASE WHEN excluded.poster_local<>'' THEN excluded.poster_local ELSE poster_local END,
+  backdrop_local=CASE WHEN excluded.backdrop_local<>'' THEN excluded.backdrop_local ELSE backdrop_local END,
+  duration_sec=CASE WHEN excluded.duration_sec<>0 THEN excluded.duration_sec ELSE duration_sec END,
+  rating=CASE WHEN excluded.rating<>0 THEN excluded.rating ELSE rating END,
+  genres_json=CASE WHEN excluded.genres_json<>'' THEN excluded.genres_json ELSE genres_json END,
   updated_at=excluded.updated_at`
 
 // AddSource добавляет источник к записи каталога (или обновляет существующий).
@@ -285,6 +339,32 @@ FROM media_source WHERE media_item_id=? ORDER BY size DESC`, mediaItemID)
 	return out, rows.Err()
 }
 
+// FileSource — минимальная запись источника для проверки «файл ещё на диске».
+type FileSource struct {
+	ID   string
+	Path string
+}
+
+// FileSources перечисляет файловые источники, которые ещё не помечены missing.
+// Нужен сканеру, чтобы после успешного прохода пометить исчезнувшие файлы.
+func (r *MediaRepo) FileSources(ctx context.Context) ([]FileSource, error) {
+	rows, err := r.s.DB.QueryContext(ctx,
+		`SELECT id, COALESCE(path,'') FROM media_source WHERE type='file' AND missing=0 AND COALESCE(path,'')<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []FileSource
+	for rows.Next() {
+		var f FileSource
+		if err := rows.Scan(&f.ID, &f.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // MarkMissing помечает источники, которых больше нет на диске (не удаляем — это история).
 func (r *MediaRepo) MarkMissing(ctx context.Context, ids []string) error {
 	for _, id := range ids {
@@ -440,26 +520,37 @@ func (r *PlaybackRepo) Start(ctx context.Context, p Playback) error {
 	_, err := r.s.DB.ExecContext(ctx, `
 INSERT INTO playback(id,media_item_id,media_source_id,session,mode,started_at,ended_at,position_sec,duration_sec,dropped_frames,errors_json)
 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.MediaItemID, p.MediaSourceID, p.Session, p.Mode, iso(p.StartedAt), iso(p.EndedAt),
+		p.ID, p.MediaItemID, p.MediaSourceID, p.Session, p.Mode, iso(p.StartedAt), isoPtr(p.EndedAt),
 		p.PositionSec, p.DurationSec, p.DroppedFrames, p.ErrorsJSON)
 	return err
 }
 
 // SaveProgress обновляет позицию сессии (POST /api/v1/progress и heartbeat).
 // Сессия может быть уже закрыта — тогда пишем только позицию, без ошибки (docs/08 §5).
+//
+// Нулевая позиция не затирает сохранённую: клиент присылает 0 при выключении
+// экрана, и «Продолжить просмотр» начинал фильм с начала. Если записи сессии
+// нет (orc перезапускался), создаётся ровно одна «сиротская» запись — раньше
+// INSERT выполнялся на каждый /progress, потому что UPDATE не находил строк
+// (ревью 2026-10-29, C10).
 func (r *PlaybackRepo) SaveProgress(ctx context.Context, session string, pos, dur float64) error {
-	res, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET position_sec=?, duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
-		pos, dur, dur, session)
+	res, err := r.s.DB.ExecContext(ctx, `
+UPDATE playback SET
+  position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
+  duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END
+WHERE session=?`, pos, pos, dur, dur, session)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		// Сессии нет (orc перезапускался) — создаём «сиротскую» запись, чтобы позиция не потерялась.
+		// INSERT … SELECT … WHERE NOT EXISTS — одна атомарная вставка: два
+		// параллельных /progress не создадут две записи на одну сессию.
 		_, err = r.s.DB.ExecContext(ctx, `
 INSERT INTO playback(id,media_item_id,media_source_id,session,mode,started_at,position_sec,duration_sec)
-VALUES(?,?,?,?,?,?,?,?)`, NewID("p"), "", "", session, "", nowISO(), pos, dur)
+SELECT ?,?,?,?,?,?,?,?
+WHERE NOT EXISTS (SELECT 1 FROM playback WHERE session=?)`,
+			NewID("p"), "", "", session, "", nowISO(), pos, dur, session)
 	}
 	return err
 }
@@ -470,14 +561,32 @@ VALUES(?,?,?,?,?,?,?,?)`, NewID("p"), "", "", session, "", nowISO(), pos, dur)
 // сессию без тела (или с positionSec=0, если экран уже погас), и раньше это
 // обнуляло запомненное место — «Продолжить просмотр» начинал фильм с начала
 // (ревью 25.10.2026, раунд 9).
+// Повторный Finish (поздний /stop, heartbeat-stop после закрытия) не
+// перезаписывает ended_at, но уточняет позицию и дропы: раньше второй вызов
+// молча ничего не делал, и «Продолжить» оставался на позиции 0, если первым
+// пришёл /stop без тела (ревью 2026-10-29, C17).
 func (r *PlaybackRepo) Finish(ctx context.Context, session string, pos float64, dropped int) error {
 	_, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET ended_at=?,
+		`UPDATE playback SET
+		        ended_at=CASE WHEN COALESCE(ended_at,'')='' THEN ? ELSE ended_at END,
 		        position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
-		        dropped_frames=?
-		 WHERE session=? AND ended_at=''`,
-		nowISO(), pos, pos, dropped, session)
+		        dropped_frames=CASE WHEN ?>0 THEN ? ELSE dropped_frames END
+		 WHERE session=?`,
+		nowISO(), pos, pos, dropped, dropped, session)
 	return err
+}
+
+// PruneOrphans удаляет «сиротские» записи прогресса (без записи каталога),
+// закрытые раньше olderThan. История реальных просмотров (media_item_id<>”)
+// не удаляется никогда — это требование docs/06 §4.
+func (r *PlaybackRepo) PruneOrphans(ctx context.Context, olderThan time.Time) (int64, error) {
+	res, err := r.s.DB.ExecContext(ctx,
+		`DELETE FROM playback WHERE COALESCE(media_item_id,'')='' AND COALESCE(ended_at,'')<>'' AND started_at<?`,
+		iso(olderThan))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // Session возвращает запись по идентификатору сессии.
@@ -497,14 +606,22 @@ FROM playback WHERE session=? ORDER BY started_at DESC LIMIT 1`, session)
 	if err != nil {
 		return p, err
 	}
-	p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
+	p.StartedAt, p.EndedAt = parseISO(started), parseISOPtr(ended)
 	return p, nil
 }
 
 // AddError дописывает ошибку плеера к сессии (POST /play/{session}/error).
+//
+// Запись собирается encoding/json, а не Sprintf: кавычка, перевод строки или
+// обратный слэш в сообщении AVPlay делали errors_json невалидным JSON, и
+// история целиком переставала разбираться клиентом (ревью 2026-10-29, C17).
 func (r *PlaybackRepo) AddError(ctx context.Context, session, code, message string) error {
-	entry := fmt.Sprintf(`{"ts":%q,"code":%q,"message":%q}`, nowISO(), code, message)
-	_, err := r.s.DB.ExecContext(ctx, `
+	entryBytes, err := json.Marshal(map[string]string{"ts": nowISO(), "code": code, "message": message})
+	if err != nil {
+		return err
+	}
+	entry := string(entryBytes)
+	_, err = r.s.DB.ExecContext(ctx, `
 UPDATE playback
 SET errors_json = CASE WHEN COALESCE(errors_json,'')='' THEN '[' || ? || ']'
                        ELSE substr(errors_json,1,length(errors_json)-1) || ',' || ? || ']' END
@@ -518,14 +635,22 @@ func (r *PlaybackRepo) Continue(ctx context.Context, limit int) ([]Playback, err
 SELECT id,COALESCE(media_item_id,''),COALESCE(media_source_id,''),COALESCE(session,''),COALESCE(mode,''),
        started_at,COALESCE(ended_at,''),COALESCE(position_sec,0),COALESCE(duration_sec,0),
        COALESCE(dropped_frames,0),COALESCE(errors_json,'')
-FROM playback p
-WHERE p.media_item_id<>''
-  AND p.position_sec>30
-  AND (p.duration_sec=0 OR p.position_sec < p.duration_sec*0.95)
-  -- Ровно одна запись на фильм: самая свежая. Через GROUP BY + HAVING MAX()
-  -- SQLite отдавал position_sec из произвольной строки группы, и «Продолжить»
-  -- мог открыть фильм не с того места, где человек остановился.
-  AND p.started_at = (SELECT MAX(q.started_at) FROM playback q WHERE q.media_item_id=p.media_item_id)
+FROM (
+  -- Ровно одна запись на фильм: самая свежая. Раньше условие
+  -- p.started_at = MAX(started_at) ломалось на равных временах: started_at
+  -- хранится с точностью до секунды, и после двух быстрых перезапусков
+  -- «Продолжить» показывал фильм дважды (или не показывал вовсе, потому что
+  -- строки с более поздним id не проходили сравнение).
+  SELECT id, media_item_id, media_source_id, session, mode, started_at, ended_at,
+         position_sec, duration_sec, dropped_frames, errors_json,
+         ROW_NUMBER() OVER (PARTITION BY media_item_id
+                            ORDER BY started_at DESC, id DESC) AS rn
+  FROM playback
+  WHERE media_item_id<>''
+    AND position_sec>30
+    AND (duration_sec=0 OR position_sec < duration_sec*0.95)
+) p
+WHERE p.rn=1
 ORDER BY p.started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -539,7 +664,7 @@ ORDER BY p.started_at DESC LIMIT ?`, limit)
 			&p.PositionSec, &p.DurationSec, &p.DroppedFrames, &p.ErrorsJSON); err != nil {
 			return nil, err
 		}
-		p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
+		p.StartedAt, p.EndedAt = parseISO(started), parseISOPtr(ended)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -567,7 +692,7 @@ FROM playback WHERE media_item_id<>'' ORDER BY started_at DESC LIMIT ?`, limit)
 			&p.PositionSec, &p.DurationSec, &p.DroppedFrames, &p.ErrorsJSON); err != nil {
 			return nil, err
 		}
-		p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
+		p.StartedAt, p.EndedAt = parseISO(started), parseISOPtr(ended)
 		out = append(out, p)
 	}
 	return out, rows.Err()
