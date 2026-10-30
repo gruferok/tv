@@ -269,7 +269,18 @@
       return writeJSON(KEYS.RESUME, all);
     },
 
-    clearResume: function () { ORC.store.del(KEYS.RESUME); },
+    /* clearResume(mediaId) — убрать позицию ОДНОГО фильма.
+       Раньше аргумент игнорировался, и вызов clearResume(ключ) (например, после
+       ошибки воспроизведения) стирал позиции всех фильмов разом (ревью 5/6/10,
+       rev/2.md X-12). Без ключа не стираем ничего: «очистить всё» — отдельная
+       операция, а не побочный эффект. */
+    clearResume: function (mediaId) {
+      if (!mediaId) { return; }
+      var all = readJSON(KEYS.RESUME, {});
+      if (!all[mediaId]) { return; }
+      delete all[mediaId];
+      return writeJSON(KEYS.RESUME, all);
+    },
 
     /* ---- кэш постеров ---- */
 

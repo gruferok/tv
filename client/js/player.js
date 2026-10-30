@@ -601,8 +601,12 @@
     switchCount = 0;
     lastSwitchAt = 0;
     playOpts = { audioTrack: opts.audioTrack, subsTrack: opts.subsTrack };
-    var resumeFrom = opts.startPositionSec || 0;
-    if (!resumeFrom) {
+    /* Стартовая позиция: явный 0 — это «с начала», а отсутствие поля — «продолжи
+       с сохранённого». Раньше 0 и «не задано» не различались, и кнопка «С начала»
+       начинала со старой позиции (ревью 6 §9, rev/2.md X-21). */
+    var hasStart = (typeof opts.startPositionSec === 'number');
+    var resumeFrom = hasStart ? opts.startPositionSec : 0;
+    if (!hasStart) {
       var local = ORC.store.resume(resumeKey(source));
       if (local && local.pos > 5) {
         resumeFrom = local.pos;
@@ -628,7 +632,7 @@
       session = res.session;
       resolvedFileID = res.fileId || (source && source.fileId) || 0;
       duration = res.durationSec || 0;
-      position = res.startPositionSec || resumeFrom;
+      position = (typeof res.startPositionSec === 'number') ? res.startPositionSec : resumeFrom;
       if (ORC.subs && res.subs) { ORC.subs.attach(res.session, res.subs); }
       setState('preparing', res.mode === 'direct' ? 'Готовлю поток…' : 'Подготавливаю поток (' + res.mode + ')…');
       playbackDiagnostic('player-plan', 'Сервер вернул план воспроизведения', {
