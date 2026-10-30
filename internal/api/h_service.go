@@ -15,6 +15,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -91,8 +92,8 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 // handleMetaSchema — GET /api/v1/meta/schema.
 func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
-		APIVersion:   "v1",
-		ORCVersion:   version.String(),
+		APIVersion: "v1",
+		ORCVersion: version.String(),
 		// Авторизация выключена только явным флагом: пустой токен при включённой
 		// авторизации — это ошибка конфигурации, а не «вход без пароля»
 		// (см. middleware.authMW и rev/2.md, X-4).

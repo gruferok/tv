@@ -81,19 +81,19 @@ type UIState struct {
 
 // PlayState — что играет прямо сейчас.
 type PlayState struct {
-	Active      bool    `json:"active"`
-	Session     string  `json:"session,omitempty"`
-	Kind        string  `json:"kind,omitempty"` // torrent | file | online
-	Title       string  `json:"title,omitempty"`
-	PositionSec float64 `json:"positionSec"`
-	DurationSec float64 `json:"durationSec"`
-	State       string  `json:"state"` // playing | paused | stopped | buffering
-	Mode        string  `json:"mode,omitempty"`
-	Audio       string      `json:"audio,omitempty"`
-	Subs        string      `json:"subs,omitempty"`
-	SubsTracks  []SubsTrack `json:"subsTracks,omitempty"`
+	Active      bool         `json:"active"`
+	Session     string       `json:"session,omitempty"`
+	Kind        string       `json:"kind,omitempty"` // torrent | file | online
+	Title       string       `json:"title,omitempty"`
+	PositionSec float64      `json:"positionSec"`
+	DurationSec float64      `json:"durationSec"`
+	State       string       `json:"state"` // playing | paused | stopped | buffering
+	Mode        string       `json:"mode,omitempty"`
+	Audio       string       `json:"audio,omitempty"`
+	Subs        string       `json:"subs,omitempty"`
+	SubsTracks  []SubsTrack  `json:"subsTracks,omitempty"`
 	AudioTracks []AudioTrack `json:"audioTracks,omitempty"`
-	BufferedSec int         `json:"bufferedSec"`
+	BufferedSec int          `json:"bufferedSec"`
 }
 
 // NetState — связность (панель показывает, почему команда не доходит).

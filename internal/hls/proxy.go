@@ -32,11 +32,11 @@ var ErrSegmentNotReady = errors.New("сегмент ещё не готов")
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
-	cfg     *config.Config
-	engine  torrent.Engine
-	reg     *playback.Registry
-	lg      *log.Logger
-	sup     *execx.Supervisor
+	cfg      *config.Config
+	engine   torrent.Engine
+	reg      *playback.Registry
+	lg       *log.Logger
+	sup      *execx.Supervisor
 	cacheDir string
 	/* Токен для URL не храним: AVPlay не умеет заголовки, поэтому токен несётся в
 	   самих URL (мастер-плейлист, варианты, сегменты). Раньше он запоминался при
@@ -517,10 +517,10 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // LocalSource — что конвертируем (локальный файл или источник TorrServer).
 type LocalSource struct {
-	Path       string
-	AudioIdx   int
+	Path        string
+	AudioIdx    int
 	DurationSec float64
-	StartSec   float64
+	StartSec    float64
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6.4).

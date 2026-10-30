@@ -78,13 +78,13 @@ func TestMax64Int(t *testing.T) {
 // listBody отдаётся на action=list, getBody — на action=get; счётчики
 // позволяют проверить, что лишних запросов клиент не делает.
 type fakeTorrServer struct {
-	gets    int32
-	adds    int32
-	rems    int32
-	drops   int32
-	ffps    int32
-	streams int32
-	plays   int32
+	gets       int32
+	adds       int32
+	rems       int32
+	drops      int32
+	ffps       int32
+	streams    int32
+	plays      int32
 	gstRemoves int32
 	// lastGstRemoveQuery — с каким хешем клиент закрывал GStreamer-сессию.
 	lastGstRemoveQuery atomic.Value // string
@@ -121,18 +121,18 @@ func (f *fakeTorrServer) handler(t *testing.T) http.Handler {
 			return
 		}
 		if r.URL.Path == "/gst/remove" {
-		// Настоящий TorrServer: без хеша — 400 ErrInvalidIdentifier,
-		// с хешем — 200 и снимает сессию только этой раздачи.
-		atomic.AddInt32(&f.gstRemoves, 1)
-		f.lastGstRemoveQuery.Store(r.URL.RawQuery)
-		if r.URL.Query().Get("hash") == "" {
-			w.WriteHeader(http.StatusBadRequest)
+			// Настоящий TorrServer: без хеша — 400 ErrInvalidIdentifier,
+			// с хешем — 200 и снимает сессию только этой раздачи.
+			atomic.AddInt32(&f.gstRemoves, 1)
+			f.lastGstRemoveQuery.Store(r.URL.RawQuery)
+			if r.URL.Query().Get("hash") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"success":true}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"success":true}`)
-		return
-	}
-	if r.URL.Path != "/torrents" && !strings.HasPrefix(r.URL.Path, "/ffp/") {
+		if r.URL.Path != "/torrents" && !strings.HasPrefix(r.URL.Path, "/ffp/") {
 			// Служебные пути форка (/gst/remove и т.п.) штатный TorrServer не
 			// знает — 404 без тела, клиент обязан это переживать молча.
 			w.WriteHeader(http.StatusNotFound)

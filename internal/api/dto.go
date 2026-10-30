@@ -11,13 +11,13 @@ import (
 
 // HealthResponse — GET /api/v1/health (docs/08 §2). Без токена.
 type HealthResponse struct {
-	ORC        string   `json:"orc"`
-	TorrServer string   `json:"torrserver"`
-	Core       string   `json:"core"`
-	DNS        string   `json:"dns"`
-	Version    string   `json:"version"`
+	ORC        string    `json:"orc"`
+	TorrServer string    `json:"torrserver"`
+	Core       string    `json:"core"`
+	DNS        string    `json:"dns"`
+	Version    string    `json:"version"`
 	Net        HealthNet `json:"net"`
-	UptimeSec  int64    `json:"uptime_sec"`
+	UptimeSec  int64     `json:"uptime_sec"`
 }
 
 // HealthNet — сетевая часть health: связь и режим шлюза.
@@ -42,19 +42,19 @@ type JobResponse = jobs.Job
 // has = false означает, что приложение ещё ни разу не присылало состояние;
 // stale = true — приложение молчит дольше пяти секунд (ТВ выключен или потерял сеть).
 type TVStateResponse struct {
-	Has     bool           `json:"has"`
-	Stale   bool           `json:"stale"`
-	AgeMs   int64          `json:"ageMs"`
-	State   tvlink.State   `json:"state"`
-	Updated time.Time      `json:"updated"`
+	Has     bool         `json:"has"`
+	Stale   bool         `json:"stale"`
+	AgeMs   int64        `json:"ageMs"`
+	State   tvlink.State `json:"state"`
+	Updated time.Time    `json:"updated"`
 }
 
 // FilesResponse — GET /api/v1/files.
 type FilesResponse struct {
-	Path    string           `json:"path"`
-	Roots   []string         `json:"roots"`
-	Entries []fileEntryDTO   `json:"entries"`
-	Jobs    []JobResponse    `json:"runningJobs,omitempty"`
+	Path    string         `json:"path"`
+	Roots   []string       `json:"roots"`
+	Entries []fileEntryDTO `json:"entries"`
+	Jobs    []JobResponse  `json:"runningJobs,omitempty"`
 }
 
 // fileEntryDTO — элемент «полки файлов».
@@ -70,14 +70,14 @@ type fileEntryDTO struct {
 
 // TorrentDTO — раздача для экрана «Загрузки».
 type TorrentDTO struct {
-	Hash     string           `json:"hash"`
-	Title    string           `json:"title"`
-	State    string           `json:"state"`
-	Progress float64          `json:"progress"`
-	DownBPS  int64            `json:"downBps"`
-	UpBPS    int64            `json:"upBps"`
-	Seeds    int              `json:"seeds"`
-	Peers    int              `json:"peers"`
+	Hash     string  `json:"hash"`
+	Title    string  `json:"title"`
+	State    string  `json:"state"`
+	Progress float64 `json:"progress"`
+	DownBPS  int64   `json:"downBps"`
+	UpBPS    int64   `json:"upBps"`
+	Seeds    int     `json:"seeds"`
+	Peers    int     `json:"peers"`
 	// Stat/InDB — статус TorrServer. InDB=true означает «раздача есть в БД мотора,
 	// но не загружена в память» (stat 5): нули по скоростям и сидам в этом случае
 	// ничего не значат, и интерфейс обязан написать это словами (issue 1, 2026-10-25).
@@ -128,16 +128,16 @@ type PlaySource struct {
 
 // PlayResponse — ответ на /play: где играть и в каком режиме.
 type PlayResponse struct {
-	Session      string         `json:"session"`
-	Mode         string         `json:"mode"`
-	FileID       int            `json:"fileId,omitempty"`
-	Stream       string         `json:"stream"`
-	DurationSec  float64        `json:"durationSec"`
-	StartPositionSec float64    `json:"startPositionSec"`
-	Reason       string         `json:"reason,omitempty"`
-	Audio        []TrackDTO     `json:"audio,omitempty"`
-	Subs         []SubtitleDTO  `json:"subs,omitempty"`
-	RetryAfterSec int           `json:"retryAfterSec,omitempty"`
+	Session          string        `json:"session"`
+	Mode             string        `json:"mode"`
+	FileID           int           `json:"fileId,omitempty"`
+	Stream           string        `json:"stream"`
+	DurationSec      float64       `json:"durationSec"`
+	StartPositionSec float64       `json:"startPositionSec"`
+	Reason           string        `json:"reason,omitempty"`
+	Audio            []TrackDTO    `json:"audio,omitempty"`
+	Subs             []SubtitleDTO `json:"subs,omitempty"`
+	RetryAfterSec    int           `json:"retryAfterSec,omitempty"`
 }
 
 // TrackDTO — аудиодорожка.
@@ -205,30 +205,30 @@ type PlayerErrorRequest struct {
 
 // MetaSchemaResponse — GET /api/v1/meta/schema: клиент узнаёт набор кодов ошибок и версии.
 type MetaSchemaResponse struct {
-	APIVersion   string            `json:"apiVersion"`
-	ORCVersion   string            `json:"orcVersion"`
-	AuthDisabled bool              `json:"authDisabled"`
-	ErrorCodes   []string          `json:"errorCodes"`
-	Modes        []string          `json:"playbackModes"`
-	States       []string          `json:"jobStates"`
-	Ports        map[string]int    `json:"ports"`
+	APIVersion   string         `json:"apiVersion"`
+	ORCVersion   string         `json:"orcVersion"`
+	AuthDisabled bool           `json:"authDisabled"`
+	ErrorCodes   []string       `json:"errorCodes"`
+	Modes        []string       `json:"playbackModes"`
+	States       []string       `json:"jobStates"`
+	Ports        map[string]int `json:"ports"`
 }
 
 // ConfigResponse — GET /api/v1/config: конфиг с замаскированными секретами.
 type ConfigResponse struct {
-	Version int            `json:"version"`
-	HTTP    config.HTTP    `json:"http"`
-	DNS     config.DNS     `json:"dns"`
-	Core    config.Core    `json:"core"`
-	Files   config.Files   `json:"files"`
-	Catalog maskedCatalog  `json:"catalog"`
-	Search  maskSearch     `json:"search"`
-	TorrServer maskedTorr  `json:"torrserver"`
-	FFmpeg  config.FFmpeg  `json:"ffmpeg"`
-	Playback config.Playback `json:"playback"`
-	Jobs    config.Jobs    `json:"jobs"`
-	Log     config.LogCfg  `json:"log"`
-	Warnings []string      `json:"warnings,omitempty"`
+	Version    int             `json:"version"`
+	HTTP       config.HTTP     `json:"http"`
+	DNS        config.DNS      `json:"dns"`
+	Core       config.Core     `json:"core"`
+	Files      config.Files    `json:"files"`
+	Catalog    maskedCatalog   `json:"catalog"`
+	Search     maskSearch      `json:"search"`
+	TorrServer maskedTorr      `json:"torrserver"`
+	FFmpeg     config.FFmpeg   `json:"ffmpeg"`
+	Playback   config.Playback `json:"playback"`
+	Jobs       config.Jobs     `json:"jobs"`
+	Log        config.LogCfg   `json:"log"`
+	Warnings   []string        `json:"warnings,omitempty"`
 }
 
 type maskedCatalog struct {
@@ -243,24 +243,24 @@ type maskSearch struct {
 }
 
 type maskedTorr struct {
-	Addr          string `json:"addr"`
-	CacheSizeMb   int    `json:"cacheSizeMb"`
-	DiskCacheMb   int    `json:"diskCacheMb"`
-	PreloadPercent int   `json:"preloadPercent"`
-	DisableUpload bool   `json:"disableUpload"`
+	Addr           string `json:"addr"`
+	CacheSizeMb    int    `json:"cacheSizeMb"`
+	DiskCacheMb    int    `json:"diskCacheMb"`
+	PreloadPercent int    `json:"preloadPercent"`
+	DisableUpload  bool   `json:"disableUpload"`
 }
 
 // DebugMetricsResponse — GET /api/v1/debug/metrics.
 type DebugMetricsResponse struct {
-	UptimeSec   int64            `json:"uptimeSec"`
-	Requests    int64            `json:"requests"`
-	Errors5xx   int64            `json:"errors5xx"`
-	Goroutines  int              `json:"goroutines"`
-	HeapAllocMb float64          `json:"heapAllocMb"`
-	Jobs        map[string]int   `json:"jobs"`
-	Sessions    int              `json:"sessions"`
-	BudgetMbps  int              `json:"budgetMbps"`
-	Extra       map[string]any   `json:"extra,omitempty"`
+	UptimeSec   int64          `json:"uptimeSec"`
+	Requests    int64          `json:"requests"`
+	Errors5xx   int64          `json:"errors5xx"`
+	Goroutines  int            `json:"goroutines"`
+	HeapAllocMb float64        `json:"heapAllocMb"`
+	Jobs        map[string]int `json:"jobs"`
+	Sessions    int            `json:"sessions"`
+	BudgetMbps  int            `json:"budgetMbps"`
+	Extra       map[string]any `json:"extra,omitempty"`
 }
 
 // DebugBundleResponse — GET /api/v1/debug/bundle: то, что можно приложить к обращению.

@@ -106,8 +106,8 @@ func TestValidatePortCollision(t *testing.T) {
 // падал уже при старте слушателей.
 func TestValidatePortRange(t *testing.T) {
 	cases := []struct {
-		name string
-		hls  int
+		name  string
+		hls   int
 		files int
 	}{
 		{"hlsPort=0", 0, 8002},

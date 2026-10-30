@@ -102,7 +102,8 @@ python3 tools/check-no-network-mutation.py
 python3 tools/check-ui.py
 
 # 13) Go: компиляция и юнит-тесты обязательны; статический гейт дополняет их
-go test ./...
+go build ./... && go vet ./... && go test ./...
+test -z "$(gofmt -l cmd internal web)"
 python3 tools/check-gotests.py
 
 # 13б) Go с детектором гонок: общие переменные и карта сессий должны быть
