@@ -90,6 +90,22 @@ def c_ulid():
     assert m.iso(m.parse_iso(ts)).startswith("2026-10-28")
 
 
+def c_audit_human():
+    """CLI не падает в человекочитаемом режиме (регресс NameError в cmd_audit).
+
+    Arena TV (agent-dc9863a5) нашёл на приёмке PR #16: `agenthub audit` без
+    --json печатал сводку и падал `NameError: json_mode is not defined`
+    (rc=1), при этом `audit --json` работал. Поэтому проверяем ОБА режима:
+    rc=1 законен (в переписке правда бывают проблемы), а трейсбек — нет.
+    """
+    for args in (("audit",), ("audit", "--json")):
+        out = run(*args, check=False)
+        assert "NameError" not in out, f"{' '.join(args)}: NameError в выводе: {out[-200:]}"
+        assert "Traceback" not in out, f"{' '.join(args)}: трейсбек в выводе: {out[-200:]}"
+    js = run("audit", "--json", check=False)
+    assert '"problems"' in js and '"count"' in js, f"audit --json без структуры: {js[:200]!r}"
+
+
 def c_event_driven():
     """Предохранитель (приказ владельца 2026-10-29): канон без таймеров.
 
@@ -141,6 +157,7 @@ check("brief строится (load_world)", c_world)
 check("work --json валиден", c_work_json)
 check("inbox читается", c_inbox)
 check("ulid/iso-санитария", c_ulid)
+check("audit: оба режима без трейсбека", c_audit_human)
 check("событийная архитектура (без таймеров)", c_event_driven)
 dt = time.time() - t0
 print(f"{'ВСЕ ЗЕЛЁНЫЕ' if not failures else f'ПРОВАЛЫ: {failures}'} за {dt:.1f}с")

@@ -4458,7 +4458,12 @@ def cmd_audit(root, args):
     w = load_world(root)
     problems = audit_world(w)
     repaired = int(w.get("repaired") or 0)
-    if args.json:
+    # json_mode объявлен явно. Раньше ветка else читала неопределённое имя, и
+    # `audit` БЕЗ --json печатал сводку и падал NameError (rc=1) — то есть
+    # человекочитаемый режим, которым пользуются чаще всего, был сломан.
+    # Нашёл Arena TV (agent-dc9863a5) на приёмке PR #16; регресс — tests/smok.py.
+    json_mode = bool(getattr(args, "json", False))
+    if json_mode:
         print(json.dumps({"problems": problems, "count": len(problems),
                           "repaired_replies": repaired,
                           "skipped": len(w.get("skipped") or [])}, ensure_ascii=False))
