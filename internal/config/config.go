@@ -102,9 +102,9 @@ type TorrServer struct {
 // FFmpeg — параметры транскодирования.
 type FFmpeg struct {
 	Path          string `json:"path"`
-	HWAccel       string `json:"hwaccel"`     // auto|none|qsv|nvenc
-	H264Encoder   string `json:"h264Encoder"` // auto|libx264|h264_qsv|h264_nvenc
-	MaxConcurrent int    `json:"maxConcurrent"`
+	HWAccel       string `json:"hwaccel"`       // ЗАРЕЗЕРВИРОВАНО (Sprint 4 / стенд S4 — кодеки HW): код поле ещё не читает
+	H264Encoder   string `json:"h264Encoder"`   // auto|libx264|h264_qsv|h264_nvenc
+	MaxConcurrent int    `json:"maxConcurrent"` // ЗАРЕЗЕРВИРОВАНО под F7 (семафор execx): код поле ещё не читает
 }
 
 // Files — корни «полки файлов» на ПК.
@@ -141,14 +141,14 @@ type Playback struct {
 	LinkBudgetPercent int `json:"linkBudgetPercent"`
 	SegmentSec        int `json:"segmentSec"`
 	PlayTimeoutSec    int `json:"playTimeoutSec"`
-	HLSCacheSegments  int `json:"hlsCacheSegments"`
+	HLSCacheSegments  int `json:"hlsCacheSegments"` // ЗАРЕЗЕРВИРОВАНО под F8-смежное (кэш сегментов HLS): код поле ещё не читает
 }
 
 // Jobs — фоновые задачи.
 type Jobs struct {
-	ScanCron         string `json:"scanCron"`
-	PosterPrefetch   bool   `json:"posterPrefetch"`
-	CacheCleanupDays int    `json:"cacheCleanupDays"`
+	ScanCron         string `json:"scanCron"`         // ЗАРЕЗЕРВИРОВАНО (Sprint 4 — планировщик скана): код поле ещё не читает
+	PosterPrefetch   bool   `json:"posterPrefetch"`   // ЗАРЕЗЕРВИРОВАНО (Sprint 4 — каталог): код поле ещё не читает
+	CacheCleanupDays int    `json:"cacheCleanupDays"` // уборка кэша при старте (постеры, data/cache/hls); 0 — выключено
 }
 
 // LogCfg — логирование.
@@ -163,6 +163,9 @@ type LogCfg struct {
 //
 // Окно живёт за пределами экранов (offscreen) или в headless-режиме, звук страницы заглушен:
 // на ТВ идёт звук извлечённого потока, а не с ПК. CDP слушается только на 127.0.0.1 (ADR-16).
+//
+// ЗАРЕЗЕРВИРОВАНО (Sprint 6/9): internal/browser ещё не реализован — поля
+// раздела код не читает (rev/consensus.md F25).
 type Browser struct {
 	Binary          string   `json:"binary"`          // путь к chrome.exe; пусто — автопоиск
 	LaunchMode      string   `json:"launchMode"`      // user-session | headless

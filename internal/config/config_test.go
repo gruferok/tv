@@ -116,3 +116,20 @@ func TestNormalizeCodec(t *testing.T) {
 		}
 	}
 }
+
+// TestExampleConfigHasNoUnknownKeys — эталонный конфиг обязан загружаться без
+// «неизвестных полей»: пометки «зарезервировано» живут во вложенных ключах
+// (_зарезервировано), которые unknownKeys (неглубокий) не ругает, а сам JSON
+// остаётся валидным (rev/consensus.md F25).
+func TestExampleConfigHasNoUnknownKeys(t *testing.T) {
+	cfg, unknown, err := Load("../../config/orc.config.example.json")
+	if err != nil {
+		t.Fatalf("пример конфига не загрузился: %v", err)
+	}
+	if len(unknown) > 0 {
+		t.Errorf("неизвестные ключи в примере: %v", unknown)
+	}
+	if cfg.Jobs.CacheCleanupDays <= 0 {
+		t.Error("cacheCleanupDays в примере должен быть > 0 (уборка кэша включена)")
+	}
+}

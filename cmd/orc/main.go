@@ -104,6 +104,21 @@ func main() {
 		lg.Warn("в конфиге есть неизвестные поля", "fields", warnings)
 	}
 
+	// 2.1. Уборка кэша при старте: записи старше jobs.cacheCleanupDays дней
+	// удаляются из data/posters и data/cache/hls (0 — выключено). Работает на
+	// старте: живой orc ничего не трогает — свежие сессии и постеры моложе
+	// порога (rev/consensus.md F25).
+	if days := cfg.Jobs.CacheCleanupDays; days > 0 {
+		for _, dir := range []string{cfg.Catalog.CacheDir, filepath.Join("data", "cache", "hls")} {
+			removed, err := jobs.CleanupStale(cfg.Resolve(dir), time.Duration(days)*24*time.Hour)
+			if err != nil {
+				lg.Warn("уборка кэша не удалась", "dir", dir, "err", err.Error())
+			} else if removed > 0 {
+				lg.Info("кэш почищен", "dir", dir, "removed", removed, "olderThanDays", days)
+			}
+		}
+	}
+
 	// 3. БД.
 	st, err := store.Open(cfg.Resolve(filepath.Join("data", "library.db")))
 	if err != nil {

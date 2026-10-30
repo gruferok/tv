@@ -51,6 +51,7 @@
   },
   "ffmpeg": {
     "path": "bin/ffmpeg.exe",
+    "_зарезервировано": "hwaccel — Sprint 4 (стенд S4, кодеки HW); maxConcurrent — F7 (семафор execx): пока код эти поля не читает",
     "hwaccel": "auto",
     "h264Encoder": "auto",
     "maxConcurrent": 2
@@ -80,9 +81,11 @@
     "linkBudgetPercent": 70,
     "segmentSec": 4,
     "playTimeoutSec": 20,
+    "_зарезервировано": "hlsCacheSegments — F8-смежное (кэш сегментов HLS): пока код это поле не читает",
     "hlsCacheSegments": 12
   },
   "jobs": {
+    "_зарезервировано": "scanCron и posterPrefetch — Sprint 4 (каталог и планировщик скана): пока код эти поля не читает; cacheCleanupDays действует — уборка кэша при старте",
     "scanCron": "0 4 * * *",
     "posterPrefetch": true,
     "cacheCleanupDays": 14
