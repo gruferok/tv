@@ -546,9 +546,9 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 
 | Маршрут | Тело | Что делает |
 |---|---|---|
-| `POST /api/v1/tv/remote/key` | `{key, times?, hold?}` | ключ ТВ (`KEY_VOLUP`, `KEY_POWER`, …). `times` — повторов (1..20, защита от зацикленной панели), `hold: true` — удержание 700 мс |
-| `POST /api/v1/tv/remote/app` | `{appId}` | запустить приложение ТВ по `appId` (`org.tizen.browser`, наш `Jellyfin01.App`) |
-| `POST /api/v1/tv/remote/browser` | `{url}` | открыть адрес в браузере ТВ (схему дополняем до `http://`) |
+| `POST /api/v1/tv/remote/key` | `{key, times?, hold?}` | ключ ТВ (`KEY_VOLUP`, `KEY_POWER`, …). `times` — повторов, допустимо 1..20; `times > 20` или `times < 0` → `400 BAD_REQUEST` (не молчаливое урезание: панель должна знать, что нажатия не уйдут). `hold: true` — удержание 700 мс; нажатия и удержания разделены паузой `tv.keyDelayMs` (по умолчанию 120 мс), и запрос, который не влезает в 15-секундный контекст, тоже даёт `400` |
+| `POST /api/v1/tv/remote/app` | `{appId}` | запустить приложение ТВ по `appId` (`org.tizen.browser`, наш `Jellyfin01.App`). `appId` проверяется до запроса: пустой, длиннее 128 символов, с `..`, `/`, обратной косой чертой, `?`, `#`, `%` или управляющим символом → `400 BAD_REQUEST` (значение уходит в путь REST-запроса к ТВ) |
+| `POST /api/v1/tv/remote/browser` | `{url}` | открыть адрес в браузере ТВ. Схемы — только `http`/`https`; адрес без схемы (в т. ч. `host:port/путь`) дополняется до `http://`. `file:`, `javascript:`, `data:` и прочие схемы, пустой адрес, длина > 2048 и управляющие символы → `400 BAD_REQUEST` |
 | `POST /api/v1/tv/power` | `{state: "on"｜"off"}` | `on` — Wake-on-LAN (нужен `tv.mac`), `off` — `KEY_POWER` |
 | `GET /api/v1/tv/info` | — | device-info ТВ: модель, прошивка, разрешение (диагностика) |
 

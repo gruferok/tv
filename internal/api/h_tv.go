@@ -172,9 +172,30 @@ func (s *Server) handleTVRemoteKey(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("не указан ключ ТВ (например KEY_VOLUP)"))
 		return
 	}
+	/* C19: предел нажатий — явная 400, а не молчаливое урезание: панель должна
+	   знать, что часть нажатий не уйдёт, иначе счётчик в интерфейсе врёт. */
+	if req.Times > tvctl.MaxKeyTimes {
+		s.writeError(w, r, errBadRequest("times больше %d: за один запрос не более %d нажатий",
+			tvctl.MaxKeyTimes, tvctl.MaxKeyTimes))
+		return
+	}
+	if req.Times < 0 {
+		s.writeError(w, r, errBadRequest("times не может быть отрицательным"))
+		return
+	}
 	hold := time.Duration(0)
 	if req.Hold {
 		hold = 700 * time.Millisecond
+	}
+	/* Удержания длятся дольше кликов: 20 × (700 мс + пауза) уже не влезают в
+	   15-секундный контекст запроса, и половина нажатий уходила бы в отмену. */
+	if hold > 0 {
+		const reqBudget = 13 * time.Second
+		if n := tvctl.ClampKeyTimes(req.Times); time.Duration(n)*(hold+tvctl.KeyGap) > reqBudget {
+			s.writeError(w, r, errBadRequest("слишком долгое удержание: times=%d по %s не влезает в %s",
+				n, hold, reqBudget))
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
