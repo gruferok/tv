@@ -299,6 +299,20 @@
 
 Доказательство на исходном коде: клип с одним сегментом и ENDLIST даёт `ErrSegmentNotReady` по таймауту.
 
+### C17 — Store: одна запись на фильм, валидный JSON ошибок, 128-битные ID, политика Finish, `*time.Time` ✅
+
+| Что | Файлы |
+|---|---|
+| `Continue` — оконная функция `ROW_NUMBER() PARTITION BY media_item_id ORDER BY started_at DESC, id DESC` (детерминированный tie-breaker) | `internal/store/repos.go` |
+| `AddError` собирает запись через `encoding/json` (валидно при кавычках/переводах строк/управляющих символах) | `internal/store/repos.go` |
+| `NewID` — 128 бит вместо 32 | `internal/store/store.go` |
+| Повторный `Finish` уточняет позицию и дропы, `ended_at` пишется один раз | `internal/store/repos.go` |
+| `Playback.EndedAt` — `*time.Time`; у открытой сессии `endedAt` в JSON отсутствует | `internal/store/models.go`, `internal/api/h_library.go` |
+
+Тесты: `TestContinueOneRowPerItemOnEqualTimestamps`, `TestAddErrorEscapesJSON`, `TestFinishIsIdempotentButUpdatesPosition`, `TestOpenSessionHasNilEndedAt`, `TestNewIDHas128BitsAndIsUnique`, `TestLibraryItemOmitsEndedAtForOpenSession`, `TestLibraryItemKeepsEndedAtForClosedSession`.
+
+Доказательство на исходном коде: дубль в «Продолжить», невалидный `errors_json` на `\x01`, 8 hex-символов в ID, позиция 0 после повторного `Finish`, `endedAt":"0001-01-01…"` в JSON.
+
 ### C12 — TVLink/сессии: эпоха сервера, int64 `since`, дедупликация, закрытие старой сессии ✅
 
 | Что | Файлы |
@@ -379,4 +393,4 @@
 
 ### Что дальше
 
-Волна 1 закрыта (C03–C10). Волна 2 закрыта по C11, C12, C13, C14 (resolver-часть), C15 и C16. Открытыми из C14 остаются #29 (качество из UI в `/play`) и клиентско-серверный #16 (duration/`finished` при reap). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.
+Волна 1 закрыта (C03–C10). Волна 2 закрыта по C11, C12, C13, C14 (resolver-часть), C15 и C16; из волны 3 закрыт C17. Открытыми из C14 остаются #29 (качество из UI в `/play`) и клиентско-серверный #16 (duration/`finished` при reap). Каждый пункт — отдельный коммит с тестом, падающим на исходном коде, и повторным прогоном гейтов.

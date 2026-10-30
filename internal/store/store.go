@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // чистый Go-драйвер, без CGO (одиночный orc.exe на Windows)
@@ -201,14 +202,23 @@ func pruneBackups(dir string, keep int) {
 	}
 }
 
-// NewID генерирует идентификатор вида prefix_xxxxxxxx (m_101, f_55, s_7f3a, j_12).
+// NewID генерирует идентификатор вида prefix_<hex> (m_5f3a…, f_9c01…, s_7f3a…).
+//
+// 16 случайных байт (128 бит), а не 4: с 32-битным хвостом после ~77 тысяч
+// объектов вероятность коллизии приближается к 50 %, а ID — это первичный
+// ключ (m_/f_/p_) и имя каталога кэша (s_), то есть коллизия означает
+// «два фильма — одна запись» или «две сессии — один каталог» (ревью 2026-10-29, C17).
 func NewID(prefix string) string {
-	buf := make([]byte, 4)
+	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+		// crypto/rand не работает только в вырожденном окружении; fallback
+		// всё равно должен быть уникальным, поэтому берём нано + счётчик.
+		return fmt.Sprintf("%s_%d%04x", prefix, time.Now().UnixNano(), atomic.AddUint64(&idSeq, 1)&0xffff)
 	}
 	return prefix + "_" + hex.EncodeToString(buf)
 }
+
+var idSeq uint64
 
 // nowISO — единый формат времени в БД: UTC, RFC3339.
 func nowISO() string { return time.Now().UTC().Format(time.RFC3339) }

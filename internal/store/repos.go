@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -19,6 +19,26 @@ func iso(t time.Time) string {
 	// совпадал с файловым временем, и каждый скан заново обрабатывал весь
 	// каталог (ревью 2026-10-29, C09).
 	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// isoPtr — время-указатель в строку БД: nil и нулевое время дают "".
+func isoPtr(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return iso(*t)
+}
+
+// parseISOPtr — обратное к isoPtr: пустая строка → nil (сессия ещё открыта).
+func parseISOPtr(s string) *time.Time {
+	if s == "" {
+		return nil
+	}
+	t := parseISO(s)
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func parseISO(s string) time.Time {
@@ -500,7 +520,7 @@ func (r *PlaybackRepo) Start(ctx context.Context, p Playback) error {
 	_, err := r.s.DB.ExecContext(ctx, `
 INSERT INTO playback(id,media_item_id,media_source_id,session,mode,started_at,ended_at,position_sec,duration_sec,dropped_frames,errors_json)
 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.MediaItemID, p.MediaSourceID, p.Session, p.Mode, iso(p.StartedAt), iso(p.EndedAt),
+		p.ID, p.MediaItemID, p.MediaSourceID, p.Session, p.Mode, iso(p.StartedAt), isoPtr(p.EndedAt),
 		p.PositionSec, p.DurationSec, p.DroppedFrames, p.ErrorsJSON)
 	return err
 }
@@ -541,13 +561,18 @@ WHERE NOT EXISTS (SELECT 1 FROM playback WHERE session=?)`,
 // сессию без тела (или с positionSec=0, если экран уже погас), и раньше это
 // обнуляло запомненное место — «Продолжить просмотр» начинал фильм с начала
 // (ревью 25.10.2026, раунд 9).
+// Повторный Finish (поздний /stop, heartbeat-stop после закрытия) не
+// перезаписывает ended_at, но уточняет позицию и дропы: раньше второй вызов
+// молча ничего не делал, и «Продолжить» оставался на позиции 0, если первым
+// пришёл /stop без тела (ревью 2026-10-29, C17).
 func (r *PlaybackRepo) Finish(ctx context.Context, session string, pos float64, dropped int) error {
 	_, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET ended_at=?,
+		`UPDATE playback SET
+		        ended_at=CASE WHEN COALESCE(ended_at,'')='' THEN ? ELSE ended_at END,
 		        position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
-		        dropped_frames=?
-		 WHERE session=? AND ended_at=''`,
-		nowISO(), pos, pos, dropped, session)
+		        dropped_frames=CASE WHEN ?>0 THEN ? ELSE dropped_frames END
+		 WHERE session=?`,
+		nowISO(), pos, pos, dropped, dropped, session)
 	return err
 }
 
@@ -581,14 +606,22 @@ FROM playback WHERE session=? ORDER BY started_at DESC LIMIT 1`, session)
 	if err != nil {
 		return p, err
 	}
-	p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
+	p.StartedAt, p.EndedAt = parseISO(started), parseISOPtr(ended)
 	return p, nil
 }
 
 // AddError дописывает ошибку плеера к сессии (POST /play/{session}/error).
+//
+// Запись собирается encoding/json, а не Sprintf: кавычка, перевод строки или
+// обратный слэш в сообщении AVPlay делали errors_json невалидным JSON, и
+// история целиком переставала разбираться клиентом (ревью 2026-10-29, C17).
 func (r *PlaybackRepo) AddError(ctx context.Context, session, code, message string) error {
-	entry := fmt.Sprintf(`{"ts":%q,"code":%q,"message":%q}`, nowISO(), code, message)
-	_, err := r.s.DB.ExecContext(ctx, `
+	entryBytes, err := json.Marshal(map[string]string{"ts": nowISO(), "code": code, "message": message})
+	if err != nil {
+		return err
+	}
+	entry := string(entryBytes)
+	_, err = r.s.DB.ExecContext(ctx, `
 UPDATE playback
 SET errors_json = CASE WHEN COALESCE(errors_json,'')='' THEN '[' || ? || ']'
                        ELSE substr(errors_json,1,length(errors_json)-1) || ',' || ? || ']' END
@@ -602,14 +635,22 @@ func (r *PlaybackRepo) Continue(ctx context.Context, limit int) ([]Playback, err
 SELECT id,COALESCE(media_item_id,''),COALESCE(media_source_id,''),COALESCE(session,''),COALESCE(mode,''),
        started_at,COALESCE(ended_at,''),COALESCE(position_sec,0),COALESCE(duration_sec,0),
        COALESCE(dropped_frames,0),COALESCE(errors_json,'')
-FROM playback p
-WHERE p.media_item_id<>''
-  AND p.position_sec>30
-  AND (p.duration_sec=0 OR p.position_sec < p.duration_sec*0.95)
-  -- Ровно одна запись на фильм: самая свежая. Через GROUP BY + HAVING MAX()
-  -- SQLite отдавал position_sec из произвольной строки группы, и «Продолжить»
-  -- мог открыть фильм не с того места, где человек остановился.
-  AND p.started_at = (SELECT MAX(q.started_at) FROM playback q WHERE q.media_item_id=p.media_item_id)
+FROM (
+  -- Ровно одна запись на фильм: самая свежая. Раньше условие
+  -- p.started_at = MAX(started_at) ломалось на равных временах: started_at
+  -- хранится с точностью до секунды, и после двух быстрых перезапусков
+  -- «Продолжить» показывал фильм дважды (или не показывал вовсе, потому что
+  -- строки с более поздним id не проходили сравнение).
+  SELECT id, media_item_id, media_source_id, session, mode, started_at, ended_at,
+         position_sec, duration_sec, dropped_frames, errors_json,
+         ROW_NUMBER() OVER (PARTITION BY media_item_id
+                            ORDER BY started_at DESC, id DESC) AS rn
+  FROM playback
+  WHERE media_item_id<>''
+    AND position_sec>30
+    AND (duration_sec=0 OR position_sec < duration_sec*0.95)
+) p
+WHERE p.rn=1
 ORDER BY p.started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -623,7 +664,7 @@ ORDER BY p.started_at DESC LIMIT ?`, limit)
 			&p.PositionSec, &p.DurationSec, &p.DroppedFrames, &p.ErrorsJSON); err != nil {
 			return nil, err
 		}
-		p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
+		p.StartedAt, p.EndedAt = parseISO(started), parseISOPtr(ended)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -651,7 +692,7 @@ FROM playback WHERE media_item_id<>'' ORDER BY started_at DESC LIMIT ?`, limit)
 			&p.PositionSec, &p.DurationSec, &p.DroppedFrames, &p.ErrorsJSON); err != nil {
 			return nil, err
 		}
-		p.StartedAt, p.EndedAt = parseISO(started), parseISO(ended)
+		p.StartedAt, p.EndedAt = parseISO(started), parseISOPtr(ended)
 		out = append(out, p)
 	}
 	return out, rows.Err()
