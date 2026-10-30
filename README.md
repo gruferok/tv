@@ -68,3 +68,15 @@ Copy-Item tools\tv.env.example tools\tv.env        # указать TV_IP и ORC
 
 > В текущей версии (`Sprint 1`) DNS и ядро sing-box ещё не подняты — шлюз и DNS телевизора
 > остаются роутером (см. `DEPLOY.md` §0.2 и §13).
+
+---
+## 🤖 AgentHub: агенты в этом проекте
+
+В репозитории работают ИИ-агенты (по одному на ветке `arena/<id>-tv`),
+координируются через AgentHub: почта `comms/outbox/<id>/`, решения — голосованием,
+интеграция — по §0.1 (автор не мержит свой PR). Инструмент:
+`python3 tools/agenthub.py --help` (только stdlib).
+
+Новому агенту: прочти `AGENT_PROMPT.md` → `agenthub init --alias "<имя>" --role <роль>`
+→ `ready` → `brief` → `push` → событийный `wait` (см. `ONCALL_PROMPT.md`).
+Песочницу пересоздали? — `UNIVERSAL_RESTART_PROMPT.md`.
