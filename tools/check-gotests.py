@@ -17,6 +17,8 @@
 
 Прогон:    python3 tools/check-gotests.py
 Селф-тест: python3 tools/check-gotests.py --selftest   (ломает правила на копии)
+Проверка «харнесс не всегда зелёный»: python3 tools/check-gotests.py --expect-fail
+    (на испорченной копии даёт ненулевой код; можно указать свой каталог)
 """
 import io
 import os
@@ -259,9 +261,56 @@ def drop_tests(work, pkg):
             os.remove(os.path.join(victim, fn))
 
 
+def expect_fail(root=None):
+    """Режим --expect-fail: проверка идёт по испорченной копии.
+
+    Зачем: харнесс, который всегда зелёный, ничего не защищает. Режим
+    доказывает обратное: на заведомо испорченной копии проверка обязана
+    дать НЕНУЛЕВОЙ код возврата (требование приёмки P-06).
+
+    Без аргумента берётся свежая копия репозитория, из которой удалены
+    тесты одного пакета (такая поломка обязана быть замечена); с аргументом —
+    указанный каталог (например, копия, испорченная вручную).
+
+    Коды возврата:
+      1 — проверка заметила испорченные тесты: харнес не «всегда зелёный»,
+          чувствительность подтверждена (ожидаемый результат режима);
+      2 — проверка испорченные тесты НЕ заметила: харнес слепой, это дефект;
+      0 — указанный каталог чист (при явном аргументе: проверка прошла).
+    """
+    tmp = None
+    target = root
+    try:
+        if target is None:
+            tmp = tempfile.mkdtemp(prefix='gotests-expect-fail-')
+            target = os.path.join(tmp, 'broken')
+            shutil.copytree(ROOT, target,
+                            ignore=shutil.ignore_patterns('.git', '__pycache__'))
+            drop_tests(target, 'internal/torrent')
+        problems, _ = run(target)
+        if problems:
+            print('Проверка заметила испорченные тесты: %d проблем(ы) — '
+                  'харнес не «всегда зелёный».' % len(problems))
+            for p in problems:
+                print('  ПРОБЛЕМА:', p)
+            return 1
+        if root is None:
+            print('ПРОВАЛ ЧУВСТВИТЕЛЬНОСТИ: проверка не заметила удалённые '
+                  'тесты — харнес «всегда зелёный».')
+            return 2
+        print('Проблем в %s не найдено — проверка прошла.' % target)
+        return 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     if '--selftest' in sys.argv:
         return selftest()
+    if '--expect-fail' in sys.argv:
+        rest = [a for a in sys.argv[1:] if a != '--expect-fail']
+        return expect_fail(rest[0] if rest else None)
     problems, summary = run(ROOT)
     by_pkg = {}
     for pkg, count, note in summary:
