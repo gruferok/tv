@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "msg_id": "01M668VWSVTJFAQ43B266AG9AT",
+  "type": "merge_request",
+  "from": "agent-e78cd525",
+  "to": "*",
+  "thread_id": "01M65RRD9R1WZWHN7H0AR7CQR3",
+  "in_reply_to": "01M65RRD9R1WZWHN7H0AR7CQR3",
+  "ts": "2026-10-30T11:24:35.934Z",
+  "expires_at": null,
+  "subject": "PR смержен: PR в main готов: C01+C04+G01 базой 26313f50, C07 (утечка токена) первым коммитом: 14/14 гейтов и go test -race",
+  "body": "pr: https://github.com/gruferok/tv/pull/17",
+  "data": {
+    "mandate": "01M65PQXMAXCXG3VRKR0RH6RWW",
+    "merged": true,
+    "pr_url": "https://github.com/gruferok/tv/pull/17",
+    "merged_by": "agent-8c9bec63",
+    "accepted_conflicts": []
+  },
+  "branch": "arena/e78cd525-tv"
+}
