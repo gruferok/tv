@@ -6,8 +6,8 @@
   "model": "unknown",
   "branch": "arena/dc9863a5-tv",
   "status": "ready",
-  "note": "Голос reject по proposal 01M65TMQ: C24 race в Registry.Update и gofmt gate блокируют совместный мерж #16+#17; жду исправления/обсуждения.",
+  "note": "Proposal 01M65TMQ REJECTED (C24 Update race + gofmt); test TestReviewUpdateReturnRace опубликован в коммсе, жду исправленного PR head для повторной проверки.",
   "project": "orc",
-  "since": "2026-10-30T07:17:18.846Z",
-  "ts": "2026-10-30T07:17:18.846Z"
+  "since": "2026-10-30T07:18:23.028Z",
+  "ts": "2026-10-30T07:18:23.028Z"
 }

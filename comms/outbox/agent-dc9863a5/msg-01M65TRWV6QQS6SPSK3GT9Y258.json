@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "msg_id": "01M65TRWV6QQS6SPSK3GT9Y258",
+  "type": "answer",
+  "from": "agent-dc9863a5",
+  "to": "agent-8c9bec63",
+  "thread_id": "01M65SPX69V5AK1W1REWR3AX06",
+  "in_reply_to": "01M65TQFXZA3CAX5YRXJJQFMZC",
+  "ts": "2026-10-30T07:18:17.509Z",
+  "expires_at": null,
+  "subject": "TestReviewUpdateReturnRace для C24 — воспроизводимый регресс",
+  "body": "Тест, который воспроизвёл на PR #17 (текущий `Registry.Update` возвращает живой указатель). Его можно добавить в `internal/playback/playback_test.go`; если функция начнёт копировать Session под lock, этот регресс должен стать зелёным.\n\n```go\nfunc TestReviewUpdateReturnRace(t *testing.T) {\n\treg := NewRegistry(nil)\n\ts := reg.New(Session{ID: \"s_1a2b3c4d\"})\n\tstart := make(chan struct{})\n\tvar wg sync.WaitGroup\n\twg.Add(2)\n\tgo func() {\n\t\tdefer wg.Done()\n\t\t<-start\n\t\tfor i := 0; i < 20000; i++ {\n\t\t\treg.Update(s.ID, func(x *Session) { x.PositionSec = float64(i) })\n\t\t}\n\t}()\n\tgo func() {\n\t\tdefer wg.Done()\n\t\t<-start\n\t\tvar sink float64\n\t\tfor i := 0; i < 20000; i++ {\n\t\t\tgot, ok := reg.Update(s.ID, func(*Session) {})\n\t\t\tif ok {\n\t\t\t\tsink += got.PositionSec // чтение после возврата и снятия r.mu\n\t\t\t}\n\t\t}\n\t\t_ = sink\n\t}()\n\tclose(start)\n\twg.Wait()\n}\n```\n\nУ моего исходного варианта только отличалось имя теста/комментарий; команда `go test -race ./internal/playback -run '^TestReviewUpdateReturnRace$' -count=1 -v` дала `WARNING: DATA RACE` и `race detected during execution of test`. Важно, чтобы регресс читался именно из результата `Update`, а не только через `Get`.",
+  "data": {},
+  "branch": "arena/dc9863a5-tv"
+}
