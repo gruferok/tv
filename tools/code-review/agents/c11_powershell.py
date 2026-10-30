@@ -80,6 +80,8 @@ def run(root):
             if re.search(r"Write-Host\s+\"", line) and "Ok" in line:
                 out.append(finding("info", rel, no, "Write-Host с результатом", line.strip()[:120],
                                    "Лучше Write-Output — результат можно читать из пайплайна."))
+    out += check_invariants(root)
+
     # tools/tv.env — локальный файл (адреса стенда), в git его быть не должно:
     # в репозитории обязателен шаблон tv.env.example, а сам tv.env создаётся копированием.
     env_file = "tools/tv.env"
@@ -94,6 +96,87 @@ def run(root):
         out.append(finding("info", example, 0, "tv.env создаётся локально",
                            "tools/tv.env не коммитится (адреса стенда) — в репозитории лежит шаблон.",
                            "На стенде: Copy-Item tools\\tv.env.example tools\\tv.env и указать TV_IP/ORC_HOST."))
+    return out
+
+
+def check_invariants(root):
+    """Инварианты Windows-контура, за которыми следит rev/2.md F-15.
+
+    Проверки текстовые, но ловят именно те регрессии, которые уже случались:
+      * net-check.ps1 с -Json всегда завершался с кодом 0 (проверка в CI не
+        могла узнать о проблемах);
+      * backup.ps1 удалял архив дня ДО упаковки — сбой упаковки оставлял день
+        без бэкапа;
+      * deploy.ps1 брал цель для tizen первым устройством из `sdb devices` —
+        при двух подключённых ТВ пакет ставился не на тот;
+      * служба orc не подключалась к SCM — SCM отвечал ошибкой 1053 и
+        устраивал цикл перезапусков.
+    """
+    out = []
+
+    def read_opt(rel):
+        path = os.path.join(root, rel)
+        if not os.path.exists(path):
+            return None
+        return read(root, rel)
+
+    net_check = read_opt("tools/net-check.ps1")
+    if net_check is not None:
+        if "if ($summary.failures -gt 0) { exit 1 }" not in net_check:
+            out.append(finding("major", "tools/net-check.ps1", 0,
+                               "Код возврата не зависит от найденных проблем",
+                               "С -Json скрипт завершался с кодом 0 всегда — проверка в CI/мониторинге не могла узнать о проблемах.",
+                               "В конце скрипта: if ($summary.failures -gt 0) { exit 1 }."))
+        json_block = net_check.split("if ($Json)")[-1]
+        if "exit 1" in json_block.split("} else")[0]:
+            out.append(finding("major", "tools/net-check.ps1", 0,
+                               "exit 1 остался внутри ветки -Json",
+                               "Код возврата должен быть одинаков в обоих режимах.",
+                               "Вынести проверку failures за пределы ветки -Json."))
+
+    backup = read_opt("tools/backup.ps1")
+    if backup is not None:
+        lines = backup.split("\n")
+        compress_no = 0
+        drop_no = 0
+        for no, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if not compress_no and stripped.startswith("Compress-Archive"):
+                compress_no = no
+            if not drop_no and "Remove-Item -LiteralPath $zipPath" in stripped:
+                drop_no = no
+        if compress_no and drop_no and drop_no < compress_no:
+            out.append(finding("major", "tools/backup.ps1", drop_no,
+                               "Архив дня удаляется до упаковки нового",
+                               "Сбой Compress-Archive оставлял день без бэкапа вообще.",
+                               "Собирать новый архив под другим именем, проверять и только потом заменять дневной."))
+
+    deploy = read_opt("tools/deploy.ps1")
+    if deploy is not None:
+        if "[string]$Device" not in deploy:
+            out.append(finding("major", "tools/deploy.ps1", 0,
+                               "Нет ключа -Device для выбора телевизора",
+                               "Цель для tizen бралась первым устройством из `sdb devices` — при двух подключённых ТВ пакет ставился не на тот.",
+                               "Добавить параметр -Device и требовать его при нескольких подключённых устройствах."))
+        if re.search(r"\$devs\s*=&\s*&\s*sdb devices", deploy) and "break" in deploy:
+            out.append(finding("major", "tools/deploy.ps1", 0,
+                               "Устройство по-прежнему выбирается первым из списка",
+                               "Первый элемент `sdb devices` — не тот ТВ, на который ставим.",
+                               "Брать единственное подключённое устройство или требовать -Device."))
+
+    scm = read_opt("cmd/orc/scm_windows.go")
+    if scm is None:
+        out.append(finding("major", "cmd/orc/scm_windows.go", 0,
+                           "orc не подключается к SCM",
+                           "Служба создаётся через sc.exe, поэтому её запускает диспетчер служб: без StartServiceCtrlDispatcherW SCM отвечает ошибкой 1053, служба помечается упавшей, а политика восстановления устраивает цикл перезапусков.",
+                           "Добавить подключение к SCM (syscall, без новых зависимостей)."))
+    else:
+        for needed in ("StartServiceCtrlDispatcherW", "SetServiceStatus"):
+            if needed not in scm:
+                out.append(finding("major", "cmd/orc/scm_windows.go", 0,
+                                   "Нет вызова " + needed,
+                                   "Без этого SCM не получит состояние службы и пометит её как упавшую (1053).",
+                                   "Вызвать " + needed + " через syscall."))
     return out
 
 

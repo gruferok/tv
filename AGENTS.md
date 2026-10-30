@@ -58,6 +58,7 @@
 
 ```bash
 # 1) ревью документации и структуры (12 агентов, ~3 с)
+#    нужен разбор исходников: python3 -m pip install --break-system-packages -r tools/requirements-dev.txt
 python3 tools/review/runner.py
 
 # 2) ревью кода (15 агентов, C01–C15)
