@@ -33,7 +33,7 @@ DEF = {
     'http.hlsPort': 8001,
     'http.filesPort': 8002,
     'dns.listen': '0.0.0.0:53',
-    'dns.allowCIDR': ['192.168.1.0/24'],
+    'dns.allowCidr': ['192.168.1.0/24'],
     'browser.binary': '',
     'core.binary': 'bin/sing-box.exe',
 }
@@ -62,6 +62,29 @@ def load_cfg(path):
 def get(cfg, path, default=None):
     v = dig(cfg, path)
     return default if v is None else v
+
+
+def dns_allow_cidrs(cfg):
+    """Список подсетей dns.allowCidr из конфига.
+
+    Ключ конфига в internal/config — `allowCidr` (json:"allowCidr"), а не
+    `allowCIDR`. Скрипт читал `dns.allowCIDR`, поэтому НАСТРОЙКА ПОЛЬЗОВАТЕЛЯ
+    НЕ ПРИМЕНЯЛАСЬ НИКОГДА: правила всегда строились по дефолтной
+    192.168.1.0/24, и в чужой домашней сети (192.168.0.x, 10.x) готовый блок
+    правил открывал не те адреса (находки 6 #19, 10 #32).
+
+    Старое имя `dns.allowCIDR` принимаем как запасной вариант (оно встречается
+    в docs/13 и в конфигах, собранных до правки), но предупреждаем в stderr.
+    """
+    value = get(cfg, 'dns.allowCidr', None)
+    if value is not None:
+        return value or []
+    legacy = get(cfg, 'dns.allowCIDR', None)
+    if legacy:
+        print('! в конфиге dns.allowCIDR — правильное имя dns.allowCidr, '
+              'беру значение из старого ключа', file=sys.stderr)
+        return legacy
+    return DEF['dns.allowCidr']
 
 
 def lan_of(ip):
@@ -98,7 +121,7 @@ def main():
     files = get(cfg, 'http.filesPort', DEF['http.filesPort'])
     dns_listen = get(cfg, 'dns.listen', DEF['dns.listen'])
     dns_port = dns_listen.rsplit(':', 1)[-1] if ':' in dns_listen else '53'
-    cidrs = get(cfg, 'dns.allowCIDR', DEF['dns.allowCIDR']) or []
+    cidrs = dns_allow_cidrs(cfg)
     lan = cidrs[0] if cidrs else lan_of(tv_ip)
     pc_ip = a.pc or lan.rsplit('/', 1)[0].rsplit('.', 1)[0] + '.10'
     browser = a.browser or basename(get(cfg, 'browser.binary',
@@ -120,7 +143,7 @@ def _singbox(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser):
     # regex:/ruleset:/processName:/processPath:, поэтому приватные диапазоны
     # перечисляем явно, а ip_is_private оставляем для Advanced-правила.
     # Простые правила держим каноничными: берём подсеть из конфига
-    # (dns.allowCIDR) плюс стандартные приватные диапазоны, кроме 192.168/16 —
+    # (dns.allowCidr) плюс стандартные приватные диапазоны, кроме 192.168/16 —
     # иначе в документации появляются неканонические адреса. Полное покрытие
     # всех приватных сетей (и 192.168.0.0/16, и IPv6) даёт атрибут
     # ip_is_private = true в Advanced-правиле, которое печатается ниже.

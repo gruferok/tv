@@ -126,13 +126,35 @@ Write-Output "== установка на ТВ $tvIp =="
 if ($LASTEXITCODE -ne 0) {
     throw "sdb не подключился к $target. Проверьте: Dev Mode включён, ТВ и ПК в одной сети (docs\10 §12)."
 }
-$devs = & sdb devices
-$devTarget = $target
+# Выбор целевого устройства. Было: перебор `sdb devices` с `break` на первом
+# совпадении — при двух подключённых ТВ (или эмуляторе рядом) пакет уезжал на
+# ПЕРВОЕ устройство из списка, то есть на чужой экран, и «деплой прошёл» было
+# неправдой. Теперь допустимо только устройство с адресом нашей ТВ; при
+# нескольких совпадениях (несколько портов одного адреса) берём точное
+# совпадение с $target, иначе честно отказываемся угадывать.
+$devs = & sdb devices 2>$null
+$sdbDevices = @()
 foreach ($line in $devs) {
-    if ($line -match 'device\s+(\w+)') {
-        $devTarget = $Matches[1]
-        break
+    $trimmed = "$line".Trim()
+    if ($trimmed -match '^(\S+)\s+device\b') { $sdbDevices += $Matches[1] }
+}
+if ($sdbDevices.Count -eq 0) {
+    throw ("sdb не видит ни одного устройства. Dev Mode включён? ТВ и ПК в одной сети? " +
+           "Подключитесь вручную: sdb connect $target (docs\10 §12).")
+}
+$onOurTv = @($sdbDevices | Where-Object { $_ -eq $target -or $_ -eq $tvIp -or $_.StartsWith($tvIp + ':') })
+if ($onOurTv.Count -eq 0) {
+    throw ("sdb видит устройства (" + ($sdbDevices -join ', ') + "), но среди них нет ТВ $tvIp. " +
+           "Проверьте TV_IP в tools\tv.env и отключите лишние: sdb disconnect.")
+}
+$devTarget = $onOurTv | Where-Object { $_ -eq $target } | Select-Object -First 1
+if (-not $devTarget) {
+    if ($onOurTv.Count -gt 1) {
+        throw ("К адресу $tvIp подключено несколько устройств (" + ($onOurTv -join ', ') +
+               "). Установка неоднозначна: оставьте одно (sdb disconnect <адрес>) " +
+               "или задайте нужный порт в SDB_PORT (tools\tv.env).")
     }
+    $devTarget = $onOurTv[0]
 }
 Write-Output "Цель sdb: $target, цель tizen: $devTarget"
 

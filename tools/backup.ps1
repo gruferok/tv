@@ -103,18 +103,30 @@ if (Test-Path -LiteralPath $Logs) {
 
 $stamp = (Get-Date).ToString('yyyy-MM-dd')
 $zipPath = Join-Path $Destination ('tv-' + $stamp + '.zip')
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
-Remove-Item -LiteralPath $stageRoot -Recurse -Force
+# Собираем во временный файл и подменяем архив дня только после успешной
+# проверки. Было: `if (Test-Path $zipPath) { Remove-Item }` ДО Compress-Archive,
+# поэтому сбой компрессии (нет места, файл занят) оставлял каталог без бэкапа
+# вовсе — и без сегодняшнего, и без вчерашнего (находки 6 #16, 10 #34/#44).
+$tmpZip = $zipPath + '.tmp'
+if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force }
+try {
+    Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $tmpZip -CompressionLevel Optimal
+} finally {
+    Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 
-# Проверка читаемости архива: битый бэкап хуже отсутствующего.
+# Проверка читаемости: битый бэкап хуже отсутствующего. Проверяем ИМЕННО временный
+# файл — до этой точки рабочий архив дня не тронут.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+$zip = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)
 $entries = $zip.Entries.Count
 $zip.Dispose()
 if ($entries -lt 1) {
+    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
     throw 'Архив пустой — проверьте пути config/data.'
 }
+[System.IO.File]::Copy($tmpZip, $zipPath, $true)
+Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
 
 $old = Get-ChildItem -LiteralPath $Destination -Filter 'tv-*.zip' -File |
     Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep

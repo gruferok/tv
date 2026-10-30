@@ -177,6 +177,12 @@ $summary = @{
 
 if ($Json) {
     Write-Output ($summary | ConvertTo-Json -Depth 5)
+    # Код возврата — часть машинного ответа: раньше -Json печатал "failures": 3
+    # и завершался нулём, поэтому любой скрипт автоматизации считал провал
+    # успехом (находка 10 #40). Теперь вердикт виден и по ExitCode.
+    if ($summary.failures -gt 0) {
+        exit 1
+    }
 } else {
     Write-Output ''
     Write-Output ('Итог: проблем ' + $summary.failures + ', предупреждений ' + $summary.warnings)
