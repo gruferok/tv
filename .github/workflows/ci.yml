@@ -50,6 +50,8 @@ jobs:
           node client/tools/test-web-app.js
           node client/tools/test-view-lifecycle.js
           node client/tools/test-boot.js
+          node client/tools/test-resume-position.js
+          node client/tools/test-subs-vtt.js
       - name: Контракты и статические гейты
         run: |
           python3 client/tools/check-orc-api.py
