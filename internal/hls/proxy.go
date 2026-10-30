@@ -512,7 +512,8 @@ func (p *Proxy) waitSegments(ctx context.Context, session string, want int, time
 		if err := p.errForSession(session); err != nil {
 			return fmt.Errorf("ffmpeg: %w", err)
 		}
-		if n := countSegments(filepath.Join(p.cacheDir, session)); n >= want {
+		dir := filepath.Join(p.cacheDir, session)
+		if n := countSegments(dir); n >= want || (n > 0 && playlistEnded(filepath.Join(dir, "master.m3u8"))) {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -530,6 +531,21 @@ func (p *Proxy) errForSession(session string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.errs[session]
+}
+
+func playlistEnded(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))
+		if line != "" {
+			return line == "#EXT-X-ENDLIST"
+		}
+	}
+	return false
 }
 
 func countSegments(dir string) int {

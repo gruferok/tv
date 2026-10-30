@@ -6,11 +6,53 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"orc/internal/config"
 	"orc/internal/playback"
 	"orc/internal/torrent"
 )
+
+func TestWaitSegmentsAcceptsCompletedSingleSegmentPlaylist(t *testing.T) {
+	cacheDir := t.TempDir()
+	sessionDir := filepath.Join(cacheDir, "short")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "seg-000000.ts"), []byte("segment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	playlist := "#EXTM3U\n#EXTINF:1.0,\nseg-000000.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(filepath.Join(sessionDir, "master.m3u8"), []byte(playlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &Proxy{cacheDir: cacheDir}
+	if err := p.waitSegments(context.Background(), "short", 2, time.Second); err != nil {
+		t.Fatalf("completed one-segment playlist should be ready: %v", err)
+	}
+}
+
+func TestWaitSegmentsDoesNotAcceptIncompleteSingleSegmentPlaylist(t *testing.T) {
+	cacheDir := t.TempDir()
+	sessionDir := filepath.Join(cacheDir, "warming")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "seg-000000.ts"), []byte("segment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	playlist := "#EXTM3U\n#EXTINF:1.0,\nseg-000000.ts\n"
+	if err := os.WriteFile(filepath.Join(sessionDir, "master.m3u8"), []byte(playlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &Proxy{cacheDir: cacheDir}
+	err := p.waitSegments(context.Background(), "warming", 2, 10*time.Millisecond)
+	if err != ErrSegmentNotReady {
+		t.Fatalf("incomplete playlist should remain not-ready, got %v", err)
+	}
+}
 
 // contentTypeFor решает, с каким типом отдаём сегмент ТВ. Не тот тип — и плеер
 // откажется играть поток, хотя сегменты на месте.

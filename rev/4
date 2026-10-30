@@ -144,3 +144,7 @@
 - Добавлены тесты прогресса/индекса/retention, снимка Reap и закрытия playback при reap, а также регрессии для путей и case sensitivity.
 
 Проверки: source-built Go 1.22.12 `go test -run '^$' ./...` прошёл с временным blank-import stub для недоступного SQLite-драйвера (компиляция всех пакетов и тестов). `internal/api`, `internal/hls`, `internal/playback`, `internal/config`, `internal/execx`, `internal/jobs`, `internal/log`, `internal/torrent`, `internal/tvctl`, `internal/tvlink` прошли исполняемые тесты с тем же stub; целевые `fsmedia` ParseName/IDs и `cmd/orc` bootstrap прошли. Python sqlite3 выполнил SQL из текущих методов и подтвердил нулебезопасный прогресс, отсутствие дублей orphan, использование session-index и ретенцию orphan. Go-тесты, открывающие реальную БД (`internal/store`, интеграция fsmedia/cmd), по-прежнему требуют `modernc.org/sqlite`, который не загружается (`EOF`), поэтому их результаты остаются неподтверждёнными runtime.
+
+## C15: короткие HLS-файлы
+
+`waitSegments` раньше требовал минимум 2 сегмента, поэтому корректно закончившийся короткий источник с одним сегментом не считался готовым и мог завершиться startup timeout. Теперь один сегмент принимается только если `master.m3u8` оканчивается на `#EXT-X-ENDLIST`; один сегмент без маркера завершения всё ещё ждёт/таймаутится. Добавлены тесты обоих случаев. `go test ./internal/hls` прошёл на source-built Go 1.22.12; документация §6 обновлена.
