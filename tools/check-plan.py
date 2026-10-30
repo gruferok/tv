@@ -8,6 +8,8 @@
 
 Прогон:  python3 tools/check-plan.py
 Селф-тест чувствительности: python3 tools/check-plan.py --selftest
+Проверка «харнесс не всегда зелёный»: python3 tools/check-plan.py --expect-fail
+    (на испорченной копии даёт ненулевой код; можно указать свой файл)
 """
 import io
 import os
@@ -199,23 +201,31 @@ def check(plan_path=PLAN):
     return problems, items
 
 
+def make_broken_plan(dest):
+    """Копия плана с тремя разными поломками (нет поля, дубль номера, запрет).
+
+    Используется и селф-тестом, и режимом --expect-fail: поломки должны быть
+    свежими каждый раз, иначе харнесс засчитывает находку от прошлой поломки.
+    """
+    shutil.copy(PLAN, dest)
+    text = io.open(dest, encoding='utf-8').read()
+    text = text.replace('- **Цель:** один файл с правилами работы',
+                        '- **Цель:**', 1)
+    text = text.replace('### P-20 ·', '### P-19 ·', 1)
+    text += ('\n### P-99 · Проверка чувствительности\n'
+             '- **Цель:** x\n- **Файлы:** x\n'
+             '- **Самопроверка:** `true`\n- **Приёмка:** x\n'
+             '- **Зависит от:** —\n- **Проверка:** headless\n'
+             '- **Запрещено:** Set-NetIP' + 'Interface -Forwarding Enabled\n')
+    io.open(dest, 'w', encoding='utf-8').write(text)
+    return dest
+
+
 def selftest():
     """Проверяем, что харнесс действительно ловит испорченный план."""
     tmp = tempfile.mkdtemp(prefix='plancheck-')
     try:
-        bad = os.path.join(tmp, 'plan-bad.md')
-        shutil.copy(PLAN, bad)
-        text = io.open(bad, encoding='utf-8').read()
-        # ломаем три разных вещи: убираем поле, дублируем номер, добавляем запрет
-        text = text.replace('- **Цель:** один файл с правилами работы',
-                            '- **Цель:**', 1)
-        text = text.replace('### P-20 ·', '### P-19 ·', 1)
-        text += ('\n### P-99 · Проверка чувствительности\n'
-                 '- **Цель:** x\n- **Файлы:** x\n'
-                 '- **Самопроверка:** `true`\n- **Приёмка:** x\n'
-                 '- **Зависит от:** —\n- **Проверка:** headless\n'
-                 '- **Запрещено:** Set-NetIP' + 'Interface -Forwarding Enabled\n')
-        io.open(bad, 'w', encoding='utf-8').write(text)
+        bad = make_broken_plan(os.path.join(tmp, 'plan-bad.md'))
         problems, _ = check(bad)
         if not problems:
             print('СЕЛФ-ТЕСТ ПРОВАЛЕН: харнесс не заметил испорченный план')
@@ -227,9 +237,55 @@ def selftest():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def expect_fail(path=None):
+    """Режим --expect-fail: проверка идёт по испорченной копии.
+
+    Зачем: харнесс, который всегда зелёный, бесполезен — он не защищает план.
+    Режим доказывает обратное: на заведомо испорченной копии проверка обязана
+    дать НЕНУЛЕВОЙ код возврата (требование приёмки P-04).
+
+    Без аргумента берётся свежая испорченная копия плана; с аргументом —
+    указанный файл (например, копия, испорченная вручную).
+
+    Коды возврата:
+      1 — проверка заметила испорченный план: харнес не «всегда зелёный»,
+          чувствительность подтверждена (ожидаемый результат режима);
+      2 — проверка испорченный план НЕ заметила: харнес слепой, это дефект;
+      0 — указанный файл чист (при явном аргументе: проверка прошла).
+    """
+    tmp = None
+    target = path
+    try:
+        if target is None:
+            tmp = tempfile.mkdtemp(prefix='plancheck-expect-fail-')
+            target = make_broken_plan(os.path.join(tmp, 'plan-broken.md'))
+        problems, _ = check(target)
+        if problems:
+            print('Проверка заметила испорченный план: %d проблем(ы) — '
+                  'харнесс не «всегда зелёный».' % len(problems))
+            for p in problems:
+                print('  ПРОБЛЕМА:', p)
+            if path is None:
+                print('Ожидаемый код возврата в этом режиме — ненулевой.')
+                return 1
+            return 1
+        if path is None:
+            print('ПРОВАЛ ЧУВСТВИТЕЛЬНОСТИ: проверка не заметила испорченный '
+                  'план — харнес «всегда зелёный».')
+            return 2
+        print('Проблем в %s не найдено — проверка прошла.' % path)
+        return 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     if '--selftest' in sys.argv:
         return selftest()
+    if '--expect-fail' in sys.argv:
+        rest = [a for a in sys.argv[1:] if a != '--expect-fail']
+        return expect_fail(rest[0] if rest else None)
     problems, items = check()
     done = [it['id'] for it in items
             if 'сделано' in it['fields'].get('Статус', '').lower()]
