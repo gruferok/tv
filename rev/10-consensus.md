@@ -299,6 +299,19 @@
 
 Доказательство на исходном коде: клип с одним сегментом и ENDLIST даёт `ErrSegmentNotReady` по таймауту.
 
+### C22 — wsx: маска до payload, пределы сообщения и управляющих кадров ✅
+
+| Что | Файлы |
+|---|---|
+| Серверный кадр с маской — явная ошибка RFC 6455 §5.1 до чтения payload (раньше разбор сдвигался на 4 байта) | `internal/wsx/wsx.go` |
+| `maxMessage` (16 МиБ) для суммарного фрагментированного сообщения | `internal/wsx/wsx.go` |
+| Управляющие кадры ≤ 125 байт и без фрагментации (§5.5) | `internal/wsx/wsx.go` |
+| Тесты на настоящем TCP-сервере (пакет был без тестов, P-05) | `internal/wsx/wsx_test.go` |
+
+Тесты: `TestConnRoundTrip`, `TestMaskedServerFrameRejected`, `TestFragmentedMessageLimit`, `TestFragmentedMessageAssembled`, `TestPingAnsweredWithPong`, `TestOversizedControlFrameRejected`.
+
+Доказательство на исходном коде: masked-кадр даёт мусор вместо ошибки, сообщение 16 777 217 байт принимается, размер управляющего кадра не проверяется.
+
 ### C17 — Store: одна запись на фильм, валидный JSON ошибок, 128-битные ID, политика Finish, `*time.Time` ✅
 
 | Что | Файлы |
