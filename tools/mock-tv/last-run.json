@@ -1,0 +1,164 @@
+{
+  "selftest": true,
+  "ok": true,
+  "http_port": 37471,
+  "wss_port": null,
+  "wss_skipped": true,
+  "wss_skip_reason": "нет сертификата localhost.pem — wss-порт пропущен",
+  "device_id": "b58395bd-936e-40ff-9990-9bd52b31dcfc",
+  "events": [
+    {
+      "t": 0.0014,
+      "kind": "start",
+      "port": 37471,
+      "wss_port": null,
+      "tls": false
+    },
+    {
+      "t": 0.002,
+      "kind": "http_log",
+      "line": "\"GET /api/v2/ HTTP/1.1\" 200 -"
+    },
+    {
+      "t": 0.0029,
+      "kind": "app_launch",
+      "app_id": "YouTube"
+    },
+    {
+      "t": 0.0029,
+      "kind": "http_log",
+      "line": "\"POST /api/v2/applications/YouTube HTTP/1.1\" 201 -"
+    },
+    {
+      "t": 0.0036,
+      "kind": "hls",
+      "path": "/hls/master.m3u8",
+      "range": null
+    },
+    {
+      "t": 0.0036,
+      "kind": "http_log",
+      "line": "\"GET /hls/master.m3u8 HTTP/1.1\" 200 -"
+    },
+    {
+      "t": 0.005,
+      "kind": "hls_range",
+      "path": "/hls/seg0.ts",
+      "range": "bytes=0-99",
+      "start": 0,
+      "end": 99,
+      "bytes": 100
+    },
+    {
+      "t": 0.005,
+      "kind": "http_log",
+      "line": "\"GET /hls/seg0.ts HTTP/1.1\" 206 -"
+    },
+    {
+      "t": 0.0058,
+      "kind": "http_log",
+      "line": "\"GET /api/v2/channels/samsung.remote.control?name=b3Jj HTTP/1.1\" 101 -"
+    },
+    {
+      "t": 0.0059,
+      "kind": "ws_open",
+      "name": "orc",
+      "token_in": "",
+      "port": 37471
+    },
+    {
+      "t": 0.0061,
+      "kind": "key",
+      "cmd": "Click",
+      "key": "KEY_ENTER",
+      "known": true
+    },
+    {
+      "t": 0.0063,
+      "kind": "channel_emit",
+      "event": "ed.apps.launch",
+      "app_id": "org.tizen.browser",
+      "meta": "http://192.168.1.10:8000/watch/1"
+    },
+    {
+      "t": 0.0064,
+      "kind": "ws_close",
+      "name": "orc"
+    },
+    {
+      "t": 0.5066,
+      "kind": "stop"
+    }
+  ],
+  "counts": {
+    "ws_open": 1,
+    "keys": 1,
+    "launches": 1,
+    "emits": 1,
+    "range": 1,
+    "hls": 1
+  },
+  "clients_total": 1,
+  "checks": [
+    {
+      "name": "REST GET /api/v2/ отвечает 200 и содержит device",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "REST POST /api/v2/applications/<id> отвечает 201",
+      "ok": true,
+      "detail": "status=201"
+    },
+    {
+      "name": "HLS-манифест отдаётся",
+      "ok": true,
+      "detail": "status=200"
+    },
+    {
+      "name": "Range-запрос даёт 206 и 100 байт",
+      "ok": true,
+      "detail": "status=206 len=100"
+    },
+    {
+      "name": "WS при подключении присылает data.token (паринг)",
+      "ok": true,
+      "detail": "{'event': 'ms.channel.connect', 'data': {'token': '12345678', 'clients': [{'name': 'orc'}]}}"
+    },
+    {
+      "name": "WS ms.remote.control Click принят",
+      "ok": true,
+      "detail": "{'event': 'ms.remote.control', 'data': {'token': '12345678', 'Cmd': 'Click', 'DataOfCmd': 'KEY_ENTER'}}"
+    },
+    {
+      "name": "WS ms.channel.emit ed.apps.launch принят",
+      "ok": true,
+      "detail": "{'event': 'ms.channel.emit', 'data': {'token': '12345678', 'event': 'ed.apps.launch'}}"
+    },
+    {
+      "name": "журнал содержит ключ и запуск приложения",
+      "ok": true,
+      "detail": "['start', 'http_log', 'app_launch', 'http_log', 'hls', 'http_log', 'hls_range', 'http_log', 'http_log', 'ws_open', 'key', 'channel_emit', 'ws_close']"
+    },
+    {
+      "name": "журнал содержит Range-запрос с диапазоном",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "журнал фиксирует appId запуска",
+      "ok": true,
+      "detail": "[{'t': 0.0029, 'kind': 'app_launch', 'app_id': 'YouTube'}]"
+    },
+    {
+      "name": "сервер слушает только 127.0.0.1",
+      "ok": true,
+      "detail": "127.0.0.1"
+    },
+    {
+      "name": "wss: поднят или пропущен с причиной",
+      "ok": true,
+      "detail": "нет сертификата localhost.pem — wss-порт пропущен"
+    }
+  ]
+}
