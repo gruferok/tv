@@ -140,6 +140,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	}
 	proc, err := p.sup.Start(ctx, execx.Cmd{
 		Name:    "ffmpeg",
+		Key:     "ffmpeg:" + s.ID, // отдельный ключ на сессию: параллельные HLS/remux/transcode не конфликтуют
 		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
 		Args:    args,
 		Dir:     p.cfg.BaseDir(),

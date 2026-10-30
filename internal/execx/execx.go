@@ -25,8 +25,9 @@ import (
 
 // Cmd — описание запускаемой программы.
 type Cmd struct {
-	Name    string   // что запускаем: "ffmpeg", "torrserver", "singbox"
-	Path    string   // путь к бинарнику (может быть пустым — тогда ищем в PATH)
+	Name    string // что запускаем: "ffmpeg", "torrserver", "singbox"
+	Key     string // ключ в реестре процессов; пусто — Name. У каждой ffmpeg-сессии свой ключ (ревью 8/соглашение R9-39)
+	Path    string // путь к бинарнику (может быть пустым — тогда ищем в PATH)
 	Args    []string
 	Dir     string   // рабочий каталог
 	Env     []string // дополнительные переменные окружения
@@ -73,9 +74,13 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		return nil, fmt.Errorf("execx: %s не найден по пути %s: %w", c.Name, c.Path, err)
 	}
 	s.mu.Lock()
-	if p, ok := s.procs[c.Name]; ok && p.Running() {
+	key := c.Key
+	if key == "" {
+		key = c.Name
+	}
+	if p, ok := s.procs[key]; ok && p.Running() {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", c.Name, p.PID())
+		return nil, fmt.Errorf("execx: %s уже запущен (pid %d)", key, p.PID())
 	}
 	s.mu.Unlock()
 
@@ -120,7 +125,11 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 		}
 		close(p.done)
 		s.mu.Lock()
-		delete(s.procs, c.Name)
+		// Удаляем только свою запись: поздний выход старого процесса не должен
+		// стереть уже зарегистрированный под тем же ключом новый (ревью 8).
+		if s.procs[key] == p {
+			delete(s.procs, key)
+		}
 		s.mu.Unlock()
 		if s.lg != nil {
 			s.lg.Warn("дочерний процесс завершился", "proc", c.Name, "pid", p.pid, "err", errString(err))
@@ -128,7 +137,7 @@ func (s *Supervisor) Start(ctx context.Context, c Cmd) (*Process, error) {
 	}()
 
 	s.mu.Lock()
-	s.procs[c.Name] = p
+	s.procs[key] = p
 	s.mu.Unlock()
 	if s.lg != nil {
 		s.lg.Info("дочерний процесс запущен", "proc", c.Name, "pid", p.pid, "log", c.LogPath)
