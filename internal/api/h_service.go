@@ -15,6 +15,7 @@ import (
 
 // errNoJobs — менеджер задач не инициализирован (не должен случаться в проде, но лучше честный 500).
 var errNoJobs = errors.New("менеджер задач не инициализирован")
+
 // errNoTVLink — канал «панель ↔ приложение» не инициализирован (не должен случаться в проде).
 var errNoTVLink = errors.New("канал управления ТВ не инициализирован")
 
@@ -118,11 +119,19 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 // handleConfigPut — PUT /api/v1/config: правка «живых» настроек из веб-морды.
 // Секреты (токен, пароль TorrServer, ключи) через этот эндпоинт не меняются.
 func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	/* Частичное обновление (ревью 8 / соглашение R9-02): playback и log заранее
+	   заполняются ТЕКУЩИМИ значениями. JSON перезаписывает только присланные
+	   поля, остальные остаются прежними. Раньше `cfg.Playback = *req.Playback`
+	   обнулял всё, что клиент не прислал (например playTimeoutSec). */
+	s.d.Cfg.Begin()
+	curPB := s.d.Cfg.Playback
+	curLog := s.d.Cfg.Log
+	s.d.Cfg.End()
+	req := struct {
 		Files    *config.Files    `json:"files,omitempty"`
 		Playback *config.Playback `json:"playback,omitempty"`
 		Log      *config.LogCfg   `json:"log,omitempty"`
-	}
+	}{Playback: &curPB, Log: &curLog}
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
 		return

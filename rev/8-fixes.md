@@ -32,3 +32,15 @@
 - `TestExtOf` и `fsmedia`-тесты — кластер P10/D8 (агенты 10 и 2), не трогал.
 - Остальные пункты сверки (execx по имени, jobs.Stop, PUT config, субтитры, MarkMissing и др.) — по распределению из §4 `rev/8-consensus.md`.
 - Окружение: `modernc.org/sqlite` недоступен, тесты `store` не запускались.
+
+## Интеграция в ветку (волны соглашения rev/consensus.md)
+
+| Волна / пункт | Что сделано | Проверка |
+|---|---|---|
+| 0: extOf, hashID, ParseName | перенесено из 26313f50 точечно (playback.go, fsmedia/scan.go) | TestExtOf, TestIDs…, TestParseName — зелёные |
+| 1: 404 на плохую сессию (R9-38) | `rejectBadSession` → 404; сквозной тест через ServeMux | `api/play_stop_e2e_test.go` |
+| 2: R9-01 «Добавить раздачу» | перенесён a767184 (saveToDb), контракт check-orc-api | lint-es5, check-orc-api, test-tvlink/tv-panel/web-app/view-lifecycle/boot — 0 |
+| 2: R9-39 один ключ ffmpeg | `execx.Cmd.Key` (по умолчанию Name); HLS — `ffmpeg:<sessionID>`; удаление только своей записи | `execx/execx_test.go` (-race) |
+| 3: R9-02 PUT config обнулял playback | playback/log заполняются текущими значениями до декодирования | `api/config_put_test.go` |
+
+Не сделано: R9-40/41, волны 3–6 (кроме перечисленного), R9-17 (бэкап WAL), R9-42 (сканирование).
