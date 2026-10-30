@@ -368,3 +368,49 @@ ffmpeg на всех ветках ошибки, ротация токена бе
 `MM:SS`, `NewID` 128 бит, `cutText` (режет UTF-8), `since`/`times`/URL-allowlist,
 `deploy.ps1`/`net-check.ps1`/`gen-proxy-rules.py`, мёртвые поля конфига, `dns.enabled`,
 `allowLanOnly` для `/health`, `WriteTimeout` у `http.Server` (мой `#27` — латентный).
+
+---
+
+## 8. Раунд 3 выполнен (8 коммитов после §7)
+
+Все девять пунктов раунда 3 закрыты. Пункты 19 (gofmt) и 24 (CI +
+`requirements-dev.txt`) были закрыты досрочно в раунде 2 (`ea84a05`, `d789f62`),
+поэтому новых коммитов для них нет.
+
+| Коммит | Пункт | Что изменилось |
+|---|---|---|
+| `83a4b22` | 16 | `startSession`: `typeof startPositionSec === 'number'` вместо `\|\| 0`, отдельный флаг `restart`; `views/player.js` не превращает `undefined` в 0; `resumeOpt(item)` на «Главной». **«Смотреть заново» на ТВ заработало** |
+| `bc68e71` | 17 | `clearResume(mediaId)` удаляет одну запись, `clearAllResume()` — полный сброс (на него переведён сброс настроек) |
+| `5980992` | 18 | `TIMING` с необязательными часами (`MM:SS.mmm`), `fracToSec` дополняет дробь до трёх знаков |
+| `20b0017` | 20 | `NewID` → 16 байт `crypto/rand` (128 бит); аварийный путь через `UnixNano` честно помечен |
+| `3b7d31f` | 21 | `cutText` режет по границе руны (`utf8.ValidString`); `utf8ValidTail` удалена |
+| `9c4ad44` | 22 | `parseSince` (мусор и >1e6 → 400), `remoteKeyTimes` (1..20, остальное → 400), `remoteBrowserURL` (только http/https, хост, без логина/пароля) |
+| `16bd08a` | 23 | `deploy.ps1` — устройство по `TV_IP`, отказ при неоднозначности; `net-check.ps1` — `exit 1` и в `-Json`; `backup.ps1` — `*.tmp` → проверка → подмена; `gen-proxy-rules.py` — `dns.allowCidr` (+ старое имя с предупреждением) |
+| `0902fd7`, `eadeffd` | 23/гейты | адрес в тесте URL — из TEST-NET-1 (C09 больше не ругается); новые харнессы внесены в AGENTS §3 (7в, 7г) и в CI |
+
+**Проверено на итоговом дереве** (`/tmp/orc-verify`, заглушка sqlite):
+`go build ./...`, `go vet ./...` — чисто; **`go test -race ./...` — 13 пакетов зелёные**;
+`gofmt -l cmd internal web` — пусто; **гейты §3 — 16 из 16 зелёные**, ревью
+документации — 0 блокеров (2 info), ревью кода — **11 info, 0 важных, 0 мелких**
+(было 24 важных на входе в раунд 2); харнессы: 13/23/62/39/90 + новые 9
+(`test-resume-position.js`) и 7 групп (`test-subs-vtt.js`).
+
+**Чем доказано, что тесты ловят баги** (прогон «от обратного» на коде из `f78a119`):
+
+* старый `player.js` при `startPositionSec: 0` отправил `/play` с `1200` —
+  `test-resume-position.js` падает с «startPositionSec=1200, ожидалось 0»;
+* старый `store.js` — «`clearAllResume` is not a function», а до правки
+  `clearResume(id)` сносил и чужую позицию;
+* старый `subs.js` — «строка без часов должна разбираться»;
+* старый `cutText`: все 12 комбинаций (2- и 4-байтовые руны, `n=2..5`) дают
+  невалидный UTF-8 (`"\xd1\x8f\xd1…"`);
+* старый `NewID` — 8 hex-символов вместо 32;
+* старое поведение `since`/`times`/URL: `"abc"` → тихий 0, `times=1000000` без
+  ошибки, `javascript:alert(1)` принимался;
+* старые скрипты — все пять проверок `tools/test-deploy-scripts.py` красные
+  (включая «правила всё ещё строятся по дефолтной 192.168.1.0/24»).
+
+**Что осталось (P3 и решения владельца, из §3):** мёртвые поля конфига,
+`dns.enabled`, `allowLanOnly` для `/health`, `WriteTimeout` у `http.Server`,
+персист `Seq`/`epoch` в `tvlink` (находки 34–36), TorrServer-специфика — только
+на стенде.
