@@ -1,9 +1,14 @@
 --- /dev/null	2026-06-15 17:00:00.821923143 +0000
-+++ b/internal/hls/proxy_absuri_test.go	2026-10-30 06:08:40.896849838 +0000
-@@ -0,0 +1,38 @@
++++ b/internal/hls/proxy_absuri_test.go	2026-10-30 06:10:31.997410988 +0000
+@@ -0,0 +1,75 @@
 +package hls
 +
-+import "testing"
++import (
++	"strings"
++	"testing"
++
++	"orc/internal/playback"
++)
 +
 +// Внешний URI из плейлиста не должен получать токен orc ни в каком написании:
 +// плейлист приходит из торрент-контента, то есть из недоверенных данных.
@@ -36,6 +41,38 @@
 +	for _, uri := range local {
 +		if isAbsoluteURI(uri) {
 +			t.Errorf("isAbsoluteURI(%q) = true, ожидалось false: локальный сегмент остался бы без токена", uri)
++		}
++	}
++}
++
++// TestRewriteAttrURIsExternalNoToken — граница, из-за которой токен уходил чужому
++// хосту: строка #EXT-X-KEY с внешним URI проходит через rewriteAttrURIs (тот самый
++// путь, что и в rewritePlaylist при baseDir=""), и внешний адрес обязан остаться
++// ПОВАЙТНО прежним. Локальные URI обязаны получить токен, иначе AVPlay ловит 401.
++func TestRewriteAttrURIsExternalNoToken(t *testing.T) {
++	p := proxyWithToken("abc")
++	s := &playback.Session{ID: "s_1a2b3c4d", Hash: "ABCDEF012345"}
++	cases := []struct{ in, want string }{
++		{`#EXT-X-KEY:METHOD=AES-128,URI="https://attacker.example/k"`,
++			`#EXT-X-KEY:METHOD=AES-128,URI="https://attacker.example/k"`},
++		{`#EXT-X-KEY:METHOD=AES-128,URI="HTTPS://attacker.example/k"`,
++			`#EXT-X-KEY:METHOD=AES-128,URI="HTTPS://attacker.example/k"`},
++		{`#EXT-X-KEY:METHOD=AES-128,URI="ftp://attacker.example/k"`,
++			`#EXT-X-KEY:METHOD=AES-128,URI="ftp://attacker.example/k"`},
++		{`#EXT-X-KEY:METHOD=AES-128,URI="//attacker.example/k"`,
++			`#EXT-X-KEY:METHOD=AES-128,URI="//attacker.example/k"`},
++		{`#EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"`,
++			`#EXT-X-MAP:URI="init.mp4?token=abc",BYTERANGE="100@0"`},
++		{`#EXT-X-KEY:METHOD=AES-128,URI="key.bin"`,
++			`#EXT-X-KEY:METHOD=AES-128,URI="key.bin?token=abc"`},
++	}
++	for _, c := range cases {
++		got := p.rewriteAttrURIs(c.in, s, "")
++		if got != c.want {
++			t.Errorf("rewriteAttrURIs(%q) = %q, ожидалось %q", c.in, got, c.want)
++		}
++		if strings.Contains(c.in, "attacker.example") && strings.Contains(got, "token=") {
++			t.Errorf("ТОКЕН УТЁК внешнему хосту: %q → %q", c.in, got)
 +		}
 +	}
 +}
