@@ -19,6 +19,8 @@ var posts = [];        /* тела опубликованных состояни
 var cmds = [];         /* очередь команд, которую «orc» отдаёт приложению */
 var seq = 0;
 var net = { down: false };
+var holdNextPoll = false;
+var heldPollResolve = null;
 var player = {
   source: null,
   session: null,
@@ -38,6 +40,16 @@ function apiGet(p) {
   log.push('GET ' + p);
   if (net.down) { return Promise.reject(new Error('NETWORK')); }
   if (p.indexOf('/api/v1/tv/commands') === 0) {
+    if (holdNextPoll) {
+      holdNextPoll = false;
+      return new Promise(function (resolve) {
+        heldPollResolve = function () {
+          var delayedList = cmds.slice();
+          cmds = [];
+          resolve({ commands: delayedList, seq: seq });
+        };
+      });
+    }
     var list = cmds.slice();
     cmds = [];
     return Promise.resolve({ commands: list, seq: seq });
@@ -441,9 +453,59 @@ var steps = [
     });
   },
 
+  function sequenceRecovery() {
+    applied.length = 0;
+    var cursor = tl.stats().since;
+    cmds.push({ seq: cursor, key: 'enter' }); /* повтор/старая команда */
+    push({ key: 'right' });
+    return drain().then(function () {
+      check('дубликат seq пропущен, новая команда выполнена один раз',
+        applied.filter(function (a) { return a === 'app.key 39 synthetic'; }).length === 1 &&
+        applied.indexOf('app.key 13 synthetic') < 0, applied.join(' | '));
+      applied.length = 0;
+      seq = 1; /* сервер перезапустился и начал sequence заново */
+      cmds = [];
+      return drain();
+    }).then(function () {
+      check('sequence клиента сброшен после перезапуска сервера', tl.stats().since === 1,
+        String(tl.stats().since));
+      applied.length = 0;
+      push({ key: 'up' });
+      return drain();
+    }).then(function () {
+      check('команды после рестарта снова доходят',
+        applied.filter(function (a) { return a === 'app.key 38 synthetic'; }).length === 1,
+        applied.join(' | '));
+    });
+  },
+
+  function pendingPollStopped() {
+    tl.stop();
+    ORC.store._s.acceptRemote = true;
+    holdNextPoll = true;
+    tl.start();
+    return drain().then(function () {
+      check('long-poll удерживается тестом', typeof heldPollResolve === 'function');
+      ORC.store._s.acceptRemote = false;
+      tl.stop();
+      applied.length = 0;
+      push({ key: 'enter' });
+      var release = heldPollResolve;
+      heldPollResolve = null;
+      if (release) { release(); }
+      return drain();
+    }).then(function () {
+      check('ответ после выключения remote не исполняет команду',
+        !applied.some(function (a) { return a.indexOf('app.key ') === 0; }), applied.join(' | '));
+      check('курсор пропускает команды, пришедшие в полёте при выключении',
+        tl.stats().since === seq, tl.stats().since + ' / ' + seq);
+    });
+  },
+
   function acceptOff() {
     ORC.store._s.acceptRemote = false;
     log.length = 0;
+    tl.start();
     return drain().then(function () {
       check('выключен приём → GET команд не идёт',
         !/GET \/api\/v1\/tv\/commands/.test(log.join('\n')));

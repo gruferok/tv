@@ -4,11 +4,25 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"orc/internal/tvctl"
 	"orc/internal/tvlink"
 )
+
+func parseTVSince(r *http.Request) (int64, *apiError) {
+	raw := strings.TrimSpace(r.URL.Query().Get("since"))
+	if raw == "" {
+		return 0, nil
+	}
+	since, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || since < 0 || since > tvlink.MaxCommandCursor {
+		return 0, errBadRequest("since должен быть целым числом от 0 до %d", tvlink.MaxCommandCursor)
+	}
+	return since, nil
+}
 
 // Обработчики раздела 12 docs/08 — управление ТВ: панель ↔ приложение (ADR-14).
 //
@@ -64,7 +78,11 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(errNoTVLink))
 		return
 	}
-	since := int64(queryInt(r, "since", 0, 0, 0))
+	since, err := parseTVSince(r)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
 	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
 	if wait <= 0 {
 		wait = 30 * time.Second
@@ -73,15 +91,15 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
-	cmds, err := s.d.Link.Wait(r.Context(), since, wait)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
+	cmds, seq, pollErr := s.d.Link.WaitWithSeq(r.Context(), since, wait)
+	if pollErr != nil {
+		if errors.Is(pollErr, context.Canceled) {
 			return // клиент отключился — это не ошибка сервера
 		}
-		s.writeError(w, r, errInternal(err))
+		s.writeError(w, r, errInternal(pollErr))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "seq": lastSeq(cmds)})
+	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "seq": seq})
 }
 
 // handleTVCommandsPost — POST /api/v1/tv/commands: панель (или телефон) шлёт команду.
@@ -285,17 +303,6 @@ func (s *Server) writeTVUnavailable(w http.ResponseWriter, r *http.Request, err 
 		Message: "ТВ не ответил: " + err.Error(),
 		Details: map[string]any{"hint": "проверьте, что ТВ включён, IP верный и Remote Control разрешён (T-25)"},
 	})
-}
-
-// lastSeq — последний seq в пачке (приложение запомнит его как since).
-func lastSeq(cmds []tvlink.Command) int64 {
-	var last int64
-	for _, c := range cmds {
-		if c.Seq > last {
-			last = c.Seq
-		}
-	}
-	return last
 }
 
 // ageMs — возраст последнего состояния в миллисекундах (0, если состояния не было).

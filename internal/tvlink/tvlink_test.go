@@ -98,6 +98,42 @@ func TestWaitReturnsOnlyNewCommands(t *testing.T) {
 	}
 }
 
+func TestWaitWithSeqDetectsRestartedServerCursor(t *testing.T) {
+	h := New(nil, time.Minute, 10)
+	started := time.Now()
+	cmds, seq, err := h.WaitWithSeq(context.Background(), 42, time.Hour)
+	if err != nil || len(cmds) != 0 || seq != 0 {
+		t.Fatalf("WaitWithSeq after restart = cmds=%+v seq=%d err=%v", cmds, seq, err)
+	}
+	if time.Since(started) > 100*time.Millisecond {
+		t.Fatal("cursor ahead of server sequence should return immediately")
+	}
+}
+
+func TestCommandSequenceWrapsWithinCursorLimit(t *testing.T) {
+	h := New(nil, time.Minute, 10)
+	h.mu.Lock()
+	h.seq = MaxCommandCursor
+	h.queue = []Command{{Seq: MaxCommandCursor, Key: "enter", At: time.Now()}}
+	h.mu.Unlock()
+
+	cmd, err := h.PushKey("left", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Seq != 1 || h.Stats().Queued != 1 {
+		t.Fatalf("wrapped command = %+v, stats=%+v", cmd, h.Stats())
+	}
+	cmds, seq, err := h.WaitWithSeq(context.Background(), MaxCommandCursor, time.Hour)
+	if err != nil || len(cmds) != 0 || seq != 1 {
+		t.Fatalf("stale cursor response = cmds=%+v seq=%d err=%v", cmds, seq, err)
+	}
+	cmds, seq, err = h.WaitWithSeq(context.Background(), 0, time.Second)
+	if err != nil || len(cmds) != 1 || cmds[0].Seq != 1 || seq != 1 {
+		t.Fatalf("reset cursor response = cmds=%+v seq=%d err=%v", cmds, seq, err)
+	}
+}
+
 func TestStateStale(t *testing.T) {
 	h := New(nil, time.Minute, 10)
 	_, has, stale := h.State()

@@ -224,13 +224,24 @@
     ORC.api.get('/api/v1/tv/commands?since=' + since, { timeout: POLL_TIMEOUT_MS, retries: 0 })
       .then(function (res) {
         fails = 0;
+        var serverSeq = res && typeof res.seq === 'number' ? res.seq : since;
+        if (serverSeq < since) { since = 0; } /* cursor старого процесса после рестарта */
+        if (!running || !accepting()) {
+          /* Не исполняем ответ уже остановленного long-poll; при выключенном
+             remote-приёме отбрасываем команды, которые успели прийти в полёте. */
+          if (!accepting()) { since = serverSeq; }
+          return;
+        }
         var list = (res && res.commands) || [];
         var i;
         for (i = 0; i < list.length; i += 1) {
-          if (list[i].seq > since) { since = list[i].seq; }
-          apply(list[i]);
+          var commandSeq = Number(list[i].seq);
+          if (isFinite(commandSeq) && commandSeq > since) {
+            since = commandSeq;
+            apply(list[i]);
+          }
         }
-        if (res && res.seq > since) { since = res.seq; }
+        if (serverSeq > since) { since = serverSeq; }
         schedule(0);
       }, function (err) {
         fails += 1;

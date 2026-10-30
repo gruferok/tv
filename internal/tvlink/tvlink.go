@@ -81,19 +81,19 @@ type UIState struct {
 
 // PlayState — что играет прямо сейчас.
 type PlayState struct {
-	Active      bool    `json:"active"`
-	Session     string  `json:"session,omitempty"`
-	Kind        string  `json:"kind,omitempty"` // torrent | file | online
-	Title       string  `json:"title,omitempty"`
-	PositionSec float64 `json:"positionSec"`
-	DurationSec float64 `json:"durationSec"`
-	State       string  `json:"state"` // playing | paused | stopped | buffering
-	Mode        string  `json:"mode,omitempty"`
-	Audio       string      `json:"audio,omitempty"`
-	Subs        string      `json:"subs,omitempty"`
-	SubsTracks  []SubsTrack `json:"subsTracks,omitempty"`
+	Active      bool         `json:"active"`
+	Session     string       `json:"session,omitempty"`
+	Kind        string       `json:"kind,omitempty"` // torrent | file | online
+	Title       string       `json:"title,omitempty"`
+	PositionSec float64      `json:"positionSec"`
+	DurationSec float64      `json:"durationSec"`
+	State       string       `json:"state"` // playing | paused | stopped | buffering
+	Mode        string       `json:"mode,omitempty"`
+	Audio       string       `json:"audio,omitempty"`
+	Subs        string       `json:"subs,omitempty"`
+	SubsTracks  []SubsTrack  `json:"subsTracks,omitempty"`
 	AudioTracks []AudioTrack `json:"audioTracks,omitempty"`
-	BufferedSec int         `json:"bufferedSec"`
+	BufferedSec int          `json:"bufferedSec"`
 }
 
 // NetState — связность (панель показывает, почему команда не доходит).
@@ -145,7 +145,10 @@ type Stats struct {
 // StaleAfter — сколько молчания приложения считать «нет связи с ТВ».
 // Приложение публикует зеркало раз в секунду (tvlink.stateHz), поэтому пять
 // секунд — это пять пропущенных отправок, а не «ТВ завис на секунду».
-const StaleAfter = 5 * time.Second
+const (
+	StaleAfter             = 5 * time.Second
+	MaxCommandCursor int64 = 1_000_000
+)
 
 // Hub — очередь команд + зеркало состояния.
 type Hub struct {
@@ -212,6 +215,12 @@ func (h *Hub) PushText(text string) (Command, error) {
 // push добавляет команду в очередь и будит всех, кто ждёт в Wait.
 func (h *Hub) push(cmd Command) Command {
 	h.mu.Lock()
+	if h.seq >= MaxCommandCursor {
+		// Keep the public cursor bounded. Clients detect the rewind from the
+		// response sequence and restart at zero; stale queued commands are dropped.
+		h.seq = 0
+		h.queue = nil
+	}
 	h.seq++
 	cmd.Seq = h.seq
 	cmd.At = time.Now().UTC()
@@ -254,21 +263,34 @@ func (h *Hub) pruneLocked() {
 // Возвращает пустой срез по таймауту (это норма: приложение тут же переспрашивает)
 // и ошибку, если контекст отменён.
 func (h *Hub) Wait(ctx context.Context, since int64, timeout time.Duration) ([]Command, error) {
+	cmds, _, err := h.WaitWithSeq(ctx, since, timeout)
+	return cmds, err
+}
+
+// WaitWithSeq behaves like Wait and also returns the current server sequence from
+// the same locked snapshot. A client cursor ahead of the current sequence indicates
+// that the server restarted; return immediately so it can reset its cursor.
+func (h *Hub) WaitWithSeq(ctx context.Context, since int64, timeout time.Duration) ([]Command, int64, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
 	for {
 		h.mu.Lock()
+		seq := h.seq
+		if since > seq {
+			h.mu.Unlock()
+			return nil, seq, nil
+		}
 		cmds := h.sinceLocked(since)
 		ch := h.changed
 		h.mu.Unlock()
 		if len(cmds) > 0 {
-			return cmds, nil
+			return cmds, seq, nil
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return nil, nil
+			return nil, seq, nil
 		}
 		timer := time.NewTimer(remaining)
 		select {
@@ -276,9 +298,9 @@ func (h *Hub) Wait(ctx context.Context, since int64, timeout time.Duration) ([]C
 			timer.Stop()
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			return nil, seq, ctx.Err()
 		case <-timer.C:
-			return nil, nil
+			// Повторяем проверку под lock: команда могла прийти одновременно с таймером.
 		}
 	}
 }

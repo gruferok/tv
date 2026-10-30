@@ -670,11 +670,18 @@
     setState('idle', reason || '');
     /* stop отправляем и на нулевой позиции: иначе сессия и ffmpeg живут до
        серверного Reap (30 с), а панель показывает «сейчас играет» (ревью 10, п.5.3). */
+    var stopped = Promise.resolve();
     if (prev) {
-      ORC.api.stop(prev, at > 0 ? at : 0).catch(function () { /* оффлайн-остановка не критична */ });
+      try {
+        stopped = ORC.api.stop(prev, at > 0 ? at : 0);
+      } catch (e) {
+        stopped = Promise.reject(e);
+      }
+      if (!stopped || typeof stopped.then !== 'function') { stopped = Promise.resolve(stopped); }
+      stopped = stopped.catch(function () { /* оффлайн-остановка не критична */ });
     }
     if (ORC.subs) { ORC.subs.clear(); }
-    return Promise.resolve(true);
+    return stopped.then(function () { return true; });
   }
 
   ORC.player = {
@@ -692,8 +699,14 @@
         ORC.ui.toast('Плеер доступен только на телевизоре (нет webapis.avplay)', 'error');
         return Promise.reject(new Error('AVPlay недоступен'));
       }
+      opts = opts || {};
+      if (session) {
+        // Закрываем серверную сессию и дожидаемся /stop до следующего /play,
+        // чтобы Reap не оставлял две активные записи на одном ТВ.
+        return close('replace').then(function () { return startSession(source, opts); });
+      }
       stopAvplay();
-      return startSession(source, opts || {});
+      return startSession(source, opts);
     },
 
     pause: function () {

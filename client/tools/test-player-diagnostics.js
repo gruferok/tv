@@ -9,6 +9,7 @@ var source = fs.readFileSync(path.join(__dirname, '..', 'js', 'player.js'), 'utf
 var reports = [];
 var playErrors = [];
 var stopped = [];
+var events = [];
 var timers = {};
 var intervals = {};
 var timerId = 0;
@@ -32,6 +33,7 @@ var avplay = {
 };
 var api = {
   play: function (request) {
+    events.push('play:' + (request.source.id || request.source.hash));
     return Promise.resolve({
       session: 's-test', mode: 'direct', reason: 'torrent source',
       fileId: request.source.type === 'torrent' ? (request.source.fileId || 1) : undefined,
@@ -45,6 +47,7 @@ var api = {
     return Promise.resolve({ accepted: true });
   },
   stop: function (session, position) {
+    events.push('stop:' + session);
     stopped.push({ session: session, position: position });
     return Promise.resolve(null);
   },
@@ -179,7 +182,18 @@ flush().then(function () {
             listener.oncurrentplaytime(2000);
             assert.strictEqual(reports.filter(function (r) { return r.stage === 'player-first-playtime'; }).length, 1,
               'первое продвижение времени записано один раз');
-            return ORC.player.stop().then(function () {
+            var eventStart = events.length;
+            var replacementStart = ORC.player.start({ type: 'file', id: 'f-next' }, {});
+            return flush().then(flush).then(flush).then(function () {
+              var replacementEvents = events.slice(eventStart);
+              assert.deepStrictEqual(replacementEvents.slice(0, 2), ['stop:s-test', 'play:f-next'],
+                'старую серверную сессию закрываем до нового /play');
+              avState = 'READY';
+              avplay.prepareSuccess();
+              return replacementStart;
+            }).then(function () {
+              return ORC.player.stop();
+            }).then(function () {
               var failedPrepare = ORC.player.start({ type: 'file', id: 'f-bad' }, {});
               return flush().then(function () {
                 avplay.prepareError({

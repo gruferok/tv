@@ -453,13 +453,15 @@ curl -s -H "Authorization: Bearer $TOKEN" -o /dev/null -w '%{http_code}\n' \
 |---|---|---|---|
 | `GET` | `/api/v1/tv/state` | `{has, stale, ageMs, state:{app, ui, play, net, accepting, updatedAt}}` — зеркало ТВ (форма ниже) | панель (опрос 1 Гц) |
 | `POST` | `/api/v1/tv/state` | приложение → `{app, ui, play, net, accepting}` (+`updatedAt`) → `{ok, updatedAt}` | приложение |
-| `GET` | `/api/v1/tv/commands?since=<seq>` | long-poll ≤ `tvlink.longPollSec` (30 с): `{commands:[{seq, key\|action, args, text, holdMs}], seq}`; команда отдаётся сразу, не дожидаясь таймаута | приложение |
+| `GET` | `/api/v1/tv/commands?since=<seq>` | long-poll ≤ `tvlink.longPollSec` (30 с): `{commands:[{seq, key\|action, args, text, holdMs}], seq}`; `since` — целое 0..1 000 000 (иначе 400); `seq` — текущий курсор сервера даже при пустом ответе | приложение |
 | `POST` | `/api/v1/tv/commands` | `{"key":"up"}` либо `{"action":"play","args":{…}}` либо `{"text":"…"}` (+`holdMs`) → `{seq}`; `key` вместе с `action` — `400` | панель |
 | `POST` | `/api/v1/tv/remote/key` | `{ "key":"KEY_VOLUP", "times":1, "hold":false }` — ключ ТВ-уровня (WS-remote ТВ, порт 8001/8002 ТВ) | панель |
 | `POST` | `/api/v1/tv/remote/app` | `{ "appId":"Jellyfin01.App" }` — запустить приложение ТВ (в т.ч. своё) | панель |
 | `POST` | `/api/v1/tv/remote/browser` | `{ "url":"https://…" }` — открыть URL в браузере ТВ | панель |
 | `POST` | `/api/v1/tv/power` | `{ "state":"on"|"off" }` — WOL (on) или `KEY_POWER` (off) | панель |
 | `GET` | `/api/v1/tv/info` | device-info ТВ: модель, версия прошивки, DUID, разрешение (диагностика) | панель |
+
+Приложение пропускает уже обработанные `seq`; если ответ сервера содержит курсор меньше локального `since`, приложение сбрасывает курсор и продолжает после перезапуска orc. При достижении лимита курсора очередь очищается и последовательность начинается заново. Ответ ожидающего long-poll не исполняется, если приём команд выключен.
 
 Команды приложения (`action`): `play {source}` (+необязательная очередь `args.queue` для next/prev),
 `pause`, `resume`, `stop`, `seek {toSec}`, `next`, `prev`,
