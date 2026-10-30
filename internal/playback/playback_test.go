@@ -312,3 +312,64 @@ func TestRegistryGetRace(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+// TestRegistryUpdateReturnsSnapshot — регресс гонки C24 (вторая половина).
+// Update возвращал живую запись: обработчик heartbeat читал её поля после снятия
+// блокировки, пока следующий /progress писал их же. На версии с указателем тест
+// краснеет под -race (DATA RACE в Registry.Update против чтения got.PositionSec).
+func TestRegistryUpdateReturnsSnapshot(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_2b3c4d5e"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			reg.Update(s.ID, func(x *Session) { x.PositionSec = float64(i) })
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var sink float64
+		for i := 0; i < 2000; i++ {
+			if got, ok := reg.Update(s.ID, func(x *Session) { x.BufferedSec = float64(i) }); ok {
+				sink += got.PositionSec + got.BufferedSec
+			}
+		}
+		_ = sink
+	}()
+	wg.Wait()
+}
+
+// TestRegistryNewReturnsSnapshot — третья половина той же гонки: New отдавал тот же
+// указатель, что лежал в карте, и handlePlay писал в него StreamURL/State без блокировки,
+// пока Registry.List/Get читали сессию (GET /api/v1/bundle, диагностика).
+func TestRegistryNewReturnsSnapshot(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_3c4d5e6f"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 2000; i++ {
+			reg.Update(s.ID, func(x *Session) { x.StreamURL = "u" })
+			s.StreamURL = "не должно влиять на реестр"
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var sink int
+		for i := 0; i < 2000; i++ {
+			for _, item := range reg.List() {
+				sink += len(item.StreamURL)
+			}
+		}
+		_ = sink
+	}()
+	wg.Wait()
+	// Контракт: снимок не связан с реестром.
+	got, ok := reg.Get(s.ID)
+	if !ok || got.StreamURL == "не должно влиять на реестр" {
+		t.Fatalf("New вернул не снимок: %+v", got)
+	}
+}

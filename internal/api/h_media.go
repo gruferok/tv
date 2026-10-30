@@ -393,8 +393,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			// уходили в HLS/GST, а HLS.Start падал на /gst heartbeat
 			// штатного мотора — просмотр не стартовал вовсе (полевой
 			// разбор 25.10.2026).
-			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg))
-			session.State = "playing"
+			// Поля сессии меняются только через Registry.Update: session здесь — снимок,
+			// и прямое присваивание ушло бы в никуда (а на живой записи дало бы гонку).
+			session = s.markPlaying(session, streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg)))
 			s.logPlaybackSession(r, session, plan, sourceID)
 			s.persistPlaybackStart(r, session, plan, sourceID)
 			writeJSON(w, http.StatusOK, PlayResponse{
@@ -404,7 +405,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
+		session = s.markPlaying(session, s.d.HLS.BaseURL(host, session.ID)+"master.m3u8"+hls.AuthQuery(s.d.Cfg))
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
@@ -455,8 +456,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		})
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
-			session.StreamURL = streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg))
-			session.State = "playing"
+			session = s.markPlaying(session, streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg)))
 			s.logPlaybackSession(r, session, plan, src.ID)
 			s.persistPlaybackStart(r, session, plan, src.ID)
 			writeJSON(w, http.StatusOK, PlayResponse{
@@ -465,7 +465,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		session.StreamURL = s.d.HLS.BaseURL(host, session.ID) + "master.m3u8" + hls.AuthQuery(s.d.Cfg)
+		session = s.markPlaying(session, s.d.HLS.BaseURL(host, session.ID)+"master.m3u8"+hls.AuthQuery(s.d.Cfg))
 		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
@@ -509,6 +509,26 @@ func (s *Server) persistPlaybackStart(r *http.Request, session *playback.Session
 	}); err != nil && s.d.Log != nil {
 		s.d.Log.Warn("не удалось записать начало сессии", "session", session.ID, "err", err.Error())
 	}
+}
+
+// markPlaying фиксирует адрес потока и состояние «играет» через Registry.Update и
+// возвращает снимок сессии. Прямое присваивание полей здесь запрещено: Registry отдаёт
+// копии (см. Registry.New/Get/Update), иначе получается гонка данных с читателями.
+func (s *Server) markPlaying(session *playback.Session, streamURL string) *playback.Session {
+	if session == nil {
+		return nil
+	}
+	if s.d.Registry != nil {
+		if updated, ok := s.d.Registry.Update(session.ID, func(x *playback.Session) {
+			x.StreamURL = streamURL
+			x.State = "playing"
+		}); ok {
+			return updated
+		}
+	}
+	cp := *session
+	cp.StreamURL, cp.State = streamURL, "playing"
+	return &cp
 }
 
 // handleHLSFile — GET /api/v1/hls/{session}/{file} на порту :8001.

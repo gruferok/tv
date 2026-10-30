@@ -510,10 +510,15 @@ func (r *Registry) New(s Session) *Session {
 	// (см. StarvingSignal). Новая сессия начинает с нуля: предыдущие переключения
 	// уже учтены в lifts resolver'а, а не в счётчике.
 	s.Generation = 0
+	// В реестр и наружу уходит ОТДЕЛЬНАЯ копия: если отдать тот же указатель, что лежит
+	// в карте, вызывающий начнёт менять поля вне блокировки (так handlePlay писал
+	// StreamURL/State), а параллельный читатель получит гонку данных.
+	stored := s
 	r.mu.Lock()
-	r.sessions[s.ID] = &s
+	r.sessions[s.ID] = &stored
 	r.mu.Unlock()
-	return &s
+	cp := s
+	return &cp
 }
 
 // Get возвращает СНИМОК сессии.
@@ -534,7 +539,12 @@ func (r *Registry) Get(id string) (*Session, bool) {
 	return &cp, true
 }
 
-// Update применяет изменения к сессии (позиция/буфер/дропы/состояние).
+// Update применяет изменения к сессии (позиция/буфер/дропы/состояние) и возвращает
+// СНИМОК результата.
+//
+// Возвращать саму запись нельзя: обработчик heartbeat/play получает её после снятия
+// блокировки и читает поля, пока следующий /progress пишет их же — гонка данных
+// (воспроизводится под -race: TestRegistryUpdateReturnsSnapshot).
 func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -544,7 +554,8 @@ func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	}
 	fn(s)
 	s.LastSeen = time.Now().UTC()
-	return s, true
+	cp := *s
+	return &cp, true
 }
 
 // Remove закрывает сессию.

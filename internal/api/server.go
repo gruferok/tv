@@ -94,7 +94,7 @@ func (s *Server) routes() {
 	m := s.mux
 
 	// 2. Служебные
-	m.HandleFunc("GET /api/v1/health", s.handleHealth)        // без токена
+	m.HandleFunc("GET /api/v1/health", s.handleHealth) // без токена
 	m.HandleFunc("GET /api/v1/tv-profile", s.handleTVProfile)
 	m.HandleFunc("GET /api/v1/jobs/{id}", s.handleJob)
 	m.HandleFunc("GET /api/v1/meta/schema", s.handleMetaSchema)
@@ -175,7 +175,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/art/{name}", s.handleArt)
 
 	// 9. Потоковые эндпоинты (тех же сессий, но на портах :8001/:8002)
-	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID)         // :8002, Range
+	m.HandleFunc("GET /api/v1/file/{id}", s.handleFileByID) // :8002, Range
 	// {file...} — вложенные пути TorrServer: seg/1.m4s, subs/ru.m3u8, init.mp4.
 	// Один {file} отдавал на них 404 (ревью 2026-10-29, C07).
 	m.HandleFunc("GET /api/v1/hls/{session}/{file...}", s.handleHLSFile) // :8001
