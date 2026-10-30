@@ -6,7 +6,7 @@
 
 | № | Находка (ревью) | Исправление | Тест |
 |---|---|---|---|
-| S1 | Обход пути в `POST /play/{session}/stop` (`..%2F..` стирает `data/`) | `hls.ValidSession` (`[A-Za-z0-9_-]`, 1–64); проверка в `Stop`, `Start`, `File`, `MasterPlaylist`; в API — `rejectBadSession` → 400 в stop/heartbeat/error/hls-file | `hls/session_test.go` (`TestStopRejectsTraversalSession`, `TestValidSession`), `api/session_guard_test.go` |
+| S1 | Обход пути в `POST /play/{session}/stop` (`..%2F..` стирает `data/`) | `hls.ValidSession` (`[A-Za-z0-9_-]`, 1–64); проверка в `Stop`, `Start`, `File`, `MasterPlaylist`; в API — `rejectBadSession` → 400 в stop/heartbeat/error/hls-file → 404 (как для несуществующей сессии) | `hls/session_test.go` (`TestStopRejectsTraversalSession`, `TestValidSession`), `api/session_guard_test.go`, сквозной `api/play_stop_e2e_test.go` (ServeMux, `%2e%2e%2f`) |
 | S2 | Окно без токена при ротации; при ошибке записи новый токен без доставки | `config.RotateTokenLocked`: новый токен сохраняется, при ошибке возвращается старый; `AuthState()` читает токен под `saveMu`; `authMW` использует его | `config/rotate_test.go` (успех и откат) |
 | S3 | `/api/v1/health` обходит `allowLanOnly` | LAN-проверка перенесена до ветки health | `api/auth_lan_test.go` |
 | S4 | Секреты в файле и stderr не маскируются | `redactAttr` (рекурсивно по группам) применяется до всех приёмников, в том числе в `WithAttrs` | `log/redact_test.go` (падал до правки) |

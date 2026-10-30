@@ -21,8 +21,8 @@ func TestPlaySessionPathRejectsTraversal(t *testing.T) {
 			r.SetPathValue("session", bad)
 			w := httptest.NewRecorder()
 			h(w, r)
-			if w.Code != http.StatusBadRequest {
-				t.Errorf("%s(%q): статус %d, want 400", name, bad, w.Code)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s(%q): статус %d, want 404", name, bad, w.Code)
 			}
 		}
 	}

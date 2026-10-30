@@ -738,6 +738,8 @@ func (s *Server) rejectBadSession(w http.ResponseWriter, r *http.Request, id str
 	if hls.ValidSession(id) {
 		return false
 	}
-	s.writeError(w, r, errBadRequest("некорректный идентификатор сессии"))
+	// Идентификатор, которого не может быть в реестре, — «сессия не найдена» (404):
+	// так ответ не отличается от запроса к несуществующей сессии (ревью 8 / соглашение, волна 1).
+	s.writeError(w, r, errNotFound("сессия"))
 	return true
 }
