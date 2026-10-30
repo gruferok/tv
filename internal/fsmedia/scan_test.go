@@ -28,7 +28,7 @@ func makeTree(t *testing.T) string {
 		}
 	}
 	files := map[string]string{
-		filepath.Join(root, "Дюна.2021.1080p.mkv"):        "a",
+		filepath.Join(root, "Дюна.2021.1080p.mkv"):         "a",
 		filepath.Join(root, "Фильмы", "Матрица.1999.mp4"):  "b",
 		filepath.Join(root, "Фильмы", "readme.txt"):        "c",
 		filepath.Join(root, ".hidden", "Скрытый.2001.mkv"): "d",
@@ -131,6 +131,9 @@ func TestIDsAreStableAndCaseInsensitive(t *testing.T) {
 	}
 	if HashID("t", "torrent|abc|1") != HashID("t", "torrent|abc|1") {
 		t.Errorf("HashID нестабилен: история раздачи теряла бы связь с источником")
+	}
+	if SourceIDFor("/media/Film.mkv") == SourceIDFor("/media/film.mkv") {
+		t.Errorf("POSIX-пути с разным регистром ошибочно схлопнулись в один id")
 	}
 }
 

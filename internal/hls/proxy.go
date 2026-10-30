@@ -109,7 +109,10 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dir := filepath.Join(p.cacheDir, s.ID)
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -195,6 +198,16 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 
 // Stop завершает сессию: останавливает ffmpeg, чистит кэш сессии.
 func (p *Proxy) Stop(session string) {
+	if p == nil {
+		return
+	}
+	dir, err := p.sessionDir(session)
+	if err != nil {
+		if p.lg != nil {
+			p.lg.Warn("отказано в очистке кэша: некорректный id сессии", "session", session)
+		}
+		return
+	}
 	p.mu.Lock()
 	proc := p.procs[session]
 	delete(p.procs, session)
@@ -203,10 +216,25 @@ func (p *Proxy) Stop(session string) {
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
 	}
-	dir := filepath.Join(p.cacheDir, session)
 	if err := os.RemoveAll(dir); err != nil && p.lg != nil {
 		p.lg.Warn("не удалось удалить кэш сессии", "session", session, "err", err.Error())
 	}
+}
+
+// sessionDir принимает только один непустой компонент пути. Проверка нужна и
+// здесь, на файловой операции, и в Start: HTTP PathValue уже может содержать
+// результат декодирования percent-escape (например, ".." из %2e%2e).
+func (p *Proxy) sessionDir(session string) (string, error) {
+	if p == nil || p.cacheDir == "" || session == "" || session == "." || session == ".." ||
+		strings.ContainsAny(session, `/\\:`) || strings.ContainsRune(session, '\x00') || filepath.IsAbs(session) {
+		return "", errors.New("hls: некорректный id сессии")
+	}
+	dir := filepath.Join(p.cacheDir, session)
+	rel, err := filepath.Rel(p.cacheDir, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("hls: id сессии выходит за пределы кэша")
+	}
+	return dir, nil
 }
 
 // StopAll используется при выключении orc.
@@ -236,7 +264,11 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 		return p.rewritePlaylist(ctx, raw, s, ""), nil
 	}
 	// Локальный файл: ffmpeg пишет master.m3u8 прямо в кэш сессии.
-	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "master.m3u8")
 	b, err := p.waitFile(ctx, path, time.Duration(p.cfg.Snapshot().Playback.PlayTimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err
@@ -276,7 +308,11 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 				return nil, "", err
 			}
 		} else {
-			raw, err = p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.FromSlash(fileName)), 15*time.Second)
+			dir, dirErr := p.sessionDir(s.ID)
+			if dirErr != nil {
+				return nil, "", dirErr
+			}
+			raw, err = p.waitFile(ctx, filepath.Join(dir, filepath.FromSlash(fileName)), 15*time.Second)
 			if err != nil {
 				return nil, "", err
 			}
@@ -294,7 +330,11 @@ func (p *Proxy) File(ctx context.Context, s *playback.Session, name string) ([]b
 		}
 		return raw, contentTypeFor(fileName), nil
 	}
-	raw, err := p.waitFile(ctx, filepath.Join(p.cacheDir, s.ID, filepath.FromSlash(fileName)), 15*time.Second)
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	raw, err := p.waitFile(ctx, filepath.Join(dir, filepath.FromSlash(fileName)), 15*time.Second)
 	if err != nil {
 		return nil, "", err
 	}

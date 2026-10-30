@@ -481,19 +481,37 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 // Сессия может быть уже закрыта — тогда пишем только позицию, без ошибки (docs/08 §5).
 func (r *PlaybackRepo) SaveProgress(ctx context.Context, session string, pos, dur float64) error {
 	res, err := r.s.DB.ExecContext(ctx,
-		`UPDATE playback SET position_sec=?, duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END WHERE session=?`,
-		pos, dur, dur, session)
+		`UPDATE playback
+		 SET position_sec=CASE WHEN ?>0 THEN ? ELSE position_sec END,
+		     duration_sec=CASE WHEN ?>0 THEN ? ELSE duration_sec END
+		 WHERE session=?`,
+		pos, pos, dur, dur, session)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		// Сессии нет (orc перезапускался) — создаём «сиротскую» запись, чтобы позиция не потерялась.
+		// Сессии нет (orc перезапускался) — создаём одну «сиротскую» запись.
+		// Условие и INSERT являются одним SQL statement: параллельные progress
+		// для одной сессии не могут создать несколько записей.
 		_, err = r.s.DB.ExecContext(ctx, `
 INSERT INTO playback(id,media_item_id,media_source_id,session,mode,started_at,position_sec,duration_sec)
-VALUES(?,?,?,?,?,?,?,?)`, NewID("p"), "", "", session, "", nowISO(), pos, dur)
+SELECT ?,?,?,?,?,?,?,?
+WHERE NOT EXISTS (SELECT 1 FROM playback WHERE session=?)`,
+			NewID("p"), "", "", session, "", nowISO(), pos, dur, session)
 	}
 	return err
+}
+
+// PruneOrphans удаляет старые playback-записи, созданные из офлайн-прогресса
+// без соответствующего media_item_id. Историю каталога он не трогает.
+func (r *PlaybackRepo) PruneOrphans(ctx context.Context, olderThan time.Time) (int64, error) {
+	res, err := r.s.DB.ExecContext(ctx,
+		`DELETE FROM playback WHERE COALESCE(media_item_id,'')='' AND started_at<?`, iso(olderThan))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // Finish закрывает сессию (POST /play/{session}/stop).

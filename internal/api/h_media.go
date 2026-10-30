@@ -515,6 +515,10 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := r.PathValue("session")
+	if !validSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный id сессии"))
+		return
+	}
 	file := strings.TrimPrefix(r.PathValue("file"), "/")
 	// token — credential запроса к orc, а не параметр TorrServer. Остальной query
 	// нужен upstream (например, init.mp4?audio=2).
@@ -555,6 +559,11 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+func validSessionID(id string) bool {
+	return id != "" && id != "." && id != ".." &&
+		!strings.ContainsAny(id, `/\\:`) && !strings.ContainsRune(id, '\x00')
 }
 
 func (s *Server) fileSourceAllowed(ctx context.Context, sourceID string) bool {
@@ -607,6 +616,10 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 // handleHeartbeat — POST /api/v1/play/{session}/heartbeat
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !validSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный id сессии"))
+		return
+	}
 	var req HeartbeatRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -675,6 +688,10 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 // handlePlayStop — POST /api/v1/play/{session}/stop
 func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !validSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный id сессии"))
+		return
+	}
 	var req StopRequest
 	if r.ContentLength > 0 {
 		if err := decodeBody(w, r, &req); err != nil {
@@ -682,27 +699,36 @@ func (s *Server) handlePlayStop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Неизвестный id не должен попадать в HLS.Stop: он участвует в построении
+	// пути для RemoveAll. Для повторного stop закрытой сессии возвращаем 404.
+	if s.d.Registry == nil {
+		s.writeError(w, r, errNotFound("сессия "+sessionID))
+		return
+	}
+	session, ok := s.d.Registry.Get(sessionID)
+	if !ok {
+		s.writeError(w, r, errNotFound("сессия "+sessionID))
+		return
+	}
 	if s.d.HLS != nil {
-		s.d.HLS.Stop(sessionID)
+		s.d.HLS.Stop(session.ID)
 	}
-	if s.d.Registry != nil {
-		dropped := 0
-		if session, ok := s.d.Registry.Get(sessionID); ok {
-			dropped = session.Dropped
+	if s.d.Store != nil {
+		if err := s.d.Store.Playback.Finish(r.Context(), sessionID, req.PositionSec, session.Dropped); err != nil && s.d.Log != nil {
+			s.d.Log.Warn("не удалось закрыть сессию в БД", "session", sessionID, "err", err.Error())
 		}
-		if s.d.Store != nil {
-			if err := s.d.Store.Playback.Finish(r.Context(), sessionID, req.PositionSec, dropped); err != nil && s.d.Log != nil {
-				s.d.Log.Warn("не удалось закрыть сессию в БД", "session", sessionID, "err", err.Error())
-			}
-		}
-		s.d.Registry.Remove(sessionID)
 	}
+	s.d.Registry.Remove(sessionID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // handlePlayError — POST /api/v1/play/{session}/error
 func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("session")
+	if !validSessionID(sessionID) {
+		s.writeError(w, r, errBadRequest("некорректный id сессии"))
+		return
+	}
 	var req PlayerErrorRequest
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)

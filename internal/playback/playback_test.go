@@ -79,6 +79,22 @@ func TestDecideHeartbeatHealthy(t *testing.T) {
 	}
 }
 
+func TestRegistryReapReturnsFinalSessionSnapshot(t *testing.T) {
+	reg := NewRegistry(nil)
+	s := reg.New(Session{ID: "s_reap", PositionSec: 123, Dropped: 7})
+	s.LastSeen = time.Now().Add(-time.Hour)
+	closed := reg.Reap(time.Minute)
+	if len(closed) != 1 {
+		t.Fatalf("Reap returned %d sessions, want 1", len(closed))
+	}
+	if closed[0].ID != "s_reap" || closed[0].PositionSec != 123 || closed[0].Dropped != 7 {
+		t.Fatalf("Reap snapshot lost final progress: %+v", closed[0])
+	}
+	if _, ok := reg.Get("s_reap"); ok {
+		t.Fatal("reaped session remains in registry")
+	}
+}
+
 func TestRegistrySessionLifecycle(t *testing.T) {
 	reg := NewRegistry(nil)
 	// New сам выставляет состояние «starting» и обнуляет generation — это его
@@ -116,12 +132,12 @@ func TestStarvingSignal(t *testing.T) {
 		state    string
 		want     bool
 	}{
-		{0, "playing", false},   // данных нет — не голодание
-		{0, "paused", false},    // пауза — не голодание
-		{0, "buffering", true},  // AVPlay сам сказал, что буферизует
-		{12, "playing", false},  // буфер есть
-		{0.5, "playing", true},  // клиент реально измерил «меньше 2 с»
-		{2, "playing", false},   // ровно два — уже не голодание
+		{0, "playing", false},  // данных нет — не голодание
+		{0, "paused", false},   // пауза — не голодание
+		{0, "buffering", true}, // AVPlay сам сказал, что буферизует
+		{12, "playing", false}, // буфер есть
+		{0.5, "playing", true}, // клиент реально измерил «меньше 2 с»
+		{2, "playing", false},  // ровно два — уже не голодание
 	}
 	for _, c := range cases {
 		if got := StarvingSignal(c.buffered, c.state); got != c.want {

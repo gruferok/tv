@@ -175,7 +175,7 @@ func main() {
 	}
 
 	// 10. Домохозяйство: закрываем сессии без heartbeat, чистим кэш HLS.
-	go housekeeping(ctx, registry, hlsProxy, lg)
+	go housekeeping(ctx, registry, hlsProxy, st, lg)
 
 	// 11. Ожидание сигнала и корректное выключение.
 	sig := make(chan os.Signal, 1)
@@ -193,7 +193,7 @@ func main() {
 }
 
 // housekeeping — периодические фоновые действия orc.
-func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Proxy, lg *log.Logger) {
+func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Proxy, st *store.Store, lg *log.Logger) {
 	sessionTick := time.NewTicker(15 * time.Second)
 	cleanTick := time.NewTicker(6 * time.Hour)
 	defer sessionTick.Stop()
@@ -204,14 +204,35 @@ func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Pro
 			return
 		case <-sessionTick.C:
 			// 30 с без heartbeat — сессия мертва (телевизор выключили, сеть пропала).
-			for _, id := range reg.Reap(30 * time.Second) {
-				hlsProxy.Stop(id)
-			}
+			reapSessions(ctx, reg, hlsProxy, st, lg)
 		case <-cleanTick.C:
 			if n, err := hlsProxy.CleanupCache(14 * 24 * time.Hour); err != nil {
 				lg.Warn("не удалось почистить кэш HLS", "err", err.Error())
 			} else if n > 0 {
 				lg.Info("кэш HLS почищен", "removed", n)
+			}
+			if st != nil {
+				if n, err := st.Playback.PruneOrphans(ctx, time.Now().Add(-30*24*time.Hour)); err != nil {
+					lg.Warn("не удалось удалить старые orphan-прогрессы", "err", err.Error())
+				} else if n > 0 {
+					lg.Info("старые orphan-прогрессы удалены", "removed", n)
+				}
+			}
+		}
+	}
+}
+
+func reapSessions(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Proxy, st *store.Store, lg *log.Logger) {
+	if reg == nil {
+		return
+	}
+	for _, session := range reg.Reap(30 * time.Second) {
+		if hlsProxy != nil {
+			hlsProxy.Stop(session.ID)
+		}
+		if st != nil {
+			if err := st.Playback.Finish(ctx, session.ID, session.PositionSec, session.Dropped); err != nil && lg != nil {
+				lg.Warn("не удалось закрыть сессию в БД после reap", "session", session.ID, "err", err.Error())
 			}
 		}
 	}

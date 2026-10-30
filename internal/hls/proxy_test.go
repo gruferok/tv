@@ -153,6 +153,20 @@ func TestFileRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestLocalCacheMethodsRejectTraversalSessionID(t *testing.T) {
+	p := &Proxy{cacheDir: t.TempDir()}
+	s := &playback.Session{ID: "../outside", SourceType: "file"}
+	if _, err := p.MasterPlaylist(context.Background(), s); err == nil {
+		t.Fatal("MasterPlaylist accepted a session id that escapes cacheDir")
+	}
+	if _, _, err := p.File(context.Background(), s, "seg-000001.ts"); err == nil {
+		t.Fatal("File accepted a session id that escapes cacheDir")
+	}
+	if err := p.Start(context.Background(), s, LocalSource{Path: "movie.mkv"}); err == nil {
+		t.Fatal("Start accepted a session id that escapes cacheDir")
+	}
+}
+
 func TestRewritePlaylistKeepsNestedPathsAndDoesNotLeakToken(t *testing.T) {
 	p := proxyWithToken("secret-token")
 	s := &playback.Session{ID: "s1", SourceType: "torrent", Hash: "abc123"}

@@ -13,6 +13,27 @@ import (
 	"orc/internal/playback"
 )
 
+func TestStopRejectsSessionTraversal(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "data", "cache", "hls")
+	parent := filepath.Dir(cacheDir)
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(parent, "keep.db")
+	if err := os.WriteFile(sentinel, []byte("important"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &Proxy{cacheDir: cacheDir}
+	for _, id := range []string{"..", "../..", `..\\..`, filepath.Join(root, "outside")} {
+		p.Stop(id)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("Stop removed data outside HLS cache: %v", err)
+	}
+}
+
 func TestStartFailureStopsAndCleansLocalProcess(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("test ffmpeg stub uses /bin/sh")

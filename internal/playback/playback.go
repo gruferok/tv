@@ -33,13 +33,13 @@ const (
 
 // Source — то, что просит клиент.
 type Source struct {
-	Type      string `json:"type"` // torrent | file
-	Hash      string `json:"hash,omitempty"`
-	FileID    int    `json:"fileId,omitempty"`
-	MediaID   string `json:"id,omitempty"`
-	AudioIdx  int    `json:"audioIdx,omitempty"`
-	SubsLang  string `json:"subsLang,omitempty"`
-	StartSec  float64 `json:"startPositionSec,omitempty"`
+	Type     string  `json:"type"` // torrent | file
+	Hash     string  `json:"hash,omitempty"`
+	FileID   int     `json:"fileId,omitempty"`
+	MediaID  string  `json:"id,omitempty"`
+	AudioIdx int     `json:"audioIdx,omitempty"`
+	SubsLang string  `json:"subsLang,omitempty"`
+	StartSec float64 `json:"startPositionSec,omitempty"`
 }
 
 // Plan — решение resolver'а.
@@ -326,36 +326,41 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 }
 
 func extOf(path string) string {
-	i := strings.LastIndex(path, ".")
-	if i < 0 {
+	// Torrent paths use '/', while local Windows paths may use '\\'. Inspect
+	// the basename only so a dot in a directory is not mistaken for an extension.
+	if i := strings.LastIndexAny(path, `/\\`); i >= 0 {
+		path = path[i+1:]
+	}
+	dot := strings.LastIndex(path, ".")
+	if dot <= 0 || dot == len(path)-1 {
 		return ""
 	}
-	return strings.ToLower(path[i+1:])
+	return strings.ToLower(path[dot+1:])
 }
 
 // ---------- сессии ----------
 
 // Session — активная сессия просмотра.
 type Session struct {
-	ID           string    `json:"session"`
-	Mode         string    `json:"mode"`
-	TVProfile    string    `json:"-"`
-	SourceType   string    `json:"sourceType"`
-	Hash         string    `json:"hash,omitempty"`
-	FileID       int       `json:"fileId,omitempty"`
-	MediaID      string    `json:"mediaItemId,omitempty"`
-	SourceID     string    `json:"mediaSourceId,omitempty"`
-	StartSec     float64   `json:"startPositionSec"`
-	PositionSec  float64   `json:"positionSec"`
-	BufferedSec  float64   `json:"bufferedSec"`
-	Dropped      int       `json:"droppedFrames"`
-	State        string    `json:"state"`
-	Generation   int       `json:"generation"`
-	CreatedAt    time.Time `json:"createdAt"`
-	LastSeen     time.Time `json:"lastSeen"`
-	StreamURL    string    `json:"stream"`
-	AudioIdx     int       `json:"audioIdx"`
-	SubsLang     string    `json:"subsLang,omitempty"`
+	ID          string    `json:"session"`
+	Mode        string    `json:"mode"`
+	TVProfile   string    `json:"-"`
+	SourceType  string    `json:"sourceType"`
+	Hash        string    `json:"hash,omitempty"`
+	FileID      int       `json:"fileId,omitempty"`
+	MediaID     string    `json:"mediaItemId,omitempty"`
+	SourceID    string    `json:"mediaSourceId,omitempty"`
+	StartSec    float64   `json:"startPositionSec"`
+	PositionSec float64   `json:"positionSec"`
+	BufferedSec float64   `json:"bufferedSec"`
+	Dropped     int       `json:"droppedFrames"`
+	State       string    `json:"state"`
+	Generation  int       `json:"generation"`
+	CreatedAt   time.Time `json:"createdAt"`
+	LastSeen    time.Time `json:"lastSeen"`
+	StreamURL   string    `json:"stream"`
+	AudioIdx    int       `json:"audioIdx"`
+	SubsLang    string    `json:"subsLang,omitempty"`
 }
 
 // Registry хранит сессии в памяти (переживать перезапуск не обязаны: клиент перезапросит /play).
@@ -427,13 +432,13 @@ func (r *Registry) List() []Session {
 }
 
 // Reap закрывает сессии без heartbeat дольше ttl (30 с, docs/06 §6).
-func (r *Registry) Reap(ttl time.Duration) []string {
+func (r *Registry) Reap(ttl time.Duration) []Session {
 	cut := time.Now().UTC().Add(-ttl)
-	var closed []string
+	var closed []Session
 	r.mu.Lock()
 	for id, s := range r.sessions {
 		if s.LastSeen.Before(cut) {
-			closed = append(closed, id)
+			closed = append(closed, *s)
 			delete(r.sessions, id)
 		}
 	}

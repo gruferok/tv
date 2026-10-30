@@ -253,8 +253,8 @@
     /* ---- торренты ---- */
 
     torrents: function () { return api.get('/api/v1/torrents'); },
-    torrentAdd: function (magnet, savePath) {
-      return api.post('/api/v1/torrents', { magnet: magnet, savePath: savePath || '' }, { retries: 0 });
+    torrentAdd: function (magnet, saveToDb) {
+      return api.post('/api/v1/torrents', { magnet: magnet, saveToDb: saveToDb !== false }, { retries: 0 });
     },
     torrentGet: function (hash) { return api.get('/api/v1/torrents/' + enc(hash)); },
     torrentPreload: function (hash, fileId, seconds) {

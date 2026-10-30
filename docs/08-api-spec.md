@@ -246,7 +246,7 @@ Authorization: Bearer <token>
 ```json
 { "items": [ { "session":"s_7f3a", "positionSec":845.2, "durationSec":9300, "state":"playing" } ] }
 ```
-→ `200 { "saved": 1 }`. Сессия может быть уже закрыта — сервер сохраняет позицию в историю и не считает это ошибкой.
+→ `200 { "saved": 1 }`. Сессия может быть уже закрыта — сервер сохраняет позицию в историю и не считает это ошибкой. Нулевые `positionSec` и `durationSec` не затирают ранее известные значения. Если orc перезапустился и не находит строку сессии, он создаёт одну временную orphan-запись; запись без `media_item_id` удаляется после 30 дней.
 
 ### `POST /api/v1/play/{session}/heartbeat`
 Каждые 10 с: `{ "positionSec": 845.2, "bufferedSec": 12.0, "droppedFrames": 0, "state":"playing|paused|buffering|stopped" }`
@@ -275,7 +275,7 @@ Authorization: Bearer <token>
   получает `ended_at`.
 
 ### `POST /api/v1/play/{session}/stop`
-`{ "positionSec": 845.2, "reason":"user|error|end" }` → `204`. Пишет в `playback`, останавливает ffmpeg/TorrServer-стрим, освобождает сессию. Тело можно не присылать (или прислать `positionSec: 0`): нулевая позиция **не** затирает ранее сохранённую, иначе «Продолжить просмотр» начинал фильм с начала.
+`{ "positionSec": 845.2, "reason":"user|error|end" }` → `204`. Пишет в `playback`, останавливает ffmpeg/TorrServer-стрим, освобождает активную сессию. Некорректный path ID отвечает `400`, неизвестная сессия — `404`. Тело можно не присылать (или прислать `positionSec: 0`): нулевая позиция **не** затирает ранее сохранённую, иначе «Продолжить просмотр» начинал фильм с начала.
 
 ### `POST /api/v1/play/{session}/error`
 `{ "code":"AVPLAY_ERROR", "message":"…", "details":{…} }` — для авто-фолбэка и логов.

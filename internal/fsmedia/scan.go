@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -22,15 +23,15 @@ var ErrNoRoots = errors.New("не заданы папки для сканиро�
 
 // ScanResult — итог сканирования корней.
 type ScanResult struct {
-	Files     int      `json:"files"`               // найдено медиа-файлов
-	Dirs      int      `json:"dirs"`                // просмотрено каталогов
-	Skipped   int      `json:"skipped"`             // файлов с неподдерживаемым расширением
-	Unchanged int      `json:"unchanged"`           // уже в каталоге и не менялись (incremental)
-	Items     int      `json:"items"`               // записей каталога записано/обновлено
-	Sources   int      `json:"sources"`             // источников записано/обновлено
-	Roots     []string `json:"roots"`               // какие корни обошли
-	Warnings  []string `json:"warnings,omitempty"`  // что пропущено и почему
-	DryRun    bool     `json:"dryRun,omitempty"`    // без записи в БД (s.st == nil)
+	Files     int      `json:"files"`              // найдено медиа-файлов
+	Dirs      int      `json:"dirs"`               // просмотрено каталогов
+	Skipped   int      `json:"skipped"`            // файлов с неподдерживаемым расширением
+	Unchanged int      `json:"unchanged"`          // уже в каталоге и не менялись (incremental)
+	Items     int      `json:"items"`              // записей каталога записано/обновлено
+	Sources   int      `json:"sources"`            // источников записано/обновлено
+	Roots     []string `json:"roots"`              // какие корни обошли
+	Warnings  []string `json:"warnings,omitempty"` // что пропущено и почему
+	DryRun    bool     `json:"dryRun,omitempty"`   // без записи в БД (s.st == nil)
 }
 
 // Progress — обратный вызов о ходе сканирования (для задач jobs.Manager).
@@ -202,21 +203,33 @@ func (s *Server) Scan(ctx context.Context, roots []string, mode string, progress
 //
 // Детерминированность важна: скан запускают повторно (после добавления фильмов),
 // и случайный id каждый раз создавал бы в каталоге новую запись на тот же файл.
-// Регистр приводится к нижнему — на Windows «D:\Movies» и «d:\movies» один файл.
-func SourceIDFor(path string) string { return hashID("f", path) }
+// Регистр приводится к нижнему только для Windows-путей; POSIX-пути остаются регистрозависимыми.
+func SourceIDFor(path string) string { return hashID("f", canonicalMediaPath(path)) }
 
 // ItemIDFor — стабильный идентификатор записи каталога для файла.
 // Sprint 4 заменит его на сопоставление с TMDB, но id останется тем же —
 // иначе история просмотров потеряет связь с уже просмотренным.
-func ItemIDFor(path string) string { return hashID("m", filepath.Clean(path)+"|file") }
+func ItemIDFor(path string) string { return hashID("m", canonicalMediaPath(path)+"|file") }
 
 // HashID — детерминированный идентификатор для произвольного ключа.
 // Нужен вне «полки»: у файла внутри раздачи ключ — «torrent|<hash>|<fileIndex>»,
 // и он обязан быть стабильным, иначе каждая сессия создаёт новую запись каталога.
-func HashID(prefix, key string) string { return hashID(prefix, key) }
+func HashID(prefix, key string) string {
+	return hashID(prefix, strings.ToLower(filepath.ToSlash(filepath.Clean(key))))
+}
+
+func canonicalMediaPath(name string) string {
+	windowsPath := strings.HasPrefix(name, `\\`) ||
+		(len(name) >= 3 && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) &&
+			name[1] == ':' && (name[2] == '/' || name[2] == '\\'))
+	if windowsPath {
+		return strings.ToLower(path.Clean(strings.ReplaceAll(name, `\`, "/")))
+	}
+	return path.Clean(name)
+}
 
 func hashID(prefix, key string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(filepath.Clean(key)))))
+	sum := sha256.Sum256([]byte(key))
 	return prefix + "_" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -232,7 +245,12 @@ var (
 // год — первое отдельное число 1900..2099, название — всё до него. Полноценное
 // распознавание сезонов/эпизодов — задача каталога (Sprint 4, docs/06 §5).
 func ParseName(name string) (string, int) {
-	base := filepath.Base(name)
+	// Paths in config/catalog data may originate on Windows even when tests or
+	// the server run on POSIX; normalize both separator conventions explicitly.
+	base := name
+	if i := strings.LastIndexAny(base, `/\\`); i >= 0 {
+		base = base[i+1:]
+	}
 	base = strings.TrimSuffix(base, filepath.Ext(base))
 	if base == "" {
 		return name, 0
