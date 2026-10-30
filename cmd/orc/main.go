@@ -120,6 +120,15 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// 3б. Windows SCM. Служба запускается диспетчером служб: без подключения
+	// к нему SCM ждёт 30 секунд и отвечает ошибкой 1053, а политика
+	// восстановления устраивает цикл перезапусков (cmd/orc/scm_windows.go).
+	// При обычном запуске из консоли scmListen ничего не делает.
+	stopCh := make(chan struct{})
+	readyCh := make(chan struct{})
+	finishedCh := make(chan struct{})
+	go scmListen(stopCh, readyCh, finishedCh)
+
 	// 4. Менеджер задач + супервизор процессов.
 	jobMgr := jobs.NewManager(st, lg, 2)
 	jobMgr.Start(ctx)
@@ -177,11 +186,16 @@ func main() {
 	// 10. Домохозяйство: закрываем сессии без heartbeat, чистим кэш HLS.
 	go housekeeping(ctx, registry, hlsProxy, lg)
 
-	// 11. Ожидание сигнала и корректное выключение.
+	// 11. Ожидание сигнала (или команды остановки от SCM) и корректное выключение.
+	close(readyCh) // сервер поднялся — SCM переводит службу в SERVICE_RUNNING
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	<-sig
-	lg.Info("останавливаюсь по сигналу")
+	select {
+	case <-sig:
+		lg.Info("останавливаюсь по сигналу")
+	case <-stopCh:
+		lg.Info("останавливаюсь по команде диспетчера служб")
+	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
@@ -190,6 +204,7 @@ func main() {
 	sup.StopAll(3 * time.Second)
 	// Небольшая пауза, чтобы фоновые записи в БД успели завершиться.
 	time.Sleep(300 * time.Millisecond)
+	close(finishedCh) // тело службы завершилось — SCM ставит SERVICE_STOPPED
 }
 
 // housekeeping — периодические фоновые действия orc.

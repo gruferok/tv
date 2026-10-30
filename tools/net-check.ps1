@@ -182,7 +182,9 @@ if ($Json) {
     Write-Output ('Итог: проблем ' + $summary.failures + ', предупреждений ' + $summary.warnings)
     if ($summary.failures -gt 0) {
         Write-Output 'Что делать: docs\10 §12 «Диагностика типовых проблем»'
-        exit 1
     }
 }
+# Код возврата одинаков в обоих режимах: раньше с -Json скрипт всегда
+# завершался с 0, и проверка в CI/мониторинге не могла узнать о проблемах.
+if ($summary.failures -gt 0) { exit 1 }
 exit 0

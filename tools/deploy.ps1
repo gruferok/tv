@@ -18,6 +18,7 @@
     .\tools\deploy.ps1 -Build         # собрать и поставить
     .\tools\deploy.ps1 -Build -Version 0.5.0
     .\tools\deploy.ps1 -Build -Clean  # с нуля, со сносом данных приложения на ТВ
+    .\tools\deploy.ps1 -Device tv-1234  # явно указать ТВ, если подключено несколько
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +28,9 @@ param(
     [switch]$NoRun,
     [switch]$AllowStale,
     [switch]$Clean,
+    # Имя устройства для tizen (как в `sdb devices`). Нужно, когда к sdb
+    # подключено несколько ТВ: без явного указания ставить не на тот.
+    [string]$Device = '',
     # Пробрасываются в build-client.ps1 (варианты для подбора на ТВ, docs/07 §2.1):
     [switch]$NoAvObject,
     [switch]$LegacyVideoVisibility
@@ -126,12 +130,25 @@ Write-Output "== установка на ТВ $tvIp =="
 if ($LASTEXITCODE -ne 0) {
     throw "sdb не подключился к $target. Проверьте: Dev Mode включён, ТВ и ПК в одной сети (docs\10 §12)."
 }
-$devs = & sdb devices
-$devTarget = $target
-foreach ($line in $devs) {
-    if ($line -match 'device\s+(\w+)') {
-        $devTarget = $Matches[1]
-        break
+# Выбор устройства для tizen. Раньше брался ПЕРВЫЙ аппарат из `sdb devices`:
+# при двух подключённых ТВ пакет ставился и запускался не на том. Теперь
+# при нескольких подключённых устройствах требуем явного -Device.
+$devTarget = $Device
+if (-not $devTarget) {
+    $connected = @()
+    foreach ($line in (& sdb devices)) {
+        $parts = @($line -split '\s+' | Where-Object { $_ -ne '' })
+        if ($parts.Count -ge 3 -and $parts[0] -eq 'device' -and $parts[2] -eq 'connected') {
+            $connected += $parts[1]
+        }
+    }
+    if ($connected.Count -eq 1) {
+        $devTarget = $connected[0]
+    } elseif ($connected.Count -gt 1) {
+        throw ("Подключено несколько устройств (" + ($connected -join ', ') + "). " +
+               "Укажите нужное явно: .\tools\deploy.ps1 -Device <имя>")
+    } else {
+        $devTarget = $target
     }
 }
 Write-Output "Цель sdb: $target, цель tizen: $devTarget"

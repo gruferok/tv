@@ -103,18 +103,28 @@ if (Test-Path -LiteralPath $Logs) {
 
 $stamp = (Get-Date).ToString('yyyy-MM-dd')
 $zipPath = Join-Path $Destination ('tv-' + $stamp + '.zip')
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
+# Архив за день один, поэтому новый сначала собираем рядом под другим именем.
+# Раньше старый архив удалялся ДО упаковки: если Compress-Archive падал (нет
+# места, файл занят), за день не оставалось ни одного бэкапа. Теперь старый
+# архив живёт до тех пор, пока новый не собран и не проверен.
+$newZipPath = Join-Path $Destination ('tv-' + $stamp + '-new.zip')
+if (Test-Path -LiteralPath $newZipPath) { Remove-Item -LiteralPath $newZipPath -Force }
+Compress-Archive -Path (Join-Path $stageRoot '*') -DestinationPath $newZipPath -CompressionLevel Optimal
 Remove-Item -LiteralPath $stageRoot -Recurse -Force
 
 # Проверка читаемости архива: битый бэкап хуже отсутствующего.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+$zip = [System.IO.Compression.ZipFile]::OpenRead($newZipPath)
 $entries = $zip.Entries.Count
 $zip.Dispose()
 if ($entries -lt 1) {
+    Remove-Item -LiteralPath $newZipPath -Force -ErrorAction SilentlyContinue
     throw 'Архив пустой — проверьте пути config/data.'
 }
+
+# Новый архив проверен — заменяем им дневной.
+if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+Move-Item -LiteralPath $newZipPath -Destination $zipPath -Force
 
 $old = Get-ChildItem -LiteralPath $Destination -Filter 'tv-*.zip' -File |
     Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep
