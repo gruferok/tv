@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	neturl "net/url"
+	"strings"
 	"time"
 
 	"orc/internal/tvctl"
@@ -64,7 +66,11 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(errNoTVLink))
 		return
 	}
-	since := int64(queryInt(r, "since", 0, 0, 0))
+	since, sinceErr := parseSince(r.URL.Query().Get("since"))
+	if sinceErr != nil {
+		s.writeError(w, r, sinceErr)
+		return
+	}
 	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
 	if wait <= 0 {
 		wait = 30 * time.Second
@@ -152,13 +158,18 @@ func (s *Server) handleTVRemoteKey(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("не указан ключ ТВ (например KEY_VOLUP)"))
 		return
 	}
+	times, err := remoteKeyTimes(req.Times)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
 	hold := time.Duration(0)
 	if req.Hold {
 		hold = 700 * time.Millisecond
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if err := s.d.TVCtl.Key(ctx, req.Key, req.Times, hold); err != nil {
+	if err := s.d.TVCtl.Key(ctx, req.Key, times, hold); err != nil {
 		s.writeTVUnavailable(w, r, err)
 		return
 	}
@@ -200,13 +211,14 @@ func (s *Server) handleTVRemoteBrowser(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
-	if req.URL == "" {
-		s.writeError(w, r, errBadRequest("не указан url"))
+	url, err := remoteBrowserURL(req.URL)
+	if err != nil {
+		s.writeError(w, r, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	if err := s.d.TVCtl.OpenURL(ctx, req.URL); err != nil {
+	if err := s.d.TVCtl.OpenURL(ctx, url); err != nil {
 		s.writeTVUnavailable(w, r, err)
 		return
 	}
@@ -308,4 +320,93 @@ func ageMs(t time.Time) int64 {
 		ms = 0
 	}
 	return ms
+}
+
+/*
+sinceMax — предел номера команды, который имеет смысл принимать.
+
+	Seq живёт в памяти (см. находку 34 про epoch) и не дотягивает до миллиона,
+	а parsePositiveInt всё равно отказывает выше 1e6.
+*/
+const sinceMax = 1_000_000
+
+/*
+parseSince — строгий разбор ?since=.
+
+	Было: queryInt(r, "since", 0, 0, 0) — при любом мусоре и при значении больше
+	потолка тихо возвращался 0. Приложение на ТВ, прислав `since=abc`, получало
+	ВСЮ очередь команд заново (включая уже выполненные «включить», «стоп»,
+	«громкость») и повторяло их: панель жала одно, а телевизор мигал серией
+	прошлых действий. Теперь мусор и перебор — 400, то есть клиент видит проблему
+	и не выполняет команды второй раз. Пустое значение — законные «с начала».
+*/
+func parseSince(raw string) (int64, *apiError) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := parsePositiveInt(v)
+	if err != nil || n > sinceMax {
+		return 0, errBadRequest("since: ожидается целое число от 0 до %d", sinceMax)
+	}
+	return int64(n), nil
+}
+
+/*
+remoteKeyTimesMax — предел повторов одного нажатия.
+
+	Было: times из тела уходил в TVCtl.Key без ограничения, и запрос с
+	times=1000000 держал WS-канал ТВ и моргал интерфейсом минуты. Дольше
+	двадцати повторов — это уже не «клик», а залипание.
+*/
+const remoteKeyTimesMax = 20
+
+/*
+remoteKeyTimes — нормализует число повторов: 0 и меньше — одно нажатие,
+
+	больше потолка — ошибка, а не тихий кламп (панель должна знать, что просят
+	невозможное).
+*/
+func remoteKeyTimes(n int) (int, *apiError) {
+	if n < 0 {
+		return 0, errBadRequest("times: отрицательное число повторов")
+	}
+	if n == 0 {
+		return 1, nil
+	}
+	if n > remoteKeyTimesMax {
+		return 0, errBadRequest("times: не больше %d повторов за запрос", remoteKeyTimesMax)
+	}
+	return n, nil
+}
+
+/*
+remoteBrowserURL — allowlist схем для «открыть URL в браузере ТВ».
+
+	Было: принимался любой непустой url, включая file:///mnt/…, javascript: и
+	data:. Браузер ТВ открывал это на большом экране, то есть через панель можно
+	было показать локальный файл и выполнить скрипт в контексте страницы.
+	Разрешены только http и https с непустым хостом; логин/пароль в URL
+	отклоняем — он попал бы в журнал и на экран телевизора.
+*/
+func remoteBrowserURL(raw string) (string, *apiError) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", errBadRequest("не указан url")
+	}
+	u, err := neturl.Parse(v)
+	if err != nil {
+		return "", errBadRequest("url: не разбирается как адрес")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errBadRequest("url: разрешены только http и https")
+	}
+	if u.Host == "" {
+		return "", errBadRequest("url: не указан хост")
+	}
+	if u.User != nil {
+		return "", errBadRequest("url: логин и пароль в адресе не допускаются")
+	}
+	return u.String(), nil
 }
