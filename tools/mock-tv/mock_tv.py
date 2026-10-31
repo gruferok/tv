@@ -288,7 +288,13 @@ def _handler_class():
                     start = int(start_s) if start_s else 0
                     end = int(end_s) if end_s else len(payload) - 1
             except ValueError:
-                self._json({"error": "плохой Range"}, status=416)
+                # RFC 9110: на невыполнимый Range отвечаем 416 и обязательно
+                # сообщаем полный размер через Content-Range (раньше заголовка не было).
+                self.tv.journal.add("hls_range_bad", path=path, range=rng)
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{len(payload)}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             end = min(end, len(payload) - 1)
             if start > end or start >= len(payload):
@@ -602,6 +608,13 @@ def selftest() -> int:
               and hdrs.get("content-range", "").strip() == "bytes 10140-10239/10240"
               and body == payload[-100:],
               f"status={st} len={len(body)} cr={hdrs.get('content-range')!r}")
+
+        st, hdrs, body = _http_get(host, tv.port, "/hls/seg0.ts",
+                                   headers={"Range": "bytes=abc"})
+        check("мусорный Range даёт 416 с Content-Range (RFC 9110)",
+              st == 416 and hdrs.get("content-range", "").strip() == "bytes */10240"
+              and body == b"",
+              f"status={st} cr={hdrs.get('content-range')!r}")
 
         # 4) WebSocket: токен паринга, ключ пульта, запуск адреса в браузере
         ws = MiniWS(host, tv.port, WS_PATH + "?name=b3Jj")
