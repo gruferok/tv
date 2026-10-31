@@ -269,6 +269,16 @@ def _handler_class():
             spec = rng[len("bytes="):].split(",")[0].strip()
             start_s, _, end_s = spec.partition("-")
             try:
+                if not start_s and not end_s:
+                    # Пустая форма «Range: bytes=» не задаёт ни диапазон, ни suffix:
+                    # это не запрос «весь файл», а невалидный заголовок.
+                    # Отвечаем как на любой невыполнимый Range — 416 + полный размер.
+                    self.tv.journal.add("hls_range_bad", path=path, range=rng)
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(payload)}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if not start_s and end_s:
                     # suffix-range «bytes=-N»: последние N байт, а не первые N+1.
                     # Раньше пустой start_s превращался в 0, и клиент получал 206
@@ -609,6 +619,12 @@ def selftest() -> int:
               and body == payload[-100:],
               f"status={st} len={len(body)} cr={hdrs.get('content-range')!r}")
 
+        st, hdrs, body = _http_get(host, tv.port, "/hls/seg0.ts",
+                                   headers={"Range": "bytes="})
+        check("пустой Range bytes= не считается «весь файл» (416 + Content-Range)",
+              st == 416 and hdrs.get("content-range", "").strip() == "bytes */10240"
+              and body == b"",
+              f"status={st} cr={hdrs.get('content-range')!r}")
         st, hdrs, body = _http_get(host, tv.port, "/hls/seg0.ts",
                                    headers={"Range": "bytes=abc"})
         check("мусорный Range даёт 416 с Content-Range (RFC 9110)",
