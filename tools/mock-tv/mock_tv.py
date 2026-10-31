@@ -66,6 +66,10 @@ CERT = HERE / "localhost.pem"  # сертификат+ключ одним фай
 WS_PATH = "/api/v2/channels/samsung.remote.control"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 PAIRING_TOKEN = "12345678"  # «разрешение» пользователя, как будто он нажал Allow
+
+# Служебный маркер: кадр обработан на уровне протокола (ping→pong) и не является
+# сообщением приложения. Отделён от b"" намеренно: пустая строка — это всё ещё данные.
+WS_SKIP = object()
 ALLOWED_KEYS = {
     "KEY_POWER", "KEY_HOME", "KEY_UP", "KEY_DOWN", "KEY_LEFT", "KEY_RIGHT",
     "KEY_ENTER", "KEY_RETURN", "KEY_PLAY", "KEY_PAUSE", "KEY_STOP", "KEY_VOLUP",
@@ -262,11 +266,27 @@ def _handler_class():
                 self.tv.journal.add("hls", path=path, range=None, bytes=len(payload))
                 self._bytes(payload, "video/mp2t")
                 return
-            spec = rng[len("bytes="):].split(",")[0]
+            spec = rng[len("bytes="):].split(",")[0].strip()
             start_s, _, end_s = spec.partition("-")
             try:
-                start = int(start_s) if start_s else 0
-                end = int(end_s) if end_s else len(payload) - 1
+                if not start_s and end_s:
+                    # suffix-range «bytes=-N»: последние N байт, а не первые N+1.
+                    # Раньше пустой start_s превращался в 0, и клиент получал 206
+                    # с Content-Range «bytes 0-100/10240» вместо «10140-10239» —
+                    # плеер, докачивающий хвост сегмента, тихо портил картинку.
+                    n = int(end_s)
+                    if n <= 0:
+                        self.tv.journal.add("hls_range_bad", path=path, range=rng)
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{len(payload)}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    start = max(0, len(payload) - n)
+                    end = len(payload) - 1
+                else:
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else len(payload) - 1
             except ValueError:
                 self._json({"error": "плохой Range"}, status=416)
                 return
@@ -333,6 +353,10 @@ def _handler_class():
                     payload = self._ws_recv()
                     if payload is None:
                         break
+                    if payload is WS_SKIP:
+                        # ping/pong уже обработаны на уровне кадров; это НЕ «пустое
+                        # сообщение» и не повод отвечать клиенту {"error":"bad json"}.
+                        continue
                     self._ws_dispatch(payload, sess)
             except (ConnectionError, OSError):
                 pass
@@ -381,7 +405,7 @@ def _handler_class():
             self.tv.journal.add("ws_unknown", method=method)
             self._ws_send({"event": "error", "data": {"message": f"unknown method {method}"}})
 
-        def _ws_recv(self) -> bytes | None:
+        def _ws_recv(self) -> bytes | None | object:
             head = self._read_exact(2)
             if not head:
                 return None
@@ -400,11 +424,11 @@ def _handler_class():
             data = bytes(c ^ mask[i % 4] for i, c in enumerate(data))
             if opcode == 0x8:  # close
                 return None
-            if opcode == 0x9:  # ping → pong
+            if opcode == 0x9:  # ping → pong (служебный кадр, в диспетчер не идёт)
                 self._ws_frame(0xA, data)
-                return b""
-            if opcode == 0xA:  # pong
-                return b""
+                return WS_SKIP
+            if opcode == 0xA:  # pong — такой же служебный кадр
+                return WS_SKIP
             return data
 
         def _read_exact(self, n: int) -> bytes | None:
@@ -473,15 +497,34 @@ class MiniWS:
         masked = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
         self.sock.sendall(header + mask + masked)
 
-    def recv(self) -> dict[str, Any]:
+    def send_frame(self, opcode: int, payload: bytes = b"") -> None:
+        """Отправить кадр вручную — нужно, чтобы проверить служебные ping/pong."""
+        mask = os.urandom(4)
+        n = len(payload)
+        header = bytes([0x80 | opcode])
+        if n < 126:
+            header += bytes([0x80 | n])
+        elif n < 65536:
+            header += bytes([0x80 | 126]) + struct.pack("!H", n)
+        else:
+            header += bytes([0x80 | 127]) + struct.pack("!Q", n)
+        masked = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+        self.sock.sendall(header + mask + masked)
+
+    def recv_frame(self) -> tuple[int, bytes]:
+        """Прочитать кадр целиком: (opcode, payload). В отличие от recv() не требует JSON."""
         head = self._read(2)
-        b2 = head[1]
-        ln = b2 & 0x7F
+        opcode = head[0] & 0x0F
+        ln = head[1] & 0x7F
         if ln == 126:
             ln = struct.unpack("!H", self._read(2))[0]
         elif ln == 127:
             ln = struct.unpack("!Q", self._read(8))[0]
         data = self._read(ln) if ln else b""
+        return opcode, data
+
+    def recv(self) -> dict[str, Any]:
+        _opcode, data = self.recv_frame()
         return json.loads(data.decode("utf-8"))
 
     def _read(self, n: int) -> bytes:
@@ -550,6 +593,16 @@ def selftest() -> int:
               st == 206 and len(body) == 100 and "bytes 0-99/" in hdrs.get("content-range", ""),
               f"status={st} len={len(body)}")
 
+        # 3b) suffix-range «bytes=-100» — последние 100 байт, а не первые 101
+        payload = bytes(range(256)) * 40
+        st, hdrs, body = _http_get(host, tv.port, "/hls/seg0.ts",
+                                   headers={"Range": "bytes=-100"})
+        check("suffix-range bytes=-100 отдаёт ХВОСТ сегмента (206, 10140-10239)",
+              st == 206 and len(body) == 100
+              and hdrs.get("content-range", "").strip() == "bytes 10140-10239/10240"
+              and body == payload[-100:],
+              f"status={st} len={len(body)} cr={hdrs.get('content-range')!r}")
+
         # 4) WebSocket: токен паринга, ключ пульта, запуск адреса в браузере
         ws = MiniWS(host, tv.port, WS_PATH + "?name=b3Jj")
         hello = ws.recv()
@@ -575,6 +628,19 @@ def selftest() -> int:
         reply = ws.recv()
         check("WS ms.channel.emit ed.apps.launch принят",
               reply.get("event") == "ms.channel.emit", str(reply)[:120])
+
+        # 4b) служебный ping обязан вернуть pong с тем же телом и НЕ попасть в JSON-диспетчер:
+        # иначе клиент получает pong, а сразу за ним ложное {"event":"error","message":"bad json"}
+        ws.send_frame(0x9, b"probe")
+        op, pong = ws.recv_frame()
+        check("WS ping → pong с тем же телом (RFC 6455)",
+              op == 0xA and pong == b"probe", f"opcode={op} payload={pong[:16]!r}")
+        ws.send({"method": "ms.remote.control", "params": {
+            "Cmd": "Click", "DataOfCmd": "KEY_LEFT",
+            "Option": "false", "TypeOfRemote": "SendRemoteKey"}})
+        reply = ws.recv()
+        check("после ping в очереди нет лишнего «bad json»",
+              reply.get("event") == "ms.remote.control", str(reply)[:120])
         ws.close()
 
         # 5) журнал: всё, что пришло, действительно записано

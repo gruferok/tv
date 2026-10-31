@@ -95,7 +95,7 @@
   WS `/api/v2/channels/samsung.remote.control` (`ms.remote.control` Click/Press/Release,
   `ms.channel.emit` `ed.apps.launch`), токен паринга в `data.token`; wss поднимается
   только при наличии `tools/mock-tv/localhost.pem`, иначе порт пропускается с пометкой.
-  Самопроверка — 12 проверок, журнал пишется в `tools/mock-tv/last-run.json` (локальный артефакт прогона: device_id, порты и тайминги — поэтому файл в git не хранится).
+  Самопроверка — 15 проверок (включая suffix-range «bytes=-N» и ping/pong без ложного «bad json»), журнал пишется в `tools/mock-tv/last-run.json` (локальный артефакт прогона: device_id, порты и тайминги — поэтому файл в git не хранится).
 - **Приёмка:** поднимает на `127.0.0.1`: WS-сервер (порты 8001 ws; 8002 — wss, если найден сертификат `tools/mock-tv/localhost.pem`, иначе пропуск с пометкой), REST `GET /api/v2/` (device-info), `POST /api/v2/applications/<appId>`, приёмник HLS/Range с журналом запросов; реализует метод `ms.remote.control` (Click/Press/Release), `ms.channel.emit` (`ed.apps.launch`), присылает токен паринга в ответе (`data.token`); селф-тест соединяется собственным клиентом, шлёт ключ и запуск приложения и сверяет журнал; всё пишет в `tools/mock-tv/last-run.json` (в git не коммитится — артефакт прогона).
 - **Запрещено:** слушать не `127.0.0.1`; внешние зависимости; реальные обращения в интернет.
 - **Зависит от:** P-04
