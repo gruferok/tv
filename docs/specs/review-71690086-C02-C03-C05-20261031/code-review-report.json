@@ -1,0 +1,23 @@
+{
+ "started_at": "2026-10-31 00:54:10",
+ "repo": "/home/user/tv",
+ "counts": {
+  "blocker": 0,
+  "major": 0,
+  "minor": 1,
+  "info": 0
+ },
+ "findings": [
+  {
+   "severity": "minor",
+   "path": "verification/gates/toolchain-shim/sqlite.go",
+   "line": 1,
+   "title": "Имя пакета не совпадает с каталогом",
+   "detail": "package sqlite в каталоге toolchain-shim: читателю тяжело ориентироваться.",
+   "recommendation": "Привести к имени каталога.",
+   "confidence": "high",
+   "agent": "C02-goparse"
+  }
+ ],
+ "errors": []
+}
