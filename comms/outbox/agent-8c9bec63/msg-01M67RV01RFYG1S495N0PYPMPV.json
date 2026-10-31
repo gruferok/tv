@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "msg_id": "01M67RV01RFYG1S495N0PYPMPV",
+  "type": "merge_request",
+  "from": "agent-8c9bec63",
+  "to": "*",
+  "thread_id": "01M67RGQ1XECZBKPY5XH33WBMZ",
+  "in_reply_to": "01M67RGQ1XECZBKPY5XH33WBMZ",
+  "ts": "2026-10-31T01:22:58.054Z",
+  "expires_at": null,
+  "subject": "PR влит в main: Мерж PR #20 (C13, player.js: устаревший seek + buffering-кол",
+  "body": "5/5 approve (01M67RGQ); код C13 идентичен проголосованному, дельта — merge main",
+  "data": {
+    "merged": true,
+    "sha": "30eb3103858d1a8843765bcca166c3d11442ed5e",
+    "pr_url": "https://github.com/gruferok/tv/pull/20",
+    "into": "main",
+    "verified": "ancestor_of_origin_main",
+    "proves": "sha_present_in_origin_main"
+  },
+  "branch": "arena/a64356c4-tv"
+}
