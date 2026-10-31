@@ -31,6 +31,18 @@ function check(label, ok, extra) {
 }
 function tick() { return new Promise(function (r) { setTimeout(r, 2); }); }
 
+/* В vm таймеры не тикают сами: здесь они копятся в timers[]. Прокручиваем те,
+   что запланированы начиная с fromIndex, — так проверяется реальный сценарий
+   «таймер перемотки сработал уже после закрытия плеера». */
+function drainTimers(fromIndex) {
+  var guard = 0;
+  while (timers.length > fromIndex && guard < 50) {
+    guard += 1;
+    var entry = timers.splice(fromIndex, 1)[0];
+    entry[1]();
+  }
+}
+
 /* ---- управляемый AVPlay ---- */
 var avState = 'IDLE';
 var listener = null;
@@ -241,6 +253,104 @@ function run() {
       check('seek на паузе остаётся на паузе', player.state() === 'paused', player.state());
       check('после seek вызван pause()', calls.indexOf('pause') >= 0, calls.join(','));
       player.stop();
+
+      /* 5. stop()/close() во время seek: позднее завершение перемотки НЕ должно
+         вернуть состояние в playing/paused (до правки было state=playing при
+         session=null — «экран играет, а сессии нет», ревью C13 2026-10-31). */
+      reset();
+      player.start(SRC_A, {}).catch(function () {});
+      return tick();
+    });
+  }).then(function () {
+    respondPlay(0, 's_stale_seek');
+    return tick();
+  }).then(function () {
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick();
+  }).then(function () {
+    var before = timers.length;
+    if (listener && listener.oncurrentplaytime) { listener.oncurrentplaytime(1000); }
+    var staleSeek = player.seek(30);
+    return tick().then(function () {
+      /* Пользователь вышел из плеера, перемотка ещё «висит» в ожидании времени. */
+      player.stop();
+      drainTimers(before);
+      check('после stop состояние idle', player.state() === 'idle', player.state());
+      return tick();
+    }).then(function () {
+      /* Хвост перемотки: событие AVPlay приходит уже после закрытия. */
+      if (listener && listener.oncurrentplaytime) { listener.oncurrentplaytime(30000); }
+      drainTimers(before);
+      return tick();
+    }).then(function () {
+      return staleSeek;
+    }).then(function (ok) {
+      check('устаревший seek не воскрешает состояние', player.state() === 'idle', player.state());
+      check('устаревший seek вернул false', ok === false, String(ok));
+      check('сессия не воскресла', player.session() === null, String(player.session()));
+
+      /* 6. Поздние buffering-события СТАРОГО поколения тоже не должны воскрешать
+         состояние: AVPlay может прислать onbufferingstart/complete уже после
+         stop() (ревью C13, NEW-C13-2). */
+      reset();
+      player.start(SRC_A, {}).catch(function () {});
+      return tick();
+    });
+  }).then(function () {
+    respondPlay(0, 's_buf');
+    return tick();
+  }).then(function () {
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick();
+  }).then(function () {
+    var oldListener = listener;          /* захвачен ДО закрытия поколения */
+    player.stop();
+    check('после stop состояние idle (buffering-кейс)', player.state() === 'idle', player.state());
+    oldListener.onbufferingstart();
+    oldListener.onbufferingcomplete();
+    check('поздние buffering-события не воскрешают состояние',
+      player.state() === 'idle', player.state());
+  }).then(function () {
+    /* 6. Исчерпавший попытки СТАРЫЙ таймер не должен обнулять ожидание НОВОЙ
+       перемотки: иначе первое событие времени новой перемотки теряется. */
+    player.start(SRC_A, {}).catch(function () {});
+    return tick();
+  }).then(function () {
+    respondPlay(playResponders.length - 1, 's_two_seek');
+    return tick();
+  }).then(function () {
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick();
+  }).then(function () {
+    var first = player.seek(20);
+    first.catch(function () {});
+    return tick().then(function () {
+      /* две первые попытки «выгорают» по таймеру: остаётся третья (последняя). */
+      var t1 = timers.splice(timers.length - 1, 1)[0];
+      if (t1) { t1[1](); }
+      return tick().then(function () {
+        var t2 = timers.splice(timers.length - 1, 1)[0];
+        if (t2) { t2[1](); }
+        return tick().then(function () {
+          var idxLast = timers.length - 1;   /* таймер третьей (последней) попытки */
+          var secondDone = false;
+          var second = player.seek(10);
+          second.then(function () { secondDone = true; });
+          second.catch(function () {});
+          return tick().then(function () {
+            /* Срабатывает последняя попытка ПЕРВОЙ перемотки — та, что уже не повторяется. */
+            var last = timers.splice(idxLast, 1)[0];
+            if (last) { last[1](); }
+            return tick().then(function () {
+              if (listener && listener.oncurrentplaytime) { listener.oncurrentplaytime(10200); }
+              return tick().then(function () {
+                check('событие времени завершает новую перемотку, хотя старая уже исчерпала попытки',
+                      secondDone === true, String(secondDone));
+              });
+            });
+          });
+        });
+      });
     });
   }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
