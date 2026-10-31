@@ -26,6 +26,16 @@ def squash(s):
 
 
 def main():
+    # Неизвестный ключ — ошибка, а не молчаливое «зелено»: иначе опечатка
+    # в флаге гейта выглядит как успешная проверка.
+    unknown = [a for a in sys.argv[1:] if a not in ('--help', '-h')]
+    if unknown:
+        print('client/tools/check-sprint8-dod.py: неизвестный ключ ' + ' '.join(unknown))
+        print('известные ключи: --help')
+        return 2
+    if len(sys.argv) > 1:
+        print('прогон: python3 client/tools/check-sprint8-dod.py')
+        return 0
     tvlink_js = read('client/js/tvlink.js')
     app_js = read('client/js/app.js')
     settings_js = read('client/js/views/settings.js')
