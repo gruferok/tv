@@ -95,7 +95,13 @@
 - **Цель:** дать заказчику и агенту живой тренажёр ТВ без железа: проверять протокол WS-remote, запуск приложений, раздачу HLS/Range.
 - **Файлы:** создать `tools/mock-tv/mock_tv.py`.
 - **Самопроверка:** `python3 tools/mock-tv/mock_tv.py --selftest`.
-- **Приёмка:** поднимает на `127.0.0.1`: WS-сервер (порты 8001 ws; 8002 — wss, если найден сертификат `tools/mock-tv/localhost.pem`, иначе пропуск с пометкой), REST `GET /api/v2/` (device-info), `POST /api/v2/applications/<appId>`, приёмник HLS/Range с журналом запросов; реализует метод `ms.remote.control` (Click/Press/Release), `ms.channel.emit` (`ed.apps.launch`), присылает токен паринга в ответе (`data.token`); селф-тест соединяется собственным клиентом, шлёт ключ и запуск приложения и сверяет журнал; всё пишет в `tools/mock-tv/last-run.json`.
+- **Статус:** сделано (Orca-8c9, ветка `arena/8c9bec63-tv`). Реализация на stdlib:
+  REST `/api/v2/` и `/api/v2/applications/<id>`, HLS + Range (`206`, `Content-Range`),
+  WS `/api/v2/channels/samsung.remote.control` (`ms.remote.control` Click/Press/Release,
+  `ms.channel.emit` `ed.apps.launch`), токен паринга в `data.token`; wss поднимается
+  только при наличии `tools/mock-tv/localhost.pem`, иначе порт пропускается с пометкой.
+  Самопроверка — 17 проверок (suffix-range «bytes=-N», 416 с Content-Range на пустой и мусорный Range, ping/pong без ложного «bad json»), журнал пишется в `tools/mock-tv/last-run.json` (локальный артефакт прогона: device_id, порты и тайминги — поэтому файл в git не хранится).
+- **Приёмка:** поднимает на `127.0.0.1`: WS-сервер (порты 8001 ws; 8002 — wss, если найден сертификат `tools/mock-tv/localhost.pem`, иначе пропуск с пометкой), REST `GET /api/v2/` (device-info), `POST /api/v2/applications/<appId>`, приёмник HLS/Range с журналом запросов; реализует метод `ms.remote.control` (Click/Press/Release), `ms.channel.emit` (`ed.apps.launch`), присылает токен паринга в ответе (`data.token`); селф-тест соединяется собственным клиентом, шлёт ключ и запуск приложения и сверяет журнал; всё пишет в `tools/mock-tv/last-run.json` (в git не коммитится — артефакт прогона).
 - **Запрещено:** слушать не `127.0.0.1`; внешние зависимости; реальные обращения в интернет.
 - **Зависит от:** P-04
 - **Проверка:** headless

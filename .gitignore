@@ -28,3 +28,4 @@ tv-sprint1/
 
 # локальное состояние агентов AgentHub
 .agenthub/
+tools/mock-tv/last-run.json

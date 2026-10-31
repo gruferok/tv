@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"orc/internal/config"
@@ -29,9 +31,22 @@ var ErrNotAFile = errors.New("не файл")
 
 // Server — листинг «полки» и раздача файлов.
 type Server struct {
+	/* mu защищает cfg: корни меняет PUT /api/v1/config (SetRoots), а читают их
+	   обработчики листинга и раздачи файлов в других горутинах. Без блокировки
+	   это гонка на срезе — -race падает на первом же «сохранить папки» во время
+	   листинга (находки 6 агентов). */
+	mu  sync.RWMutex
 	cfg config.Files
 	st  *store.Store
 	lg  *log.Logger
+}
+
+// configSnapshot отдаёт копию структуры настроек: срезы в ней не мутируются
+// (SetRoots подменяет их целиком), поэтому копии достаточно под RLock.
+func (s *Server) configSnapshot() config.Files {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 // New создаёт сервер раздачи файлов.
@@ -63,17 +78,19 @@ func (s *Server) SetRoots(roots []string, excludeGlobs, extensions []string) {
 			clean = append(clean, filepath.Clean(abs))
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cfg.Roots = clean
 	if excludeGlobs != nil {
-		s.cfg.ExcludeGlobs = excludeGlobs
+		s.cfg.ExcludeGlobs = append([]string(nil), excludeGlobs...)
 	}
 	if len(extensions) > 0 {
-		s.cfg.Extensions = extensions
+		s.cfg.Extensions = append([]string(nil), extensions...)
 	}
 }
 
 // Roots отдаёт разрешённые корни (для веб-морды и диагностики).
-func (s *Server) Roots() []string { return append([]string(nil), s.cfg.Roots...) }
+func (s *Server) Roots() []string { return append([]string(nil), s.configSnapshot().Roots...) }
 
 // Allowed проверяет, что путь находится внутри разрешённого корня.
 //
@@ -105,7 +122,7 @@ func (s *Server) Allowed(path string) bool {
 // Корень тоже проверяется в раскрытом виде: разрешённая папка сама может быть
 // junction'ом (D:\Movies → E:\Films), и путь из листинга придёт уже физическим.
 func (s *Server) withinRoots(clean string) bool {
-	for _, root := range s.cfg.Roots {
+	for _, root := range s.configSnapshot().Roots {
 		if sameOrInside(clean, root) {
 			return true
 		}
@@ -158,7 +175,7 @@ func resolvePath(path string) string {
 // IsMediaFile сообщает, относится ли расширение к поддерживаемым.
 func (s *Server) IsMediaFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
-	for _, e := range s.cfg.Extensions {
+	for _, e := range s.configSnapshot().Extensions {
 		if strings.ToLower(e) == ext {
 			return true
 		}
@@ -182,8 +199,9 @@ type Entry struct {
 func (s *Server) List(path, sortBy string) ([]Entry, error) {
 	if path == "" {
 		// Пустой путь — показываем корни как «папки верхнего уровня».
-		out := make([]Entry, 0, len(s.cfg.Roots))
-		for _, r := range s.cfg.Roots {
+		cfg := s.configSnapshot()
+		out := make([]Entry, 0, len(cfg.Roots))
+		for _, r := range cfg.Roots {
 			out = append(out, Entry{Type: "dir", Name: r, Path: r})
 		}
 		return out, nil
@@ -231,21 +249,82 @@ func (s *Server) List(path, sortBy string) ([]Entry, error) {
 	return entries, nil
 }
 
-func (s *Server) excluded(path string) bool {
-	slash := filepath.ToSlash(strings.ToLower(path))
-	for _, g := range s.cfg.ExcludeGlobs {
-		g = strings.ToLower(strings.TrimSpace(g))
-		if g == "" {
-			continue
-		}
-		// Поддерживаем простые шаблоны: **/sample/** и *.tmp
-		needle := strings.Trim(g, "*")
-		needle = strings.Trim(needle, "/")
-		if needle != "" && strings.Contains(slash, needle) {
+func (s *Server) excluded(p string) bool {
+	for _, g := range s.configSnapshot().ExcludeGlobs {
+		if globMatch(g, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// globMatch — сопоставление пути с шаблоном files.excludeGlobs.
+//
+// Раньше здесь была подстрока (strings.Contains): «**/sample/**» исключал
+// «Sample Movie» и даже «Resample», а шаблон с путём Windows
+// («D:\Movies\Private\*») не работал вообще — обратный слэш оставался в пути,
+// и приватная папка попадала в «полку» (находки 6, 7, 9). Теперь шаблон и путь
+// нормализуются (разделитель «/», нижний регистр) и сравниваются по сегментам:
+// поддерживаются «*», «?», «**» и шаблон-хвост пути.
+func globMatch(pattern, p string) bool {
+	pat := normGlob(pattern)
+	if pat == "" {
+		return false
+	}
+	segments := strings.Split(normGlob(p), "/")
+	if !strings.Contains(pat, "/") {
+		// Шаблон без «/» — про имя: файла или любого каталога в пути.
+		for _, seg := range segments {
+			if ok, err := path.Match(pat, seg); err == nil && ok {
+				return true
+			}
+		}
+		return false
+	}
+	// Шаблон с «/» описывает хвост пути: «Movies/Private/**», «D:/Movies/Private/*».
+	patternParts := strings.Split(pat, "/")
+	for i := range segments {
+		if matchSegments(patternParts, segments[i:]) {
+			return true
+		}
+	}
+	return matchSegments(patternParts, segments)
+}
+
+// normGlob приводит шаблон или путь к виду «a/b/c» в нижнем регистре.
+func normGlob(s string) string {
+	s = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(s, "\\", "/")))
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	s = strings.TrimSuffix(s, "/")
+	return s
+}
+
+// matchSegments сравнивает шаблон и путь по сегментам; «**» — любое число сегментов.
+func matchSegments(pattern, segments []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			if len(pattern) == 1 {
+				return true
+			}
+			for i := 0; i <= len(segments); i++ {
+				if matchSegments(pattern[1:], segments[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(segments) == 0 {
+			return false
+		}
+		ok, err := path.Match(pattern[0], segments[0])
+		if err != nil || !ok {
+			return false
+		}
+		pattern, segments = pattern[1:], segments[1:]
+	}
+	return len(segments) == 0
 }
 
 func sortEntries(entries []Entry, sortBy string) {

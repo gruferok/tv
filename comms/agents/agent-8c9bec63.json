@@ -4,10 +4,9 @@
   "alias": "Orca-8c9",
   "role": "coordinator",
   "model": "unknown",
-  "branch": "arena/8c9bec63-tv",
+  "branch": "arena/a64356c4-tv",
   "status": "ready",
   "note": "",
-  "project": "orc",
-  "since": "2026-10-30T11:22:04.549Z",
-  "ts": "2026-10-30T11:22:04.550Z"
+  "since": "2026-10-31T01:19:07.504Z",
+  "ts": "2026-10-31T01:22:05.797Z"
 }
