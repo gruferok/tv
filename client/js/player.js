@@ -255,6 +255,7 @@
         emit('buffer', { percent: isPrepared && isPrepared() ? 100 : 0 });
       },
       oncurrentplaytime: function (ms) {
+        if (stale()) { return; }
         position = (ms || 0) / 1000;
         if (onFirstPlaytime) { onFirstPlaytime(); }
         if (seekWaiter) { seekWaiter(position); }
@@ -712,6 +713,10 @@
 
   function seekTo(targetSec) {
     if (!avplay() || !session) { return Promise.resolve(false); }
+    /* Поколение запоминается ДО любых ожиданий: если за время seek плеер
+       закроют или перестроят (close/новый start), позднее завершение перемотки
+       не должно воскрешать состояние мёртвой сессии (ревью C13, 2026-10-31). */
+    var gen = playGen;
     var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
     var tries = 0;
     /* Пауза запоминается ДО setState('buffering'): иначе в финальном .then
@@ -743,7 +748,7 @@
           if (done) { return; }
           done = true;
           seekWaiter = null;
-          if (tries < SEEK_TRIES) {
+          if (tries < SEEK_TRIES && generationCurrent(gen)) {
             resolve(attempt());
           } else {
             resolve(false);
@@ -754,6 +759,11 @@
 
     setState('buffering', 'Перематываю…');
     return attempt().then(function (ok) {
+      if (!generationCurrent(gen)) {
+        /* Плеер закрыт/перестроен, пока шла перемотка: состояние не трогаем —
+           иначе экран «playing» с session=null (ревью C13, 2026-10-31). */
+        return false;
+      }
       setState(wasPaused ? 'paused' : 'playing');
       if (wasPaused) {
         /* AVPlay после setCurrentTime может сам перейти в PLAYING — возвращаем паузу. */
@@ -769,6 +779,9 @@
        (ответ /play, prepareAsync, таймеры), станет устаревшим и не сможет
        заново открыть поток после выхода из плеера (ревью 2026-10-29, C13). */
     newGeneration();
+    /* Ожидающий seek принадлежит закрытой сессии: снимаем его здесь, иначе
+       поздний oncurrentplaytime/таймер может вернуть state в playing/paused. */
+    seekWaiter = null;
     stopHeartbeat();
     stopProgress();
     saveLocalPosition();
