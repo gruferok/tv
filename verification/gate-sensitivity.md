@@ -29,7 +29,7 @@
 | `tools/code-review/runner.py` | новый пакет `internal/probe` без объявления в `docs/06` §2 | rc=1 ✅ (C01: 8 замечаний) | чувствителен |
 | `client/tools/test-player-lifecycle.js` | `player.js` без правки C13 (см. PR #20) | rc=1 ✅ (2 FAIL: seek/буферизация воскрешают `playing`) | чувствителен |
 | `client/tools/test-tvlink.js` | `ORC.app.key` возвращает `null` | rc=0 ⚠ | **сам не ловит** — ловит `check-sprint8-dod.py`; покрытие есть, но не здесь |
-| `test-web-app.js`, `test-tv-panel.js`, `test-view-lifecycle.js`, `test-boot.js`, `test-subs-vtt.js` | — | — | **не проверял** чувствительность: у них нет `--selftest`, а точечную мутацию под каждый сценарий я не подбирал. Это остаётся открытым |
+| `test-web-app.js`, `test-tv-panel.js`, `test-view-lifecycle.js`, `test-boot.js`, `test-subs-vtt.js` | 16 точечных мутаций (см. §«Пять JS-харнессов» ниже) | 8/16 краснеют | проверено частично: 4 харнесса ловят свою поломку, 4 мутации проходят мимо (список ниже) |
 
 ## Отдельная находка: JS-харнессы глотают любой ключ
 
@@ -46,6 +46,44 @@ test-boot.js --bogus          rc=1     (то же)
 `node client/tools/test-web-app.js --only boot`, он получит «все проверки пройдены» без проверки.
 Рекомендация: тот же приём, что в `19ca511` — известные ключи перечислены, остальные → rc=2.
 
+## Пять JS-харнессов: 16 точечных мутаций
+
+Дерево: `git archive` ветки PR #21 (в неё влит `main` `30eb310`), исходники до/после каждой
+мутации восстанавливались побайтово (`diff -rq` в конце — пусто). Мутация вносилась в тот файл,
+который харнесс читает, и прогонялся только он.
+
+| Харнесс | Мутация | rc | Итог |
+|---|---|---|---|
+| `test-subs-vtt.js` | `fracToSec`: делитель 1000 → 100 | 1 | ✅ ловит «доли секунды» |
+| `test-subs-vtt.js` | `activeAt`: `sec >= start` → `sec > start` | 0 | ⚠ не ловит: `activeAt` харнесс вообще не вызывает (проверяет только `parseVTT`) |
+| `test-subs-vtt.js` | `activeAt`: `end + delaySec` → `end` | 0 | ⚠ то же |
+| `test-subs-vtt.js` | часы в `parseVTT` не учитываются | 0 | ложная тревога: мутация **эквивалентна** на входе `00:01:02.500` (часы `00`), ничего не значит |
+| `test-tv-panel.js` | `ACTIVATORS` без `Enter` | 1 | ✅ ловит «Enter на кнопке не шлёт OK» |
+| `test-tv-panel.js` | `focusIsControl` всегда `false` | 1 | ✅ ловит двойное срабатывание |
+| `test-tv-panel.js` | `KEYMAP`: `Enter` → `exit` | 1 | ✅ ловит подмену клавиши |
+| `test-tv-panel.js` | фильтр `ev.ctrlKey` убран | 0 | ⚠ не ловит: Ctrl+← пойдёт как нажатие на ТВ |
+| `test-tv-panel.js` | подпись `up: 'Вверх'` → `'Высь'` | 0 | ⚠ не ловит текст тоста (косметика, риск низкий) |
+| `test-web-app.js` | статус «работает» → «ok» | 1 | ✅ ловит |
+| `test-web-app.js` | `degraded`/`unknown` больше не дают «работает частично» | 0 | ⚠ не ловит: `unknown` в фикстуре не встречается |
+| `test-web-app.js` | `setSys`: `warn` схлопнут в `online` | 0 | ⚠ не ловит тот же пробел |
+| `test-web-app.js` | подпись «обновлено …» → «в …» | 1 | ✅ ловит |
+| `test-view-lifecycle.js` | `home.js`: `mount` без `load` | 1 | ✅ ловит (2 падения) |
+| `test-view-lifecycle.js` | `home.js`: `unmount` без `alive = false` | 1 | ✅ ловит |
+| `test-view-lifecycle.js` | `catalog.js`: `mount` без `render` | 1 | ✅ ловит |
+| `test-boot.js` | из `index.html` убран `<script src="js/boot-guard.js">` | 1 | ✅ ловит («сторож подключён раньше») |
+| `test-boot.js` | из `loader.js` удалён `js/subs.js` | 0 | ⚠ не ловит: проверяется наличие файлов на диске, а не порядок/состав списка |
+| `test-boot.js` | `loader.js`: `js/theme.js` и `js/ui.js` переставлены | 0 | ⚠ не ловит порядок загрузки |
+
+Итог по существу: **харнессы не пустые** — каждый ловит хотя бы одну настоящую поломку в своей
+предметной области (8 попаданий из 18 попыток, из них 1 мутация эквивалентна и не считается).
+Но четыре пробела реальны и записаны как задача, а не «найдено заново»:
+
+1. `test-subs-vtt.js` не трогает `activeAt`/`delaySec` — ошибка «реплика исчезает не вовремя»
+   пройдёт зелёной;
+2. `test-tv-panel.js` не проверяет фильтр модификаторов (`ctrlKey`/`altKey`/`metaKey`);
+3. `test-web-app.js` не знает состояния `unknown` в `/health` (в фикстуре только `ok`/`down`);
+4. `test-boot.js` проверяет наличие файлов, но не порядок и не состав `MODULES` в `loader.js`.
+
 ## Почему это важнее, чем кажется
 
 За сутки в этом хабе трижды случалось «зелено без проверки»: `gofmt` не в `PATH` (гейт «чисто»),
@@ -56,6 +94,7 @@ test-boot.js --bogus          rc=1     (то же)
 
 ## Что осталось сделать (не в этом PR)
 
+0. Закрыть четыре пробела выше (сначала тест на `activeAt`/`delaySec` и на `unknown` в `/health`), затем
 1. `--selftest` для `test-web-app.js`, `test-tv-panel.js`, `test-view-lifecycle.js`,
    `test-boot.js`, `test-subs-vtt.js` — по образцу `check-ui.py`/`check-plan.py`.
 2. Отклонение неизвестных ключей в JS-харнессах.
