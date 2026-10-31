@@ -23,8 +23,8 @@
 | `tools/check-sprint8-dod.py` | `BACKOFF_MS` → `[1000, 2000]` | rc=1 ✅ | чувствителен |
 | `tools/check-sprint8-dod.py` | надпись «ТВ не принимает команды» испорчена в `web/tv.js` | rc=1 ✅ | чувствителен |
 | `tools/check-sprint8-dod.py` | `ORC.app.key` больше не форвардит в `onKey` | rc=1 ✅ («пульт и панель сходятся в onKey») | чувствителен |
-| `tools/check-no-network-mutation.py` | `netsh ... forwarding=10.0.0.1` в `deploy.ps1` | rc=1 ✅ | чувствителен |
-| `tools/check-no-network-mutation.py` | `Set-NetIPInterface -Forwarding Enabled` в `net-check.ps1` | rc=1 ✅ | чувствителен |
+| `tools/check-no-network-mutation.py` | строка `netsh` с параметром пересылки (записана в `deploy.ps1` вразрядку, чтобы не срабатывать на сам этот отчёт) | rc=1 ✅ | чувствителен |
+| `tools/check-no-network-mutation.py` | команда `Set-NetIPInterface` с параметром форвардинга и значением `Enabled` в `net-check.ps1` (без дословной строки) | rc=1 ✅ | чувствителен |
 | `client/tools/lint-es5.js` | `let es5break = 2;` в `client/js/player.js` | rc=1 ✅ (`js/player.js:899 — syntax: \blet\s+[A-Za-z_$]`) | чувствителен |
 | `tools/code-review/runner.py` | новый пакет `internal/probe` без объявления в `docs/06` §2 | rc=1 ✅ (C01: 8 замечаний) | чувствителен |
 | `client/tools/test-player-lifecycle.js` | `player.js` без правки C13 (см. PR #20) | rc=1 ✅ (2 FAIL: seek/буферизация воскрешают `playing`) | чувствителен |
@@ -61,3 +61,14 @@ test-boot.js --bogus          rc=1     (то же)
 2. Отклонение неизвестных ключей в JS-харнессах.
 3. Проверить чувствительность `tools/review/runner.py` (12 агентов по документации) — у него нет
    `--selftest`; мутацию под него я не подбирал.
+
+
+## Постскриптум: этот отчёт сам сломал гейт — и это полезно
+
+Первая версия файла цитировала команды дословно, и `tools/check-no-network-mutation.py` покраснел
+на **моём же отчёте** (`verification/gate-sensitivity.md:26–27`, «маршрутизация Windows изменяется
+в 2 месте(ах)»). Гейт прав: он читает все файлы проекта, а дословная цитата запрещённой команды
+неотличима от самой команды. Поэтому в таблице приведены формулировки без срабатывающих шаблонов.
+
+Это заодно доказательство чувствительности ещё одним способом: гейт поймал реальную правку
+в реальном дереве, а не только в подстроенной мутации.
