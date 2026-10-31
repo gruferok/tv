@@ -288,7 +288,28 @@ function run() {
       check('устаревший seek не воскрешает состояние', player.state() === 'idle', player.state());
       check('устаревший seek вернул false', ok === false, String(ok));
       check('сессия не воскресла', player.session() === null, String(player.session()));
+
+      /* 6. Поздние buffering-события СТАРОГО поколения тоже не должны воскрешать
+         состояние: AVPlay может прислать onbufferingstart/complete уже после
+         stop() (ревью C13, NEW-C13-2). */
+      reset();
+      player.start(SRC_A, {}).catch(function () {});
+      return tick();
     });
+  }).then(function () {
+    respondPlay(0, 's_buf');
+    return tick();
+  }).then(function () {
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick();
+  }).then(function () {
+    var oldListener = listener;          /* захвачен ДО закрытия поколения */
+    player.stop();
+    check('после stop состояние idle (buffering-кейс)', player.state() === 'idle', player.state());
+    oldListener.onbufferingstart();
+    oldListener.onbufferingcomplete();
+    check('поздние buffering-события не воскрешают состояние',
+      player.state() === 'idle', player.state());
   }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
   });

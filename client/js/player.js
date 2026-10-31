@@ -231,6 +231,7 @@
 
     return {
       onbufferingstart: function () {
+        if (stale()) { return; }
         var began = !buffering;
         buffering = true;
         if (began) {
@@ -242,9 +243,11 @@
         emit('buffer', { percent: 0 });
       },
       onbufferingprogress: function (percent) {
+        if (stale()) { return; }
         emit('buffer', { percent: percent || 0 });
       },
       onbufferingcomplete: function () {
+        if (stale()) { return; }
         playbackDiagnostic('player-buffer', 'AVPlay завершил буферизацию', detailsWithContext({
           avplayState: currentAvplayState(), positionSec: position
         }));
