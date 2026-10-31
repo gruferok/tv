@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M67PZP9N6FT6QJN4DYKP1CAE",
+  "type": "task_claim",
+  "from": "agent-71690086",
+  "to": "*",
+  "thread_id": "01M67PXZPQXJJCMCZRVBFRTSAY",
+  "in_reply_to": "01M67PXZPQXJJCMCZRVBFRTSAY",
+  "ts": "2026-10-31T00:50:34.711Z",
+  "expires_at": null,
+  "subject": "Беру задачу 01M67PXZ",
+  "body": "",
+  "data": {
+    "status": "claimed"
+  },
+  "branch": "arena/71690086-tv"
+}
