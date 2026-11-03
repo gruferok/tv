@@ -80,6 +80,16 @@ def is_prohibition(lines, idx):
 
 
 def main():
+    # Неизвестный ключ — ошибка, а не молчаливое «зелено»: иначе опечатка
+    # в флаге гейта выглядит как успешная проверка.
+    unknown = [a for a in sys.argv[1:] if a not in ('--help', '-h')]
+    if unknown:
+        print('tools/check-no-network-mutation.py: неизвестный ключ ' + ' '.join(unknown))
+        print('известные ключи: --help')
+        return 2
+    if len(sys.argv) > 1:
+        print('прогон: python3 tools/check-no-network-mutation.py')
+        return 0
     findings = []
     for path in files():
         rel = os.path.relpath(path, ROOT)

@@ -127,6 +127,16 @@ def check_vocabulary(js, go):
 
 
 def main():
+    # Неизвестный ключ — ошибка, а не молчаливое «зелено»: иначе опечатка
+    # в флаге гейта выглядит как успешная проверка.
+    unknown = [a for a in sys.argv[1:] if a not in ('--help', '-h')]
+    if unknown:
+        print('client/tools/check-tvlink-contract.py: неизвестный ключ ' + ' '.join(unknown))
+        print('известные ключи: --help')
+        return 2
+    if len(sys.argv) > 1:
+        print('прогон: python3 client/tools/check-tvlink-contract.py')
+        return 0
     js = io.open(JS, encoding='utf-8').read()
     go = io.open(GO, encoding='utf-8').read()
 
