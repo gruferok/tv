@@ -51,6 +51,10 @@
   var progressTimer = null;
   var lastTimeTick = 0;
   var seekWaiter = null;
+  /* Счётчик перемоток: у каждой свой номер, и поздние таймеры/события старой
+     перемотки не вправе трогать плеер, пока их вытеснила более новая (C13,
+     ревью Arena-7169 2026-11-03). */
+  var seekSeq = 0;
   var prepareTimer = null;
   var avplayAvailable = null;
   var currentSource = null;
@@ -720,6 +724,9 @@
        закроют или перестроят (close/новый start), позднее завершение перемотки
        не должно воскрешать состояние мёртвой сессии (ревью C13, 2026-10-31). */
     var gen = playGen;
+    /* Номер этой перемотки: всё, что сработает позже, сверяется с seekSeq —
+       актуальной остаётся только самая свежая перемотка. */
+    var mySeq = (seekSeq += 1);
     var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
     var tries = 0;
     /* Пауза запоминается ДО setState('buffering'): иначе в финальном .then
@@ -731,27 +738,39 @@
       tries += 1;
       return new Promise(function (resolve) {
         var done = false;
-        seekWaiter = function (pos) {
+        /* Ожидание запоминается локально: глобальный seekWaiter мог уже
+           перейти к НОВОЙ перемотке, и старое продолжение не вправе его
+           обнулять — иначе первое событие времени новой перемотки теряется,
+           и она тратит лишний повтор (C13, 2026-10-31). */
+        var waiter = function (pos) {
           if (done) { return; }
           if (Math.abs(pos - target) <= 2) {
             done = true;
-            seekWaiter = null;
+            if (seekWaiter === waiter) { seekWaiter = null; }
             position = pos;
             resolve(true);
           }
         };
+        /* Вытесненная (или мёртвая) перемотка не трогает плеер и не затирает
+           ожидание более новой: её повтор не должен дёргать setCurrentTime
+           и откатывать свежую позицию (C13, ревью Arena-7169 2026-11-03). */
+        if (mySeq !== seekSeq || !generationCurrent(gen)) {
+          resolve(false);
+          return;
+        }
+        seekWaiter = waiter;
         try {
           webapis.avplay.setCurrentTime(Math.floor(target * 1000));
         } catch (e) {
-          seekWaiter = null;
+          if (seekWaiter === waiter) { seekWaiter = null; }
           resolve(false);
           return;
         }
         window.setTimeout(function () {
           if (done) { return; }
           done = true;
-          seekWaiter = null;
-          if (tries < SEEK_TRIES && generationCurrent(gen)) {
+          if (seekWaiter === waiter) { seekWaiter = null; }
+          if (tries < SEEK_TRIES && generationCurrent(gen) && mySeq === seekSeq) {
             resolve(attempt());
           } else {
             resolve(false);
@@ -765,6 +784,12 @@
       if (!generationCurrent(gen)) {
         /* Плеер закрыт/перестроен, пока шла перемотка: состояние не трогаем —
            иначе экран «playing» с session=null (ревью C13, 2026-10-31). */
+        return false;
+      }
+      if (mySeq !== seekSeq) {
+        /* Нас вытеснила более новая перемотка: состояние и пауза — её,
+           старое завершение не должно ни переключать state, ни дёргать pause
+           (C13, ревью Arena-7169 2026-11-03). */
         return false;
       }
       setState(wasPaused ? 'paused' : 'playing');

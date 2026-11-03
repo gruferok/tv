@@ -8,6 +8,8 @@
 
 Прогон:  python3 tools/check-plan.py
 Селф-тест чувствительности: python3 tools/check-plan.py --selftest
+          (равнозначный псевдоним: --expect-fail, см. docs/14 P-04)
+Неизвестные ключи не игнорируются: иначе гейт с опечаткой в флаге всегда зелёный.
 """
 import io
 import os
@@ -227,8 +229,21 @@ def selftest():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+SELFTEST_FLAGS = ('--selftest', '--expect-fail')
+KNOWN_FLAGS = SELFTEST_FLAGS + ('--help', '-h')
+
+
 def main():
-    if '--selftest' in sys.argv:
+    unknown = [a for a in sys.argv[1:] if a not in KNOWN_FLAGS]
+    if unknown:
+        print('check-plan: неизвестный ключ %s' % ' '.join(unknown))
+        print('известные ключи: %s' % ' '.join(KNOWN_FLAGS))
+        return 2
+    if '--help' in sys.argv or '-h' in sys.argv:
+        print('прогон: python3 tools/check-plan.py')
+        print('селф-тест чувствительности: --selftest (псевдоним --expect-fail)')
+        return 0
+    if any(f in sys.argv for f in SELFTEST_FLAGS):
         return selftest()
     problems, items = check()
     done = [it['id'] for it in items
