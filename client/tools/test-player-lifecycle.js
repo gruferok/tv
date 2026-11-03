@@ -353,6 +353,53 @@ function run() {
       });
     });
   }).then(function () {
+    /* 7. Повтор ВЫТЕСНЕННОЙ перемотки не должен откатывать более новую
+       (retryable-кейс, а не только последний таймер): старый seek(target=30)
+       ещё имеет попытки, новый seek(target=40) уже завершился — сработавший
+       повтор старой перемотки не вправе ни дёргать setCurrentTime(30000),
+       ни затирать ожидание/состояние новой (ревью Arena-7169, 2026-11-03). */
+    reset();
+    player.start(SRC_A, {}).catch(function () {});
+    return tick();
+  }).then(function () {
+    respondPlay(0, 's_retry');
+    return tick();
+  }).then(function () {
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick();
+  }).then(function () {
+    if (listener && listener.oncurrentplaytime) { listener.oncurrentplaytime(1000); }
+    var firstDone = null;
+    var first = player.seek(30);
+    first.then(function (ok) { firstDone = ok; });
+    first.catch(function () {});
+    var idxA1 = timers.length - 1;      /* таймер попытки 1 старой перемотки */
+    var t1 = timers.splice(idxA1, 1)[0];
+    if (t1) { t1[1](); }                /* попытка 1 «выгорает» → retry (попытка 2) */
+    return tick().then(function () {
+      var idxA2 = timers.length - 1;    /* таймер попытки 2 (ещё retryable) */
+      var secondDone = null;
+      var second = player.seek(40);
+      second.then(function (ok) { secondDone = ok; });
+      second.catch(function () {});
+      return tick().then(function () {
+        if (listener && listener.oncurrentplaytime) { listener.oncurrentplaytime(40000); }
+        return tick().then(function () {
+          check('новая перемотка завершилась по событию времени', secondDone === true, String(secondDone));
+          var mark = calls.length;
+          var t2 = timers.splice(idxA2, 1)[0];
+          if (t2) { t2[1](); }          /* срабатывает ПОВТОР старой перемотки */
+          return tick().then(function () {
+            var since = calls.slice(mark);
+            check('повтор вытесненной перемотки не откатывает время',
+              since.indexOf('setCurrentTime 30000') < 0, since.join(','));
+            check('вытесненная перемотка вернула false', firstDone === false, String(firstDone));
+            check('состояние осталось от новой перемотки', player.state() === 'playing', player.state());
+          });
+        });
+      });
+    });
+  }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
   });
 }
