@@ -731,26 +731,31 @@
       tries += 1;
       return new Promise(function (resolve) {
         var done = false;
-        seekWaiter = function (pos) {
+        /* Ожидание запоминается локально: глобальный seekWaiter мог уже
+           перейти к НОВОЙ перемотке, и старое продолжение не вправе его
+           обнулять — иначе первое событие времени новой перемотки теряется,
+           и она тратит лишний повтор (C13, 2026-10-31). */
+        var waiter = function (pos) {
           if (done) { return; }
           if (Math.abs(pos - target) <= 2) {
             done = true;
-            seekWaiter = null;
+            if (seekWaiter === waiter) { seekWaiter = null; }
             position = pos;
             resolve(true);
           }
         };
+        seekWaiter = waiter;
         try {
           webapis.avplay.setCurrentTime(Math.floor(target * 1000));
         } catch (e) {
-          seekWaiter = null;
+          if (seekWaiter === waiter) { seekWaiter = null; }
           resolve(false);
           return;
         }
         window.setTimeout(function () {
           if (done) { return; }
           done = true;
-          seekWaiter = null;
+          if (seekWaiter === waiter) { seekWaiter = null; }
           if (tries < SEEK_TRIES && generationCurrent(gen)) {
             resolve(attempt());
           } else {

@@ -311,6 +311,48 @@ function run() {
     check('поздние buffering-события не воскрешают состояние',
       player.state() === 'idle', player.state());
   }).then(function () {
+    /* 6. Исчерпавший попытки СТАРЫЙ таймер не должен обнулять ожидание НОВОЙ
+       перемотки: иначе первое событие времени новой перемотки теряется. */
+    player.start(SRC_A, {}).catch(function () {});
+    return tick();
+  }).then(function () {
+    respondPlay(playResponders.length - 1, 's_two_seek');
+    return tick();
+  }).then(function () {
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick();
+  }).then(function () {
+    var first = player.seek(20);
+    first.catch(function () {});
+    return tick().then(function () {
+      /* две первые попытки «выгорают» по таймеру: остаётся третья (последняя). */
+      var t1 = timers.splice(timers.length - 1, 1)[0];
+      if (t1) { t1[1](); }
+      return tick().then(function () {
+        var t2 = timers.splice(timers.length - 1, 1)[0];
+        if (t2) { t2[1](); }
+        return tick().then(function () {
+          var idxLast = timers.length - 1;   /* таймер третьей (последней) попытки */
+          var secondDone = false;
+          var second = player.seek(10);
+          second.then(function () { secondDone = true; });
+          second.catch(function () {});
+          return tick().then(function () {
+            /* Срабатывает последняя попытка ПЕРВОЙ перемотки — та, что уже не повторяется. */
+            var last = timers.splice(idxLast, 1)[0];
+            if (last) { last[1](); }
+            return tick().then(function () {
+              if (listener && listener.oncurrentplaytime) { listener.oncurrentplaytime(10200); }
+              return tick().then(function () {
+                check('событие времени завершает новую перемотку, хотя старая уже исчерпала попытки',
+                      secondDone === true, String(secondDone));
+              });
+            });
+          });
+        });
+      });
+    });
+  }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
   });
 }

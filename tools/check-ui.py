@@ -16,7 +16,7 @@
 источник правды по токенам).
 
 Прогон: python3 tools/check-ui.py
-Селф-тест: python3 tools/check-ui.py --selftest
+Селф-тест: python3 tools/check-ui.py --selftest (псевдоним --expect-fail)
 """
 import io
 import os
@@ -476,8 +476,21 @@ def selftest():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+SELFTEST_FLAGS = ('--selftest', '--expect-fail')
+KNOWN_FLAGS = SELFTEST_FLAGS + ('--help', '-h')
+
+
 def main():
-    if '--selftest' in sys.argv:
+    unknown = [a for a in sys.argv[1:] if a not in KNOWN_FLAGS]
+    if unknown:
+        print('check-ui: неизвестный ключ ' + ' '.join(unknown))
+        print('известные ключи: ' + ' '.join(KNOWN_FLAGS))
+        return 2
+    if '--help' in sys.argv or '-h' in sys.argv:
+        print('прогон: python3 tools/check-ui.py')
+        print('селф-тест чувствительности: --selftest (псевдоним --expect-fail)')
+        return 0
+    if any(f in sys.argv for f in SELFTEST_FLAGS):
         return selftest()
     problems = []
     if os.path.exists(WEB_CSS):
