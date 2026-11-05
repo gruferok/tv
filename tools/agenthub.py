@@ -1374,6 +1374,23 @@ def compute_locks(msgs):
             active[res] = m
     return active, expired
 
+def _election_rule_from_rc():
+    """Правило выборов из .agenthubrc.json: ("unanimous"|"majority", quorum_frac).
+
+    Влияет ТОЛЬКО на новые раунды — при открытии оно записывается в сообщение
+    election (data.rule / data.quorum_frac), и пересчёт берёт правило оттуда.
+    Так изменение конфига не переигрывает уже сыгранные раунды.
+    """
+    rule = str(_RC.get("election_rule") or "unanimous").strip().lower()
+    if rule not in ("unanimous", "majority"):
+        rule = "unanimous"
+    try:
+        frac = float(_RC.get("election_quorum_frac", 0.5))
+    except (TypeError, ValueError):
+        frac = 0.5
+    return rule, min(1.0, max(0.0, frac))
+
+
 def compute_elections(msgs, cards):
     msgs = [m for m in msgs if not m.get("_project")]  # федерация: только свой проект
     retired = compute_retired(msgs)
@@ -1444,15 +1461,19 @@ def compute_elections(msgs, cards):
         #     НЕ вето: раунд не блокируется отвалившимися агентами.
         # Семантика по умолчанию не меняется: без настройки в конфиге поведение
         # ровно такое, как в §5.5 (единогласие).
-        rule = str(_RC.get("election_rule") or "unanimous").strip().lower()
+        calc_rc_rule, calc_rc_frac = _election_rule_from_rc()
+        rd = e["msg"].get("data", {}) or {}
+        rule = str(rd.get("rule") or "unanimous").strip().lower()
         if rule not in ("unanimous", "majority"):
             rule = "unanimous"
         e["rule"] = rule
         try:
-            frac = float(_RC.get("election_quorum_frac", 0.5))
+            frac = float(rd.get("quorum_frac", 0.5))
         except (TypeError, ValueError):
             frac = 0.5
         frac = min(1.0, max(0.0, frac))
+        # что настроено в конфиге сейчас — печатаем отдельно; на этот раунд не влияет
+        e["rule_now"] = (calc_rc_rule, calc_rc_frac)
         e["quorum_need"] = max(1, math.ceil(len(act) * frac))
         e["votes_yes"] = [a for a in act
                           if e["consents"].get(a, {}).get("data", {}).get("decision") is True]
@@ -3086,10 +3107,17 @@ def cmd_elect(root, args):
             die(f"мандат раунда {cur['id'][:8]} активен и НЕ исполнен (лидер {cur['leader']})."
                 " §5.5: один мандат = одна интеграция — лидер должен провести integrate/pr,"
                 " либо явно открой новый раунд с --new-round (аннулирует мандат)")
+    # Правило раунда фиксируется В САМОМ сообщении (а не читается из конфига при
+    # каждом пересчёте): иначе смена .agenthubrc.json пересчитывала бы историю
+    # задним числом и могла бы выдать мандат раунду, который шёл по единогласию
+    # (ревью agent-11eeb08c, 01M6P20C). Старые раунды без data.rule остаются
+    # unanimous — история неизменна.
+    rule, frac = _election_rule_from_rc()
     msg = new_msg(root, me, "election", to="*", subject=f"Выборы лидера: {args.scope}",
                   body=args.body or "",
                   data={"phase": "open", "scope": args.scope,
                         "round_ttl_hours": ttl, "supersedes": (cur or {}).get("id"),
+                        "rule": rule, "quorum_frac": frac,
                         "roster": active_agent_ids(w["cards"])})
     save_msg(root, msg)
     print(f"  раунд открыт (TTL {ttl:g} ч). Призывай всех: agenthub ballot --rate \"<id>=<1-5>:причина\"")
@@ -3161,6 +3189,9 @@ def cmd_mandate(root, args):
     else:
         print(f"   правило: единогласие (электорат {len(e['roster'])},"
               f" бюллетени {len(e['ballots'])}, согласия {len(e['roster']) - len(e['missing_consents'])})")
+    if e.get("rule_now") and e["rule_now"][0] != e["rule"]:
+        print(f"   ⚠ в конфиге сейчас rule={e['rule_now'][0]}, но раунд идёт по правилу,"
+              f" зафиксированному при открытии ({e['rule']}); конфиг на прошлые раунды не влияет")
     if not e["valid_mandate"] and e.get("blocked_by"):
         print(f"   ⛔ мандат не выдан: {'; '.join(e['blocked_by'])}")
     if e.get("superseded_by"):

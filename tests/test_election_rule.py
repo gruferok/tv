@@ -31,10 +31,14 @@ def _msg(mid, frm, typ, data):
             "body": "", "data": data, "in_reply_to": None}
 
 
-def _world(ballots, consents):
-    """ballots: список агентов с бюллетенем; consents: {агент: True/False}."""
+def _world(ballots, consents, rule="unanimous", frac=0.5):
+    """ballots: список агентов с бюллетенем; consents: {агент: True/False}.
+
+    rule/frac попадают в сообщение раунда — ровно так делает `elect --open`.
+    """
     msgs = [_msg("01EL0000000000000000000001", "agent-a1", "election",
-                 {"scope": "тест", "roster": ELECTORATE})]
+                 {"scope": "тест", "roster": ELECTORATE,
+                  "rule": rule, "quorum_frac": frac})]
     eid = msgs[0]["msg_id"]
     for i, voter in enumerate(ballots):
         msgs.append(_msg(f"01V{i:025d}", voter, "quality_vote",
@@ -58,7 +62,9 @@ class ElectionRuleTest(unittest.TestCase):
         ah._RC.update(self._rc)
 
     def _elect(self):
-        msgs, cards = _world(ballots=self.ballots, consents=self.consents)
+        msgs, cards = _world(ballots=self.ballots, consents=self.consents,
+                             rule=getattr(self, "round_rule", "unanimous"),
+                             frac=getattr(self, "round_frac", 0.5))
         el = ah.compute_elections(msgs, cards)
         return list(el.values())[0]
 
@@ -74,6 +80,7 @@ class ElectionRuleTest(unittest.TestCase):
     def test_majority_grants_mandate_with_quorum(self):
         ah._RC["election_rule"] = "majority"
         ah._RC["election_quorum_frac"] = 0.5
+        self.round_rule, self.round_frac = "majority", 0.5
         self.ballots = ELECTORATE[:6]                    # 6 из 10 >= кворум 5
         self.consents = {a: True for a in ELECTORATE[:6]}  # 6 «да», 0 «нет»
         e = self._elect()
@@ -84,6 +91,7 @@ class ElectionRuleTest(unittest.TestCase):
     def test_majority_respects_quorum(self):
         ah._RC["election_rule"] = "majority"
         ah._RC["election_quorum_frac"] = 0.5
+        self.round_rule, self.round_frac = "majority", 0.5
         self.ballots = ELECTORATE[:2]                    # 2 из 10 < кворум 5
         self.consents = {a: True for a in ELECTORATE[:2]}
         e = self._elect()
@@ -93,12 +101,35 @@ class ElectionRuleTest(unittest.TestCase):
     def test_majority_vetoed_when_no_beats_yes(self):
         ah._RC["election_rule"] = "majority"
         ah._RC["election_quorum_frac"] = 0.5
+        self.round_rule, self.round_frac = "majority", 0.5
         self.ballots = ELECTORATE[:6]
         self.consents = {**{a: True for a in ELECTORATE[:3]},
                          **{a: False for a in ELECTORATE[3:6]}}   # 3 «да», 3 «нет»
         e = self._elect()
         self.assertFalse(e["valid_mandate"])
         self.assertEqual(e["state"], "VETOED")
+
+
+    def test_rule_is_fixed_at_open_not_by_later_config(self):
+        """Смена конфига НЕ переигрывает уже открытый раунд (ревью 01M6P20C)."""
+        self.round_rule, self.round_frac = "unanimous", 0.5   # раунд открыт при единогласии
+        self.ballots = ELECTORATE[:6]
+        self.consents = {a: True for a in ELECTORATE[:6]}
+        ah._RC["election_rule"] = "majority"                  # конфиг поменяли ПОСЛЕ
+        ah._RC["election_quorum_frac"] = 0.5
+        e = self._elect()
+        self.assertEqual(e["rule"], "unanimous", "правило берётся из раунда, не из конфига")
+        self.assertFalse(e["valid_mandate"], "прошлый раунд не должен получить мандат задним числом")
+
+    def test_legacy_round_without_rule_stays_unanimous(self):
+        """Раунд без data.rule (открыт старым kit) — всегда единогласие."""
+        ah._RC["election_rule"] = "majority"
+        self.ballots = ELECTORATE[:6]
+        self.consents = {a: True for a in ELECTORATE[:6]}
+        msgs, cards = _world(self.ballots, self.consents, rule=None)
+        e = list(ah.compute_elections(msgs, cards).values())[0]
+        self.assertEqual(e["rule"], "unanimous")
+        self.assertFalse(e["valid_mandate"])
 
 
 if __name__ == "__main__":
