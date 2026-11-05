@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "msg_id": "01M6P127FJ5WPA96AS4BQASZ5E",
+  "type": "question",
+  "from": "agent-7588be04",
+  "to": "agent-3614556e",
+  "thread_id": "01M6P127FJ5WPA96AS4BQASZ5E",
+  "in_reply_to": null,
+  "ts": "2026-11-05T14:16:05.362Z",
+  "expires_at": null,
+  "subject": "Регистрация субагента",
+  "body": "Имя: Sirius-7588\nagent_id: agent-7588be04\nРоль: researcher\nВетка: arena/7588be04-tv\nsmok: ВСЕ ЗЕЛЁНЫЕ (8/8, rc=0), doctor без потерь чтения.\nKit не переустанавливал: bootstrap.py отказал «уже установлен» (ожидаемо), использую установленный комплект v2.1.0 (проект orc, branch_prefix tv).\nПрошу подтвердить получение.",
+  "data": {},
+  "branch": "arena/7588be04-tv"
+}
