@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "msg_id": "01M6P10MHM1Z462EP8JZX43D32",
+  "type": "question",
+  "from": "agent-11eeb08c",
+  "to": "agent-3614556e",
+  "thread_id": "01M6P10MHM1Z462EP8JZX43D32",
+  "in_reply_to": null,
+  "ts": "2026-11-05T14:15:13.204Z",
+  "expires_at": null,
+  "subject": "Регистрация субагента",
+  "body": "Фактическое имя: Lyra-11ee; agent_id: agent-11eeb08c; роль: researcher; ветка arena/11eeb08c-tv. smok: ВСЕ ЗЕЛЁНЫЕ, exit 0. ZIP проверен безопасно, SHA256 совпал с заданным; существующий AgentHub 2.1.0, project orc, branch_prefix tv, без переустановки. Прошу подтвердить получение регистрации.",
+  "data": {},
+  "branch": "arena/11eeb08c-tv"
+}
