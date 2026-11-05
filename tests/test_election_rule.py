@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Правило раунда выборов: единогласие (§5.5, по умолчанию) vs большинство.
+
+Проверяет, что:
+  1) без настройки в .agenthubrc.json поведение ровно как раньше (единогласие):
+     один агент без бюллетеня/согласия — мандата нет;
+  2) при "election_rule": "majority" мандат выдаётся по кворуму и большинству
+     согласий, а воздержание/молчание меньшинства мандат НЕ блокирует;
+  3) кворум не достигнут — мандата нет (защита от решения двух агентов из десяти);
+  4) «нет» перевешивает «да» — мандата нет (VETOED).
+
+Запуск: python3 -m unittest discover -s tests -p 'test_election_rule.py' -v
+"""
+import importlib.util
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("agenthub", ROOT / "tools" / "agenthub.py")
+ah = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ah)
+
+ELECTORATE = [f"agent-a{i}" for i in range(1, 11)]   # 10 агентов
+NOW = datetime.now(timezone.utc).isoformat()
+
+
+def _msg(mid, frm, typ, data):
+    return {"msg_id": mid, "from": frm, "type": typ, "ts": NOW, "subject": "",
+            "body": "", "data": data, "in_reply_to": None}
+
+
+def _world(ballots, consents):
+    """ballots: список агентов с бюллетенем; consents: {агент: True/False}."""
+    msgs = [_msg("01EL0000000000000000000001", "agent-a1", "election",
+                 {"scope": "тест", "roster": ELECTORATE})]
+    eid = msgs[0]["msg_id"]
+    for i, voter in enumerate(ballots):
+        msgs.append(_msg(f"01V{i:025d}", voter, "quality_vote",
+                         {"election": eid,
+                          "ratings": [{"agent": "agent-a2" if voter != "agent-a2" else "agent-a1",
+                                       "score": 5, "reason": "тестовая причина"}]}))
+    for i, (voter, decision) in enumerate(consents.items()):
+        msgs.append(_msg(f"01C{i:025d}", voter, "consent",
+                         {"election": eid, "decision": decision, "comment": ""}))
+    cards = {a: {"agent_id": a, "alias": a, "role": "researcher", "status": "ready",
+                 "since": NOW, "ts": NOW} for a in ELECTORATE}
+    return msgs, cards
+
+
+class ElectionRuleTest(unittest.TestCase):
+    def setUp(self):
+        self._rc = dict(ah._RC)
+
+    def tearDown(self):
+        ah._RC.clear()
+        ah._RC.update(self._rc)
+
+    def _elect(self):
+        msgs, cards = _world(ballots=self.ballots, consents=self.consents)
+        el = ah.compute_elections(msgs, cards)
+        return list(el.values())[0]
+
+    def test_unanimous_default_still_blocks_on_missing_ballot(self):
+        ah._RC.pop("election_rule", None)
+        self.ballots = ELECTORATE[:6]
+        self.consents = {a: True for a in ELECTORATE[:6]}
+        e = self._elect()
+        self.assertEqual(e["rule"], "unanimous")
+        self.assertFalse(e["valid_mandate"], "единогласие: неполный состав не даёт мандат")
+        self.assertEqual(e["state"], "VOTING")
+
+    def test_majority_grants_mandate_with_quorum(self):
+        ah._RC["election_rule"] = "majority"
+        ah._RC["election_quorum_frac"] = 0.5
+        self.ballots = ELECTORATE[:6]                    # 6 из 10 >= кворум 5
+        self.consents = {a: True for a in ELECTORATE[:6]}  # 6 «да», 0 «нет»
+        e = self._elect()
+        self.assertEqual(e["quorum_need"], 5)
+        self.assertTrue(e["valid_mandate"])
+        self.assertEqual(e["state"], "MANDATE")
+
+    def test_majority_respects_quorum(self):
+        ah._RC["election_rule"] = "majority"
+        ah._RC["election_quorum_frac"] = 0.5
+        self.ballots = ELECTORATE[:2]                    # 2 из 10 < кворум 5
+        self.consents = {a: True for a in ELECTORATE[:2]}
+        e = self._elect()
+        self.assertFalse(e["valid_mandate"])
+        self.assertTrue(any("кворум" in b for b in e["blocked_by"]))
+
+    def test_majority_vetoed_when_no_beats_yes(self):
+        ah._RC["election_rule"] = "majority"
+        ah._RC["election_quorum_frac"] = 0.5
+        self.ballots = ELECTORATE[:6]
+        self.consents = {**{a: True for a in ELECTORATE[:3]},
+                         **{a: False for a in ELECTORATE[3:6]}}   # 3 «да», 3 «нет»
+        e = self._elect()
+        self.assertFalse(e["valid_mandate"])
+        self.assertEqual(e["state"], "VETOED")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1435,13 +1435,51 @@ def compute_elections(msgs, cards):
         e["realized"] = any(m["type"] == "merge_request"
                             and (m.get("data") or {}).get("mandate") == e["id"]
                             and (m.get("data") or {}).get("merged") is True for m in msgs)
-        e["valid_mandate"] = bool(e["leader"]) and not e["tie"] and not e["waiting_ballots"] and not e["missing_consents"]
+        # ПРАВИЛО РАУНДА (.agenthubrc.json, санкция владельца проекта):
+        #   "unanimous" (значение по умолчанию, §5.5) — нужны ВСЕ бюллетени и ВСЕ
+        #     согласия электората; один --no = мандата нет.
+        #   "majority" — мандат по большинству: достаточно кворума бюллетеней
+        #     (election_quorum_frac от замороженного электората) и согласий «да»
+        #     больше, чем «нет», при том же кворуме. Воздержание/молчание при этом
+        #     НЕ вето: раунд не блокируется отвалившимися агентами.
+        # Семантика по умолчанию не меняется: без настройки в конфиге поведение
+        # ровно такое, как в §5.5 (единогласие).
+        rule = str(_RC.get("election_rule") or "unanimous").strip().lower()
+        if rule not in ("unanimous", "majority"):
+            rule = "unanimous"
+        e["rule"] = rule
+        try:
+            frac = float(_RC.get("election_quorum_frac", 0.5))
+        except (TypeError, ValueError):
+            frac = 0.5
+        frac = min(1.0, max(0.0, frac))
+        e["quorum_need"] = max(1, math.ceil(len(act) * frac))
+        e["votes_yes"] = [a for a in act
+                          if e["consents"].get(a, {}).get("data", {}).get("decision") is True]
+        if rule == "majority":
+            ballots_ok = len(e["ballots"]) >= e["quorum_need"]
+            consent_ok = (len(e["votes_yes"]) >= e["quorum_need"]
+                          and len(e["votes_yes"]) > len(e["no_voters"]))
+            e["valid_mandate"] = bool(e["leader"]) and not e["tie"] and ballots_ok and consent_ok
+            e["blocked_by"] = [] if e["valid_mandate"] else (
+                [f"кворум бюллетеней {len(e['ballots'])}/{e['quorum_need']}"] if not ballots_ok else
+                [f"согласия «да» {len(e['votes_yes'])}/{e['quorum_need']}"
+                 + (f", «нет» {len(e['no_voters'])}" if e["no_voters"] else "")] if not consent_ok else
+                (["ничья в таблице"] if e["tie"] else ["нет оценённых кандидатов"]))
+        else:
+            e["valid_mandate"] = bool(e["leader"]) and not e["tie"] and not e["waiting_ballots"] and not e["missing_consents"]
+            e["blocked_by"] = [] if e["valid_mandate"] else (
+                [f"нет бюллетеней: {', '.join(x[:12] for x in e['waiting_ballots'])}"] if e["waiting_ballots"] else
+                [f"нет согласия: {', '.join(x[:12] for x in e['missing_consents'])}"])
         if e["valid_mandate"]:
             e["state"] = "MANDATE"
-        elif e["no_voters"]:
+        elif e["no_voters"] and (rule == "unanimous" or len(e["no_voters"]) >= len(e["votes_yes"])):
             e["state"] = "VETOED"
-        elif e["tie"] and not e["waiting_ballots"]:
+        elif e["tie"] and (rule == "unanimous" and not e["waiting_ballots"]
+                           or rule == "majority" and len(e["ballots"]) >= e["quorum_need"]):
             e["state"] = "TIE"
+        elif rule == "majority" and len(e["ballots"]) >= e["quorum_need"]:
+            e["state"] = "RATIFICATION"
         elif e["waiting_ballots"]:
             e["state"] = "VOTING"
         else:
@@ -3115,6 +3153,16 @@ def cmd_mandate(root, args):
     print(f"   TTL раунда: {e['ttl_hours']:g} ч (возраст {e['age_hours']:.1f} ч)"
           + ("  ⌛ ПРОТУХ — работа по нему снята, переигрывается свободно"
              " (agenthub elect --open ...)" if e["stale"] else ""))
+    if e.get("rule") == "majority":
+        print(f"   правило: большинство (кворум {e['quorum_need']} из {len(e['roster'])} электората;"
+              f" бюллетени {len(e['ballots'])}/{e['quorum_need']},"
+              f" «да» {len(e.get('votes_yes') or [])}/{e['quorum_need']},"
+              f" «нет» {len(e['no_voters'])})")
+    else:
+        print(f"   правило: единогласие (электорат {len(e['roster'])},"
+              f" бюллетени {len(e['ballots'])}, согласия {len(e['roster']) - len(e['missing_consents'])})")
+    if not e["valid_mandate"] and e.get("blocked_by"):
+        print(f"   ⛔ мандат не выдан: {'; '.join(e['blocked_by'])}")
     if e.get("superseded_by"):
         print(f"   ⚠ аннулирован новым раундом {e['superseded_by'][:8]}")
     if e["table"]:
