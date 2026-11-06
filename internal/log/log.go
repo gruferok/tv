@@ -370,7 +370,12 @@ func Redact(key string, v any) any {
 // `-` разрешён ТОЛЬКО внутри имени «x-api-key»: как разделитель он делал бы
 // секретами любые имена с дефисным хвостом (anti-token=, my-key=, no-token=),
 // то есть прятал бы полезные поля (находка 52660cff, ревью 01M6Q5xx).
-var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|(?:x[-_])?api[-_]?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#,;]+)`)
+// Значение НЕ ограничено символами «;» и «,» (ревью 01M6Q57R, п. про query):
+// по контракту 01M6Q4C8 ключ может содержать эти символы, и обрезка по ним
+// оставляла бы часть секрета в логе — тот же класс утечки, что закрыт для
+// формы «authorization=». Границей значения остаются только разделители
+// запроса/текста: «&», пробел, «#», кавычки.
+var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|(?:x[-_])?api[-_]?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#]*)`)
 
 // secretHeaderRe находит HTTP-заголовки с секретом и их значение целиком:
 // «Authorization: Bearer eyJ…», «Proxy-Authorization: Basic …», «X-Api-Key: …»,
@@ -415,7 +420,10 @@ var secretFieldRe = regexp.MustCompile(`(?i)(["']?(?:(?:proxy-)?authorization|x-
 // secretAssignAuthRe — креденшел в форме «authorization=…» / «x-api-key=…»
 // (так печатают ошибки HTTP-клиенты и часть логгеров). Значение забирается до
 // конца строки вместе со схемой, чтобы Digest и составные ключи не утекали.
-var secretAssignAuthRe = regexp.MustCompile(`(?i)((^|[?&;\s])((?:x[-_])?(?:proxy[-_])?api[-_]?key|authorization)=(Bearer[ \t]+|Basic[ \t]+|Digest[ \t]+)?)([^\r\n]*)`)
+// proxy-префикс и cookie включены, чтобы «=»-форма не расходилась с двоеточием
+// (ревью 01M6Q57R, пп. 1–2): «Proxy-Authorization=Bearer …», «proxy-authorization=…»,
+// «Cookie=session=…», «Set-Cookie=sid=…» раньше оставались открытыми.
+var secretAssignAuthRe = regexp.MustCompile(`(?i)((^|[?&;\s])((?:x[-_])?(?:proxy[-_])?api[-_]?key|(?:proxy[-_])?authorization|cookie|set-cookie)=(Bearer[ \t]+|Basic[ \t]+|Digest[ \t]+)?)([^\r\n]*)`)
 
 // alreadyMaskedRe — значение уже замаскировано (повторный проход не должен
 // превращать «***» в «*****» или менять форму результата).
@@ -491,14 +499,30 @@ func RedactText(s string) string {
 		if sub == nil {
 			return m
 		}
+		// Пустое значение — не секрет (ревью 01M6Q57R, п. 3): формы с двоеточием
+		// так и ведут себя, а «authorization=» превращалось в «authorization=***».
+		if strings.TrimSpace(sub[5]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[5])) {
+			return m
+		}
 		// Всё после «имя=» скрывается целиком, включая схему: Digest-параметры
 		// (username/nonce/response) тоже часть креденшела, а не отдельная метка.
 		return sub[1][:len(sub[1])-len(sub[4])] + "***"
 	})
-	// Остальные query-формы (?token=, &key=, secret=) — как раньше: значение
-	// ограничено разделителями запроса, потому что это значения параметров,
-	// а не креденшелы (ревью 01M6Q52R, A — ограничение зафиксировано явно).
-	return secretParamRe.ReplaceAllString(out, "${1}${2}=***")
+	// Остальные query-формы (?token=, &key=, secret=). Значение ограничено
+	// разделителями запроса («&», пробел, «#», кавычки), но НЕ «;» и «,»: по
+	// контракту 01M6Q4C8 ключ может их содержать, и обрезка по ним оставляла бы
+	// хвост секрета в логе (ревью 01M6Q57R). Пустое и уже замаскированное
+	// значение не трогаем — как в остальных формах.
+	return secretParamRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := secretParamRe.FindStringSubmatch(m)
+		if sub == nil {
+			return m
+		}
+		if strings.TrimSpace(sub[4]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[4])) {
+			return m
+		}
+		return sub[1] + sub[2] + "=***"
+	})
 }
 
 // RedactJSON проходит по JSON-объекту и маскирует секретные поля (для debug/bundle).

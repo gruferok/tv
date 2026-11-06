@@ -160,10 +160,12 @@ func TestRedactTextKeepsHarmlessFields(t *testing.T) {
 		{`authorization=Digest username="u", realm="r", response="deadbeef"`, "authorization=***"},
 		{"X-Api-Key=abc;def,ghi", "X-Api-Key=***"},
 		{"authorization=Bearer eyJhbGciOiJIUzI1NiJ9.X", "authorization=***"},
-		// ОГРАНИЧЕНИЕ КОНТРАКТА (ревью 01M6Q52R, A): для остальных query-параметров
-		// значение ограничено разделителями запроса — это значения параметров,
-		// а не креденшелы. Поведение зафиксировано тестом, а не «как получилось».
-		{"?token=abc;def,ghi", "?token=***;def,ghi"},
+		// Ревью 01M6Q57R: для query-значения разделителями остаются только «&»,
+		// пробел, «#» и кавычки. «;» и «,» — часть значения, потому что по
+		// контракту 01M6Q4C8 ключ может их содержать; обрезка по ним оставляла
+		// хвост секрета в логе.
+		{"?token=abc;def,ghi", "?token=***"},
+		{"?token=abc;def,ghi&keep=ok", "?token=***&keep=ok"},
 		{"?token=abc&x=1", "?token=***&x=1"},
 	} {
 		if got := RedactText(c.in); got != c.want {
@@ -185,6 +187,12 @@ func TestRedactTextKeepsHarmlessFields(t *testing.T) {
 		// форма с «=» вместо «:» для X-Api-Key (ревью 01M6Q463, п.2)
 		{"X-Api-Key=abc", "X-Api-Key=***"},
 		{"?x-api-key=abc", "?x-api-key=***"},
+		// Ревью 01M6Q57R, пп. 1–2: «=»-форма не должна расходиться с двоеточием.
+		// Раньше эти строки уходили в лог открытым текстом.
+		{"Proxy-Authorization=Bearer LEAK", "Proxy-Authorization=***"},
+		{"proxy-authorization=Basic LEAK", "proxy-authorization=***"},
+		{"Cookie=session=LEAK", "Cookie=***"},
+		{"Set-Cookie=sid=LEAK", "Set-Cookie=***"},
 	} {
 		if got := RedactText(c.in); got != c.want {
 			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
@@ -330,6 +338,9 @@ func TestRedactTextKeepsNonSecretsAndIsIdempotent(t *testing.T) {
 		{"мойauthorization: x", "мойauthorization: x"},   // имя приклеено к слову
 		{"Authorization:", "Authorization:"},             // значение пустое
 		{"Cookie: ", "Cookie: "},
+		{"authorization=", "authorization="},               // пустое значение в «=»-форме
+		{"authorization=Bearer ", "authorization=Bearer "}, // схема без значения
+		{"Cookie= ", "Cookie= "},
 		{"Content-Type: application/json", "Content-Type: application/json"},
 	}
 	for _, c := range cases {
