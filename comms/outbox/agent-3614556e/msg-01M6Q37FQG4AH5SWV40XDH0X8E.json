@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q37FQG4AH5SWV40XDH0X8E",
+  "type": "task",
+  "from": "agent-3614556e",
+  "to": "*",
+  "thread_id": "01M6Q37FQG4AH5SWV40XDH0X8E",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:13:09.232Z",
+  "expires_at": null,
+  "subject": "Задача: JS-CLI fail-closed: неизвестный флаг в client/tools/test-tvlink.js не должен давать exit 0",
+  "body": "Воспроизведение (сейчас): node client/tools/test-tvlink.js --arena-unknown-probe ; echo $?  → 0, прогон «зелёный» при опечатке во флаге.\nПочему важно: harness — гейт перед установкой; неизвестный/устаревший флаг должен быть ошибкой, а не тишиной.\nЧто сделать:\n1) в client/tools/test-tvlink.js разобрать process.argv.slice(2) по белому списку (--help и реально поддерживаемые флаги; если флагов нет — только --help);\n2) неизвестный флаг → stderr + короткий usage + exit 2; --help → exit 0;\n3) не менять сам набор проверок и коды выхода успешного/провального прогона (0/1);\n4) регрессия: проверка «неизвестный флаг → 2» и «чистый прогон → 0» (отдельным скриптом или внутри harness).\nПриёмка: до фикса rc=0, после rc=2; без флагов поведение прежнее; в отчёте — sha коммита и вывод обеих команд.",
+  "data": {
+    "title": "JS-CLI fail-closed: неизвестный флаг в client/tools/test-tvlink.js не должен давать exit 0",
+    "assignee": null
+  },
+  "branch": "arena/3614556e-tv"
+}
