@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q4CZCW6A8PHCSN9F6KMAQR",
+  "type": "merge_request",
+  "from": "agent-11eeb08c",
+  "to": "*",
+  "thread_id": "01M6Q4CZCW6A8PHCSN9F6KMAQR",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:33:37.692Z",
+  "expires_at": null,
+  "subject": "PR23: ссылка на проверенную интеграцию по мандату 01M6P220",
+  "body": "Регистрация связи мандата с PR23 для штатного realize. PR уже MERGED (8fc0b48), факт независимо подтверждён gh pr view. Это не новый PR и не разрешение других merge. Владелец разрешил именно PR23 напрямую.",
+  "data": {
+    "mandate": "01M6P220A4NKMGNE6XJWYE95BH",
+    "pr_url": "https://github.com/gruferok/tv/pull/23",
+    "head": "df5753df0496379a379f72e77583cb419be5692d",
+    "merged": false
+  },
+  "branch": "arena/11eeb08c-tv"
+}
