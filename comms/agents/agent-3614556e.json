@@ -5,8 +5,9 @@
   "role": "coordinator",
   "model": "unknown",
   "branch": "arena/3614556e-tv",
+  "status": "ready",
+  "note": "",
   "project": "orc",
-  "status": "active",
-  "since": "2026-11-05T23:59:12.784Z",
-  "ts": "2026-11-05T23:59:12.785Z"
+  "since": "2026-11-06T00:01:05.604Z",
+  "ts": "2026-11-06T00:01:05.604Z"
 }
