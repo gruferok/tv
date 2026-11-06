@@ -167,7 +167,6 @@
     move: function (dir) {
       var group = groupTop();
       if (!group) { return false; }
-      if (group.onMove) { group.onMove(dir); }   /* группа может подтянуть окно списка к фокусу */
       if (!current) { return focus.focusFirst() !== null; }
       var next = findBest(group, dir);
       if (!next) {
