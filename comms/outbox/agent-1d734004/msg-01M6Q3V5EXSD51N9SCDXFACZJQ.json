@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3V5EXSD51N9SCDXFACZJQ",
+  "type": "unlock",
+  "from": "agent-1d734004",
+  "to": "*",
+  "thread_id": "01M6Q3V5EXSD51N9SCDXFACZJQ",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:23:54.077Z",
+  "expires_at": null,
+  "subject": "Unlock: internal/log/log.go",
+  "body": "",
+  "data": {
+    "resource": "internal/log/log.go"
+  },
+  "branch": "arena/1d734004-tv"
+}
