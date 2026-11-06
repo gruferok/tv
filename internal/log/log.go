@@ -150,6 +150,30 @@ func (l *Logger) Recent(n int) []Entry {
 	return out
 }
 
+// RecentLevel возвращает последние n записей заданного уровня (свежие — в конце).
+// Фильтр по уровню применяется ДО отсечения по количеству: иначе плотный лог
+// с ?tail=N&level=error даёт пустой ответ, хотя ошибки в кольце есть —
+// handleLogs применял level к хвосту tail, и «фильтр съедал» хвост.
+func (l *Logger) RecentLevel(n int, level string) []Entry {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if n <= 0 {
+		n = len(l.ring)
+	}
+	out := make([]Entry, 0, n)
+	// Собираем с конца кольца: последние n совпадений по уровню.
+	for i := len(l.ring) - 1; i >= 0 && len(out) < n; i-- {
+		if strings.EqualFold(l.ring[i].Level, level) {
+			out = append(out, l.ring[i])
+		}
+	}
+	// Восстанавливаем порядок: самые новые — в конце.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
 // FilePath — путь текущего файла лога (для диагностики).
 func (l *Logger) FilePath() string {
 	l.mu.RLock()

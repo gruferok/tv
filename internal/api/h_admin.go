@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"orc/internal/config"
+	"orc/internal/log"
 	"orc/internal/torrent"
 )
 
@@ -51,10 +52,18 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	level := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("level")))
 	entries := []LogEntryDTO{}
 	if s.d.Log != nil {
-		for _, e := range s.d.Log.Recent(tail) {
-			if level != "" && !strings.EqualFold(e.Level, level) {
-				continue
-			}
+		// Фильтр по уровню применяется ДО отсечения по tail: RecentLevel
+		// возвращает последние tail записей именно заданного уровня, а не
+		// «хвост tail записей, потом отфильтрованный» — иначе плотный лог
+		// с ?tail=200&level=error даёт пустой ответ, хотя ошибки в кольце
+		// есть. Пустой level — прежний хвост без фильтра.
+		var recent []log.Entry
+		if level != "" {
+			recent = s.d.Log.RecentLevel(tail, level)
+		} else {
+			recent = s.d.Log.Recent(tail)
+		}
+		for _, e := range recent {
 			entries = append(entries, LogEntryDTO{Time: e.Time, Level: e.Level, Msg: e.Msg, Attrs: e.Attrs})
 		}
 	}

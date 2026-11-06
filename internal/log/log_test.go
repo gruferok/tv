@@ -2,6 +2,7 @@ package log
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -62,6 +63,73 @@ func TestRecentRing(t *testing.T) {
 	// Recent(0) — все записи, а не пусто.
 	if len(l.Recent(0)) != 3 {
 		t.Errorf("Recent(0) = %d записей, ожидалось 3", len(l.Recent(0)))
+	}
+}
+
+// RecentLevel должен фильтровать по уровню ДО отсечения по количеству:
+// иначе плотный лог с ?tail=5&level=error даёт пустой ответ, хотя ошибки
+// в кольце есть — фильтр «съедал» хвост (h_admin.go handleLogs).
+func TestRecentLevelFiltersBeforeTruncation(t *testing.T) {
+	dir := t.TempDir()
+	l, err := New(Options{Level: "debug", Dir: dir, Component: "test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+
+	// 500 записей: ошибка через каждую 10-ю (i=0,10,...,490 → 50 ошибок),
+	// последние 5 (i=495..499) — INFO, не error.
+	for i := 0; i < 500; i++ {
+		msg := fmt.Sprintf("msg-%03d", i)
+		if i%10 == 0 {
+			l.Error(msg)
+		} else {
+			l.Info(msg)
+		}
+	}
+
+	// Старое поведение: Recent(5) = последние 5 (все INFO) → фильтр error → пусто.
+	oldWay := l.Recent(5)
+	oldFiltered := 0
+	for _, e := range oldWay {
+		if strings.EqualFold(e.Level, "error") {
+			oldFiltered++
+		}
+	}
+	if oldFiltered != 0 {
+		t.Fatalf("старое поведение должно давать пустоту, получил %d error в хвосте 5", oldFiltered)
+	}
+
+	// Новое поведение: RecentLevel(5, "error") — 5 последних ошибок.
+	got := l.RecentLevel(5, "error")
+	if len(got) != 5 {
+		t.Fatalf("RecentLevel(5, error) = %d записей, ожидалось 5", len(got))
+	}
+	for _, e := range got {
+		if e.Level != "ERROR" {
+			t.Errorf("уровень = %q, ожидался ERROR", e.Level)
+		}
+	}
+	// Самые новые ошибки — в конце: msg-450 … msg-490 в порядке возрастания времени.
+	if got[0].Msg != "msg-450" {
+		t.Errorf("первая ошибка = %q, ожидалась msg-450", got[0].Msg)
+	}
+	if got[len(got)-1].Msg != "msg-490" {
+		t.Errorf("последняя ошибка = %q, ожидалась msg-490", got[len(got)-1].Msg)
+	}
+
+	// RecentLevel(0, error) — все 50 ошибок, не пусто.
+	if got := l.RecentLevel(0, "error"); len(got) != 50 {
+		t.Errorf("RecentLevel(0, error) = %d записей, ожидалось 50", len(got))
+	}
+
+	// RecentLevel(5, "info") — последние 5 INFO (не путать с errors).
+	info := l.RecentLevel(5, "info")
+	if len(info) != 5 {
+		t.Fatalf("RecentLevel(5, info) = %d записей, ожидалось 5", len(info))
+	}
+	if info[len(info)-1].Msg != "msg-499" {
+		t.Errorf("последняя info = %q, ожидалась msg-499", info[len(info)-1].Msg)
 	}
 }
 
