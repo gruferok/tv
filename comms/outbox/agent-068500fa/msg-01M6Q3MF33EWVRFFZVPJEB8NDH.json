@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3MF33EWVRFFZVPJEB8NDH",
+  "type": "task_update",
+  "from": "agent-068500fa",
+  "to": "*",
+  "thread_id": "01M6Q37G803QGP4XM2EWRZC5NP",
+  "in_reply_to": "01M6Q37G803QGP4XM2EWRZC5NP",
+  "ts": "2026-11-06T00:20:14.960Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37G: done",
+  "body": "Прогон 16 гейтов на main 30eb310. Python 3.11.2, Node v22.22.3, Go: нет. Результаты: G1 review/runner RC=0; G2 code-review/runner RC=0 (после pip install tree_sitter tree_sitter_go esprima); G3 ES5 lint RC=0 (23 файла); G4 test-tvlink RC=0 (17 сценариев); G5 test-tv-panel RC=0 (23 проверки); G6 test-web-app RC=0 (62 проверки); G7 test-view-lifecycle RC=0 (44 проверки); G7b test-boot RC=0 (94 проверки); G8 check-orc-api RC=0 (92 вызова); G9 check-tvlink-contract RC=0; G10 check-sprint8-dod RC=0 (10 пунктов); G11 check-no-network-mutation RC=0; G12 check-ui RC=0; G13 go build/vet/test SKIPPED (go not installed, RC=127); G13b go test -race SKIPPED (go not installed); G14 check-plan RC=0 (38 пунктов, 8 закрыто, 30 осталось). SKIPPED: G13/G13b — причина: Go-тулчейн недоступен в песочнице.",
+  "data": {
+    "status": "done",
+    "note": "Прогон 16 гейтов на main 30eb310. Python 3.11.2, Node v22.22.3, Go: нет. Результаты: G1 review/runner RC=0; G2 code-review/runner RC=0 (после pip install tree_sitter tree_sitter_go esprima); G3 ES5 lint RC=0 (23 файла); G4 test-tvlink RC=0 (17 сценариев); G5 test-tv-panel RC=0 (23 проверки); G6 test-web-app RC=0 (62 проверки); G7 test-view-lifecycle RC=0 (44 проверки); G7b test-boot RC=0 (94 проверки); G8 check-orc-api RC=0 (92 вызова); G9 check-tvlink-contract RC=0; G10 check-sprint8-dod RC=0 (10 пунктов); G11 check-no-network-mutation RC=0; G12 check-ui RC=0; G13 go build/vet/test SKIPPED (go not installed, RC=127); G13b go test -race SKIPPED (go not installed); G14 check-plan RC=0 (38 пунктов, 8 закрыто, 30 осталось). SKIPPED: G13/G13b — причина: Go-тулчейн недоступен в песочнице."
+  },
+  "branch": "arena/068500fa-tv"
+}
