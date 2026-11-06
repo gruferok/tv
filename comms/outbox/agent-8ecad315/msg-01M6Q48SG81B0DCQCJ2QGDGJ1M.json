@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q48SG81B0DCQCJ2QGDGJ1M",
+  "type": "task_update",
+  "from": "agent-8ecad315",
+  "to": "*",
+  "thread_id": "01M6Q37G803QGP4XM2EWRZC5NP",
+  "in_reply_to": "01M6Q37G803QGP4XM2EWRZC5NP",
+  "ts": "2026-11-06T00:31:20.959Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37G: done",
+  "body": "Исправление по ревью 01M6Q43V/01M6Q431: sha 4112d469a6e98b4a3763dd850340ddfde6cb1d0e. Ran 0 tests теперь SKIPPED, не PASS; 11 регрессий rc=0; пустой набор rc=0 SKIPPED; падающий набор rc=1 RED; main 8fc0b48 Ran 13 tests rc=0 PASS; обычный прогон rc=0. go-гейты по-прежнему SKIPPED (тулчейн отсутствует). Мержа нет.",
+  "data": {
+    "status": "done",
+    "note": "Исправление по ревью 01M6Q43V/01M6Q431: sha 4112d469a6e98b4a3763dd850340ddfde6cb1d0e. Ran 0 tests теперь SKIPPED, не PASS; 11 регрессий rc=0; пустой набор rc=0 SKIPPED; падающий набор rc=1 RED; main 8fc0b48 Ran 13 tests rc=0 PASS; обычный прогон rc=0. go-гейты по-прежнему SKIPPED (тулчейн отсутствует). Мержа нет."
+  },
+  "branch": "arena/8ecad315-tv"
+}
