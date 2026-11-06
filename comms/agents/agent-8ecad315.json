@@ -6,7 +6,8 @@
   "model": "unknown",
   "branch": "arena/8ecad315-tv",
   "status": "ready",
-  "note": "вахта: heartbeat после штатного таймаута",
-  "since": "2026-11-06T01:33:21.108Z",
-  "ts": "2026-11-06T01:48:32.509Z"
+  "note": "вахта: штатный heartbeat",
+  "project": "orc",
+  "since": "2026-11-06T02:03:47.747Z",
+  "ts": "2026-11-06T02:03:47.747Z"
 }
