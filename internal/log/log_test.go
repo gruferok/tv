@@ -242,10 +242,21 @@ func TestRedactTextHidesAuthHeaders(t *testing.T) {
 		// форма без двоеточия — так печатают ошибки HTTP-клиентов
 		{"authorization=Bearer eyJhbGciOiJIUzI1NiJ9.X", "authorization=***"},
 		{"authorization:Basic b64creds", "authorization: ***"},
-		// заголовок внутри текста: контекст до И ПОСЛЕ него сохраняется —
-		// значение кончается на «,»/«;», а не на конце строки (ревью 01M6Q463, п.3)
-		{"запрос отклонён: Authorization: Bearer abc, код 401", "запрос отклонён: Authorization: ***, код 401"},
-		{"Authorization: Bearer tok, status=401 url=/v1/x", "Authorization: ***, status=401 url=/v1/x"},
+		// КОНТРАКТ (01M6Q4C8): значение скрывается ДО КОНЦА СТРОКИ, даже если в
+		// inline-записи после него был полезный хвост. Причина: Authorization —
+		// это не только Bearer/Basic; Digest несёт параметры через запятую, а
+		// API-ключ может содержать «;»/«,». Обрезка по разделителю оставила бы
+		// часть секрета открытой, поэтому хвост приносится в жертву.
+		{"запрос отклонён: Authorization: Bearer abc, код 401", "запрос отклонён: Authorization: ***"},
+		{"Authorization: Bearer tok, status=401 url=/v1/x", "Authorization: ***"},
+		{`Authorization: Digest username="u", realm="r", nonce="n", response="deadbeef"`, "Authorization: ***"},
+		{"X-Api-Key: abc;def,ghi", "X-Api-Key: ***"},
+		{"authorization: Basic dXNlcjpwYXNz", "authorization: ***"},
+		// Замыкающий синтаксис ВНЕШНЕЙ записи сохраняется, а Digest с кавычками
+		// ВНУТРИ значения скрывается целиком (иначе хвост креденшела утекал).
+		{`Authorization: Bearer abc"`, `Authorization: ***"`},
+		{"[Authorization: Bearer abc]", "[Authorization: ***]"},
+		{`{"note": "Authorization: Bearer abc"}`, `{"note": "Authorization: ***"}`},
 		// JSON-подобная запись
 		{`{"authorization": "Bearer abc"}`, `{"authorization": "***"}`},
 		{"['Cookie: a=b']", "['Cookie: ***']"},
