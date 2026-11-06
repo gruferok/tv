@@ -153,6 +153,26 @@ func TestRedactTextKeepsHarmlessFields(t *testing.T) {
 			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
 		}
 	}
+
+	// Ревью 01M6Q463: имя заголовка примыкает к префиксу построчного лога
+	// (>, |, -) — раньше такой заголовок не маскировался вовсе.
+	for _, c := range []struct{ in, want string }{
+		{">Authorization: Bearer LEAK", ">Authorization: ***"},
+		{"|Cookie: a=b|", "|Cookie: ***"},
+		{"-X-Api-Key: LEAK", "-X-Api-Key: ***"},
+		// cookie — это НЕ «до ;»: HttpOnly/Path — атрибуты того же значения,
+		// и обрезка по «;» оставляла бы половину куки открытой.
+		{"Cookie: session=abc123; HttpOnly; Path=/", "Cookie: ***"},
+		{"Set-Cookie: sid=x; Secure; HttpOnly", "Set-Cookie: ***"},
+		{"|Set-Cookie: a=b; c=d|", "|Set-Cookie: ***"},
+		// форма с «=» вместо «:» для X-Api-Key (ревью 01M6Q463, п.2)
+		{"X-Api-Key=abc", "X-Api-Key=***"},
+		{"?x-api-key=abc", "?x-api-key=***"},
+	} {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
 }
 
 // Служба живёт месяцами: при смене суток файл должен переключаться сам, а старые
@@ -222,8 +242,10 @@ func TestRedactTextHidesAuthHeaders(t *testing.T) {
 		// форма без двоеточия — так печатают ошибки HTTP-клиентов
 		{"authorization=Bearer eyJhbGciOiJIUzI1NiJ9.X", "authorization=***"},
 		{"authorization:Basic b64creds", "authorization: ***"},
-		// заголовок внутри текста: контекст до него сохраняется
-		{"запрос отклонён: Authorization: Bearer abc, код 401", "запрос отклонён: Authorization: ***"},
+		// заголовок внутри текста: контекст до И ПОСЛЕ него сохраняется —
+		// значение кончается на «,»/«;», а не на конце строки (ревью 01M6Q463, п.3)
+		{"запрос отклонён: Authorization: Bearer abc, код 401", "запрос отклонён: Authorization: ***, код 401"},
+		{"Authorization: Bearer tok, status=401 url=/v1/x", "Authorization: ***, status=401 url=/v1/x"},
 		// JSON-подобная запись
 		{`{"authorization": "Bearer abc"}`, `{"authorization": "***"}`},
 		{"['Cookie: a=b']", "['Cookie: ***']"},

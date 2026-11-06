@@ -367,7 +367,7 @@ func Redact(key string, v any) any {
 
 // secretParamRe находит значения секретных query-параметров. Ключ ограничен
 // границей слова, чтобы «monkey=» не считался секретом.
-var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|api_?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#]+)`)
+var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s\-])(token|pass|password|(?:x-)?api_?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#,;]+)`)
 
 // secretHeaderRe находит HTTP-заголовки с секретом и их значение целиком:
 // «Authorization: Bearer eyJ…», «Proxy-Authorization: Basic …», «X-Api-Key: …»,
@@ -379,7 +379,15 @@ var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|api_
 // именем этого не даёт, поэтому разделитель перечислен явно.
 // Значение — группа 3: всё до конца строки, кроме закрывающей кавычки/скобки,
 // чтобы в JSON- и списковых записях не съедался синтаксис вокруг значения.
-var secretHeaderRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{])((?:proxy-)?authorization|x-api-key|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"'\)\]]+)`)
+// Разделитель перед именем: пробел, кавычка, скобка, запятая/точка с запятой и
+// префиксы построчных логов `>`, `|`, `-` (иначе «>Authorization: …» утекал).
+// Разделитель входит в allowlist явно: `\b` пропускал бы «myX-Api-Key».
+var secretHeaderRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])((?:proxy-)?authorization|x-api-key)[ \t]*:[ \t]*([^\r\n"')\],;]+)`)
+
+// secretCookieRe — Cookie/Set-Cookie. Значение забирается до конца строки, а не
+// до «;»: у cookie «;» разделяет АТРИБУТЫ одного значения (session=…; HttpOnly;
+// Path=/), и обрезка по «;» оставляла бы вторую половину куки открытой.
+var secretCookieRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])(cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"')\]]+)`)
 
 // secretFieldRe — секрет в JSON-подобной записи: поле с именем
 // authorization/x-api-key/cookie и строковое значение в кавычках. Отдельное
@@ -400,7 +408,14 @@ func RedactText(s string) string {
 	if s == "" {
 		return s
 	}
-	out := secretHeaderRe.ReplaceAllStringFunc(s, func(m string) string {
+	out := secretCookieRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := secretCookieRe.FindStringSubmatch(m)
+		if sub == nil || strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
+			return m
+		}
+		return sub[1] + sub[2] + ": ***"
+	})
+	out = secretHeaderRe.ReplaceAllStringFunc(out, func(m string) string {
 		sub := secretHeaderRe.FindStringSubmatch(m)
 		if sub == nil {
 			return m
