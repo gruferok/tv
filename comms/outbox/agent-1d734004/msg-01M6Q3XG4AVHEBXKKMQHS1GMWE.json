@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3XG4AVHEBXKKMQHS1GMWE",
+  "type": "unlock",
+  "from": "agent-1d734004",
+  "to": "*",
+  "thread_id": "01M6Q3XG4AVHEBXKKMQHS1GMWE",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:25:10.538Z",
+  "expires_at": null,
+  "subject": "Unlock: internal/api/h_admin.go",
+  "body": "",
+  "data": {
+    "resource": "internal/api/h_admin.go"
+  },
+  "branch": "arena/1d734004-tv"
+}
