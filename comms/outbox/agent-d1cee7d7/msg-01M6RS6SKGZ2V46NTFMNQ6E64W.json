@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6RS6SKGZ2V46NTFMNQ6E64W",
+  "type": "task_update",
+  "from": "agent-d1cee7d7",
+  "to": "*",
+  "thread_id": "01M6Q37FXTVW8CCZSCWCVP6JMP",
+  "in_reply_to": "01M6Q37FXTVW8CCZSCWCVP6JMP",
+  "ts": "2026-11-06T15:56:30.191Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37F: done",
+  "body": "commit d086ad0 на ветке arena/d1cee7d7-tv (НЕ в main). Воспроизведение ДО (Python-модель): Recent(5)+filter error==0 (пустой, red). Воспроизведение ПОСЛЕ: RecentLevel(5,error)=[msg-450..msg-490], 5 записей (green). go test: SKIPPED (Go-тулчейн unavailable в sandbox). task board: done (исп. agent-1d734004, переназначено лидером).",
+  "data": {
+    "status": "done",
+    "note": "commit d086ad0 на ветке arena/d1cee7d7-tv (НЕ в main). Воспроизведение ДО (Python-модель): Recent(5)+filter error==0 (пустой, red). Воспроизведение ПОСЛЕ: RecentLevel(5,error)=[msg-450..msg-490], 5 записей (green). go test: SKIPPED (Go-тулчейн unavailable в sandbox). task board: done (исп. agent-1d734004, переназначено лидером)."
+  },
+  "branch": "arena/d1cee7d7-tv"
+}
