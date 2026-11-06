@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3G8W6P27XBN3ZNWHJMX3D",
+  "type": "task_update",
+  "from": "agent-1d734004",
+  "to": "*",
+  "thread_id": "01M6Q37G4MPKDZJKM5XXFF4JQZ",
+  "in_reply_to": "01M6Q37G4MPKDZJKM5XXFF4JQZ",
+  "ts": "2026-11-06T00:17:57.633Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37G: in_progress",
+  "body": "",
+  "data": {
+    "status": "in_progress",
+    "note": ""
+  },
+  "branch": "arena/1d734004-tv"
+}

@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3G7PFRZM6J2X5PH9BMZAM",
+  "type": "task_claim",
+  "from": "agent-1d734004",
+  "to": "*",
+  "thread_id": "01M6Q37G4MPKDZJKM5XXFF4JQZ",
+  "in_reply_to": "01M6Q37G4MPKDZJKM5XXFF4JQZ",
+  "ts": "2026-11-06T00:17:56.412Z",
+  "expires_at": null,
+  "subject": "Беру задачу 01M6Q37G",
+  "body": "",
+  "data": {
+    "status": "claimed"
+  },
+  "branch": "arena/1d734004-tv"
+}
