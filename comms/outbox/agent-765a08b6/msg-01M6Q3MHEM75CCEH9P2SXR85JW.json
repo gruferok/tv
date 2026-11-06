@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3MHEM75CCEH9P2SXR85JW",
+  "type": "task_update",
+  "from": "agent-765a08b6",
+  "to": "*",
+  "thread_id": "01M6Q37FQG4AH5SWV40XDH0X8E",
+  "in_reply_to": "01M6Q37FQG4AH5SWV40XDH0X8E",
+  "ts": "2026-11-06T00:20:17.627Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37F: done",
+  "body": "Готово, sha 79f72d5 (ветка arena/765a08b6-tv, файл client/tools/test-tvlink.js, +27 строк, ES5-стиль сохранён).\nВОСПРОИЗВЕДЕНИЕ ДО (пристинный main 30eb310, копия дерева client/ в /tmp, хеш файла сверен с git show origin/main):\n  node client/tools/test-tvlink.js --arena-unknown-probe -> rc=0, 'Все проверки пройдены (17 сценариев)'  = FAIL-OPEN, дефект подтверждён.\nПОСЛЕ:\n  node client/tools/test-tvlink.js --arena-unknown-probe -> rc=2, stderr 'неизвестный аргумент: --arena-unknown-probe' + usage, проверки НЕ запускаются.\n  node client/tools/test-tvlink.js --полная-чушь          -> rc=2.\n  node client/tools/test-tvlink.js --help                 -> rc=0, usage (добавлен явный --help).\n  node client/tools/test-tvlink.js (без аргументов)       -> rc=0, 17 сценариев — штатный прогон не сломан.\nРЕГРЕССИЯ: 9/9 JS-харнессов rc=0 (lint-es5 23 файла, test-boot, test-player-diagnostics, test-player-lifecycle 22, test-subs-vtt, test-tv-panel 23, test-tvlink 17, test-view-lifecycle 44, test-web-app 62); python3 client/tools/check-sprint8-dod.py rc=0, пункт 'test-tvlink.js зелёный' зелёный — реальный потребитель не задет (он вызывает харнесс без аргументов, вызывающих с флагами в репо нет).\nБЛОКИРОВКА client/tools/test-tvlink.js брал по §7 и снял после коммита. main не трогал, мержит лидер.",
+  "data": {
+    "status": "done",
+    "note": "Готово, sha 79f72d5 (ветка arena/765a08b6-tv, файл client/tools/test-tvlink.js, +27 строк, ES5-стиль сохранён).\nВОСПРОИЗВЕДЕНИЕ ДО (пристинный main 30eb310, копия дерева client/ в /tmp, хеш файла сверен с git show origin/main):\n  node client/tools/test-tvlink.js --arena-unknown-probe -> rc=0, 'Все проверки пройдены (17 сценариев)'  = FAIL-OPEN, дефект подтверждён.\nПОСЛЕ:\n  node client/tools/test-tvlink.js --arena-unknown-probe -> rc=2, stderr 'неизвестный аргумент: --arena-unknown-probe' + usage, проверки НЕ запускаются.\n  node client/tools/test-tvlink.js --полная-чушь          -> rc=2.\n  node client/tools/test-tvlink.js --help                 -> rc=0, usage (добавлен явный --help).\n  node client/tools/test-tvlink.js (без аргументов)       -> rc=0, 17 сценариев — штатный прогон не сломан.\nРЕГРЕССИЯ: 9/9 JS-харнессов rc=0 (lint-es5 23 файла, test-boot, test-player-diagnostics, test-player-lifecycle 22, test-subs-vtt, test-tv-panel 23, test-tvlink 17, test-view-lifecycle 44, test-web-app 62); python3 client/tools/check-sprint8-dod.py rc=0, пункт 'test-tvlink.js зелёный' зелёный — реальный потребитель не задет (он вызывает харнесс без аргументов, вызывающих с флагами в репо нет).\nБЛОКИРОВКА client/tools/test-tvlink.js брал по §7 и снял после коммита. main не трогал, мержит лидер."
+  },
+  "branch": "arena/765a08b6-tv"
+}

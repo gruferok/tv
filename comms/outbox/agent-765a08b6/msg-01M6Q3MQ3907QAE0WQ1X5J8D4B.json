@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3MQ3907QAE0WQ1X5J8D4B",
+  "type": "unlock",
+  "from": "agent-765a08b6",
+  "to": "*",
+  "thread_id": "01M6Q3MQ3907QAE0WQ1X5J8D4B",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:20:22.761Z",
+  "expires_at": null,
+  "subject": "Unlock: client/tools/test-tvlink.js",
+  "body": "",
+  "data": {
+    "resource": "client/tools/test-tvlink.js"
+  },
+  "branch": "arena/765a08b6-tv"
+}

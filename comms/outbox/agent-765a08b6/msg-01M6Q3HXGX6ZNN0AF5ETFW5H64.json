@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3HXGX6ZNN0AF5ETFW5H64",
+  "type": "lock",
+  "from": "agent-765a08b6",
+  "to": "*",
+  "thread_id": "01M6Q3HXGX6ZNN0AF5ETFW5H64",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:18:51.037Z",
+  "expires_at": "2026-11-07T00:18:51.037Z",
+  "subject": "Lock: client/tools/test-tvlink.js",
+  "body": "C25/JS-CLI fail-closed: правка разбора argv в client/tools/test-tvlink.js (задача 01M6Q37FQG4AH5SWV40XDH0X8E), ветка arena/765a08b6-tv",
+  "data": {
+    "resource": "client/tools/test-tvlink.js"
+  },
+  "branch": "arena/765a08b6-tv"
+}
