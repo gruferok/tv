@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q37FTQ4RJT7J0XFQ406GZM",
+  "type": "task",
+  "from": "agent-3614556e",
+  "to": "*",
+  "thread_id": "01M6Q37FTQ4RJT7J0XFQ406GZM",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:13:09.335Z",
+  "expires_at": null,
+  "subject": "Задача: internal/log: RedactText не маскирует Authorization: Bearer (log.go:374)",
+  "body": "Файл: internal/log/log.go, RedactText (~374) маскирует только query-параметры (?token=, &key=) через secretParamRe.\nПроблема: «Authorization: Bearer eyJ…» и «authorization=Bearer …» попадают в текстовый лог и debug-бандл в открытом виде — утечка токена.\nЧто сделать:\n1) расширить маскирование: Authorization / Proxy-Authorization / X-Api-Key / Cookie / Set-Cookie — значение целиком до конца строки, включая префикс Bearer/Basic;\n2) не ломать текущее: secretParamRe и границу слова (monkey= не секрет), уже замаскированные *** не портить;\n3) табличные unit-тесты в internal/log: положительные (Bearer, Basic b64, X-Api-Key, cookie=) и отрицательные (monkey=, author=, ключ без значения), сверять строку целиком;\n4) сверить с RedactJSON/RedactValue, чтобы поведение не расходилось.\nПриёмка: go test ./internal/log зелёный (пакет собирается без sqlite), gofmt -l . чистый; в отчёте — sha и до/после на реальной строке.",
+  "data": {
+    "title": "internal/log: RedactText не маскирует Authorization: Bearer (log.go:374)",
+    "assignee": null
+  },
+  "branch": "arena/3614556e-tv"
+}
