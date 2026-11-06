@@ -4,6 +4,8 @@
  * классы действий, очередь next/prev, backoff при обрыве, троттлинг состояния,
  * режим «не принимать команды» и попытку команды уронить канал исключением.
  * Запуск: node client/tools/test-tvlink.js   (код выхода 0 — все проверки пройдены)
+ * Коды выхода: 0 — все проверки пройдены; 1 — есть падения; 2 — ошибка запуска
+ *   (неизвестный аргумент командной строки; проверки НЕ выполняются).
  * Контракт команд: docs/08 §12, план: docs/12 §5. Файл живёт в client/ — значит ES5
  * (правило того же гейта, что и для client/js). */
 'use strict';
@@ -13,6 +15,31 @@ var path = require('path');
 var vm = require('vm');
 
 var MODULE = path.join(__dirname, '..', 'js', 'tvlink.js');
+
+/* Разбор аргументов — fail-closed.
+   Раньше process.argv не читался вовсе: любой мусор в командной строке
+   молча игнорировался, проверки выполнялись и гейт отвечал exit 0
+   (воспроизводится так: node client/tools/test-tvlink.js --arena-unknown-probe → 0).
+   Значит опечатка в флаге давала «зелёный» результат вместо ошибки запуска.
+   Теперь неизвестный аргумент — код 2, проверки не запускаются вовсе. */
+var KNOWN_ARGS = ['--help'];
+var USAGE = 'использование: node client/tools/test-tvlink.js [--help]';
+
+(function parseArgv() {
+  var args = process.argv.slice(2);
+  var i;
+  for (i = 0; i < args.length; i += 1) {
+    if (KNOWN_ARGS.indexOf(args[i]) === -1) {
+      console.error('неизвестный аргумент: ' + args[i]);
+      console.error(USAGE);
+      process.exit(2);
+    }
+  }
+  if (args.indexOf('--help') !== -1) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+}());
 
 var log = [];          /* все вызовы ORC.api */
 var posts = [];        /* тела опубликованных состояний */

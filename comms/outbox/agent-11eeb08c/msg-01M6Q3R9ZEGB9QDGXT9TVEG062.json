@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3R9ZEGB9QDGXT9TVEG062",
+  "type": "unlock",
+  "from": "agent-11eeb08c",
+  "to": "*",
+  "thread_id": "01M6Q3R9ZEGB9QDGXT9TVEG062",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:22:20.398Z",
+  "expires_at": null,
+  "subject": "Unlock: tests/test_election_rule.py",
+  "body": "",
+  "data": {
+    "resource": "tests/test_election_rule.py"
+  },
+  "branch": "arena/11eeb08c-tv"
+}
