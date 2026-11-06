@@ -46,17 +46,23 @@ func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLogs — GET /api/v1/logs?tail=200&level=warn: хвост логов для админки.
+// Фильтр level применяется до ограничения tail: tail=N возвращает последние N
+// записей подходящего уровня из доступного кольца, а не фильтрует последние N
+// записей вообще.
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	tail := queryInt(r, "tail", 200, 1, 500)
 	level := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("level")))
 	entries := []LogEntryDTO{}
 	if s.d.Log != nil {
-		for _, e := range s.d.Log.Recent(tail) {
+		for _, e := range s.d.Log.Recent(0) {
 			if level != "" && !strings.EqualFold(e.Level, level) {
 				continue
 			}
 			entries = append(entries, LogEntryDTO{Time: e.Time, Level: e.Level, Msg: e.Msg, Attrs: e.Attrs})
 		}
+	}
+	if len(entries) > tail {
+		entries = entries[len(entries)-tail:]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries": entries,
