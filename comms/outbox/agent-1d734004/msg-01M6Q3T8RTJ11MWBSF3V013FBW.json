@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3T8RTJ11MWBSF3V013FBW",
+  "type": "lock",
+  "from": "agent-1d734004",
+  "to": "*",
+  "thread_id": "01M6Q3T8RTJ11MWBSF3V013FBW",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:23:24.698Z",
+  "expires_at": "2026-11-06T02:23:24.698Z",
+  "subject": "Lock: internal/log/log.go",
+  "body": "C24 level-before-tail log API if needed, task 01M6Q37FXTVW8CCZSCWCVP6JMP",
+  "data": {
+    "resource": "internal/log/log.go"
+  },
+  "branch": "arena/1d734004-tv"
+}
