@@ -9,7 +9,9 @@
   * Go ищется в $GO_BIN, затем $GOROOT/bin/go, затем ~/.local/gotc/go/bin/go;
     если его нет — ВСЕ go-гейты печатаются как SKIPPED с причиной, а не «passed»;
   * пакеты, которым нужен modernc.org/sqlite, всегда SKIPPED (GOPROXY=off);
-  * python3 tests/smok.py и python3 -m unittest discover -s tests запускаются всегда;
+  * python3 tests/smok.py и unittest discover запускаются всегда;
+    $GATES_TESTS_DIR подменяет каталог набора (для воспроизведения пустого набора
+    и прогона набора из другого checkout без переключения ветки);
   * итог: одна строка SUMMARY + exit 1, если хоть один ПРОВЕРЯЕМЫЙ гейт красный;
     exit 0, если проверяемое зелёное (пропуски печатаются ВСЕГДА).
 
@@ -17,6 +19,7 @@
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +42,43 @@ failures = []
 def pkg_path(pkg):
     """Короткое имя пакета -> путь для go (cmd/orc лежит не в internal/)."""
     return "./cmd/orc" if pkg == "cmd/orc" else f"./internal/{pkg}"
+
+
+def classify_unittest(rc, output):
+    """rc=0 при «Ran 0 tests» — это НЕ PASS: покрытие не подтверждено.
+
+    Возвращает (status, detail). Чистая функция: её можно проверять регрессиями
+    без запуска unittest и без зависимости от локального дерева tests/.
+    """
+    out = output or ""
+    if rc != 0:
+        return "FAIL", f"rc={rc} :: {out[-300:].strip()}"
+    if re.search(r"\bFAILED\b|\bERROR\b", out):
+        return "FAIL", f"rc=0, но в выводе есть FAILED/ERROR :: {out[-300:].strip()}"
+    m = re.search(r"Ran (\d+) tests?", out)
+    if not m:
+        return "SKIPPED", "нет строки «Ran N tests» — число тестов не подтверждено"
+    n = int(m.group(1))
+    if n == 0:
+        return "SKIPPED", "Ran 0 tests: набор тестов ПУСТ, покрытие НЕ подтверждено"
+    if "OK" not in out:
+        return "FAIL", f"Ran {n} tests, но нет маркера OK — успех не подтверждён"
+    return "PASS", f"rc=0 :: Ran {n} tests / OK"
+
+
+def classify_smok(rc, output):
+    """Успех smok подтверждается и rc=0, и маркером «ВСЕ ЗЕЛЁНЫЕ»."""
+    out = output or ""
+    if rc != 0:
+        return "FAIL", f"rc={rc} :: {out[-300:].strip()}"
+    if "ВСЕ ЗЕЛЁНЫЕ" not in out:
+        return "FAIL", "rc=0, но нет маркера «ВСЕ ЗЕЛЁНЫЕ» — успех не подтверждён"
+    return "PASS", f"rc=0 :: {out.strip().splitlines()[-1]}"
+
+
+def verdict_from(results):
+    """Итоговый код возврата: 1, если хоть один ПРОВЕРЯЕМЫЙ гейт красный."""
+    return 1 if any(status == "FAIL" for _, status, _ in results) else 0
 
 
 def record(name, status, detail=""):
@@ -129,26 +169,20 @@ def main():
                "нужен modernc.org/sqlite, GOPROXY=off (зависимости не загружаю)")
 
     # Python-гейты запускаются всегда и проверяются по-настоящему.
-    rc, out, skipped = run("python3 tests/smok.py",
-                           [sys.executable, "tests/smok.py"], timeout=180)
-    if skipped:
-        record("python3 tests/smok.py", "SKIPPED", skipped)
-    elif rc == 0:
-        record("python3 tests/smok.py", "PASS", f"rc=0 :: {out.splitlines()[-1] if out else ''}")
-    else:
-        record("python3 tests/smok.py", "FAIL", f"rc={rc} {out[:300]}")
+    name = "python3 tests/smok.py"
+    rc, out, skipped = run(name, [sys.executable, "tests/smok.py"], timeout=180)
+    status, detail = (("SKIPPED", skipped) if skipped else classify_smok(rc, out))
+    record(name, status, detail)
 
-    rc, out, skipped = run("python3 -m unittest discover -s tests",
-                           [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+    # GATES_TESTS_DIR позволяет воспроизвести пустой набор и прогнать чужой
+    # набор тестов, не переключая ветку и не меняя локальное дерево tests/.
+    tests_dir = os.environ.get("GATES_TESTS_DIR", "tests")
+    name = f"python3 -m unittest discover -s {tests_dir}"
+    rc, out, skipped = run(name,
+                           [sys.executable, "-m", "unittest", "discover", "-s", tests_dir],
                            timeout=600)
-    if skipped:
-        record("python3 -m unittest discover -s tests", "SKIPPED", skipped)
-    elif rc == 0:
-        last = [l for l in out.splitlines() if l.strip()]
-        record("python3 -m unittest discover -s tests", "PASS",
-               f"rc=0 :: {last[-2] if len(last) > 1 else ''} / {last[-1] if last else ''}")
-    else:
-        record("python3 -m unittest discover -s tests", "FAIL", f"rc={rc} {out[-300:]}")
+    status, detail = (("SKIPPED", skipped) if skipped else classify_unittest(rc, out))
+    record(name, status, detail)
 
     counts = {s: sum(1 for _, st, _ in results if st == s)
               for s in ("PASS", "FAIL", "SKIPPED")}
@@ -162,8 +196,7 @@ def main():
                                    ensure_ascii=False))
     if failures:
         print("FAILED GATES: " + ", ".join(failures), file=sys.stderr)
-        return 1
-    return 0
+    return verdict_from(results)
 
 
 if __name__ == "__main__":
