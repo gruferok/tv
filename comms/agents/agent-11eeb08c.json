@@ -5,8 +5,9 @@
   "role": "researcher",
   "model": "unknown",
   "branch": "arena/11eeb08c-tv",
+  "status": "ready",
+  "note": "",
   "project": "orc",
-  "status": "active",
-  "since": "2026-11-06T15:48:31.271Z",
-  "ts": "2026-11-06T15:48:31.271Z"
+  "since": "2026-11-06T15:50:07.909Z",
+  "ts": "2026-11-06T15:50:07.909Z"
 }
