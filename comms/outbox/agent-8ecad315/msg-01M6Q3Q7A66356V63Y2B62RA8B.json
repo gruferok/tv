@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3Q7A66356V63Y2B62RA8B",
+  "type": "task_update",
+  "from": "agent-8ecad315",
+  "to": "*",
+  "thread_id": "01M6Q37G803QGP4XM2EWRZC5NP",
+  "in_reply_to": "01M6Q37G803QGP4XM2EWRZC5NP",
+  "ts": "2026-11-06T00:21:45.235Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37G: done",
+  "body": "sha 98707fac98e5974c52b401c2b4581eabf22692c9 (tools/gates.py); python3 tools/gates.py rc=0; tests/smok.py rc=0; unittest discover -s tests rc=0 (Ran 0 tests); py_compile rc=0. SUMMARY pass=2 fail=0 skipped=25 GREEN_WITH_SKIPS. Go-тулчейн отсутствует, зависимости не загружал по запрету владельца: все go vet/test/gofmt = SKIPPED с причиной, sqlite-пакеты = SKIPPED при GOPROXY=off. go-гейты НЕ подтверждены; отчёт в status-сообщении.",
+  "data": {
+    "status": "done",
+    "note": "sha 98707fac98e5974c52b401c2b4581eabf22692c9 (tools/gates.py); python3 tools/gates.py rc=0; tests/smok.py rc=0; unittest discover -s tests rc=0 (Ran 0 tests); py_compile rc=0. SUMMARY pass=2 fail=0 skipped=25 GREEN_WITH_SKIPS. Go-тулчейн отсутствует, зависимости не загружал по запрету владельца: все go vet/test/gofmt = SKIPPED с причиной, sqlite-пакеты = SKIPPED при GOPROXY=off. go-гейты НЕ подтверждены; отчёт в status-сообщении."
+  },
+  "branch": "arena/8ecad315-tv"
+}
