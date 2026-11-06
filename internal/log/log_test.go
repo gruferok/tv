@@ -272,6 +272,13 @@ func TestRedactTextHidesAuthHeaders(t *testing.T) {
 // станут бесполезны. Плюс повторный проход не должен менять уже замаскированное.
 func TestRedactTextKeepsNonSecretsAndIsIdempotent(t *testing.T) {
 	cases := []struct{ in, want string }{
+		// Находка 52660cff: дефисное имя не делает параметр секретом, иначе
+		// прятались бы полезные поля (в 62364bd это было регрессом).
+		{"anti-token=abc", "anti-token=abc"},
+		{"my-key=value", "my-key=value"},
+		{"no-token=plain", "no-token=plain"},
+		{"x-token=plain", "x-token=plain"},
+		{"not-x-api-key=abc", "not-x-api-key=abc"},
 		{"monkey=banana", "monkey=banana"},               // граница слова
 		{"author=Иван", "author=Иван"},                   // author ≠ authorization
 		{"Authorization header", "Authorization header"}, // двоеточия нет — не заголовок

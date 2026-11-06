@@ -367,7 +367,10 @@ func Redact(key string, v any) any {
 
 // secretParamRe находит значения секретных query-параметров. Ключ ограничен
 // границей слова, чтобы «monkey=» не считался секретом.
-var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s\-])(token|pass|password|(?:x-)?api_?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#,;]+)`)
+// `-` разрешён ТОЛЬКО внутри имени «x-api-key»: как разделитель он делал бы
+// секретами любые имена с дефисным хвостом (anti-token=, my-key=, no-token=),
+// то есть прятал бы полезные поля (находка 52660cff, ревью 01M6Q5xx).
+var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|(?:x[-_])?api[-_]?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#,;]+)`)
 
 // secretHeaderRe находит HTTP-заголовки с секретом и их значение целиком:
 // «Authorization: Bearer eyJ…», «Proxy-Authorization: Basic …», «X-Api-Key: …»,
