@@ -1374,6 +1374,48 @@ def compute_locks(msgs):
             active[res] = m
     return active, expired
 
+def _election_rule_from_rc():
+    """Правило выборов из .agenthubrc.json: ("unanimous"|"majority", quorum_frac).
+
+    Влияет ТОЛЬКО на новые раунды — при открытии оно записывается в сообщение
+    election (data.rule / data.quorum_frac), и пересчёт берёт правило оттуда.
+    Так изменение конфига не переигрывает уже сыгранные раунды.
+    """
+    rule = str(_RC.get("election_rule") or "unanimous").strip().lower()
+    if rule not in ("unanimous", "majority"):
+        rule = "unanimous"
+    try:
+        frac = float(_RC.get("election_quorum_frac", 0.5))
+    except (TypeError, ValueError):
+        frac = 0.5
+    return rule, min(1.0, max(0.0, frac))
+
+
+def _election_electorate(msg, cards, retired=None, first_seen=None):
+    """Электорат раунда = объявленный состав ∪ все, кто был жив на момент открытия.
+
+    `data.roster` пишет код (`elect --open`), но сообщение `election` можно
+    сфабриковать вручную (JSON в comms/outbox). Узкий состав из двух «своих»
+    агентов давал кворум 1 и порог большинства 2 — то есть мандат, выданный
+    самому себе вдвоём. Воспроизведение: тест
+    test_forged_small_roster_cannot_self_grant_mandate.
+
+    Объединение с реконструкцией состава на момент открытия закрывает это в
+    безопасную сторону: состав можно только расширить (мандат становится
+    труднее), сузить до собственного круга — нельзя. Retired по-прежнему
+    исключаются, как и в frozen_roster.
+    """
+    declared = frozen_roster(msg, cards, retired, first_seen)
+    try:
+        at = parse_iso(msg.get("ts"))
+    except Exception:
+        at = None
+    ret = retired_before(retired, at) if at else set(retired or ())
+    base = (roster_source(cards, at_ts=at, retired=retired, first_seen=first_seen) if at
+            else active_agent_ids(cards, retired=retired))
+    return sorted((set(declared) | set(base)) - ret)
+
+
 def compute_elections(msgs, cards):
     msgs = [m for m in msgs if not m.get("_project")]  # федерация: только свой проект
     retired = compute_retired(msgs)
@@ -1391,7 +1433,7 @@ def compute_elections(msgs, cards):
                 "id": m["msg_id"], "opened_by": m["from"], "ts": m["ts"], "msg": m,
                 "scope": d.get("scope", ""), "ballots": {}, "consents": {},
                 "ttl_hours": max(0.0, ttl), "supersedes": d.get("supersedes"),
-                "electorate": frozen_roster(m, cards, retired, first_seen),   # при открытии раунда
+                "electorate": _election_electorate(m, cards, retired, first_seen),  # при открытии раунда
             }
     for m in msgs:  # msgs отсортированы по ULID => позднейшие перезаписывают
         d = m.get("data", {})
@@ -1406,13 +1448,31 @@ def compute_elections(msgs, cards):
             elif m["type"] == "consent":
                 el[eid]["consents"][m["from"]] = m
     for e in el.values():
+        act = _election_electorate(e["msg"], cards, retired, first_seen)   # состав раунда
         ratings = {}
+        valid_ballots = 0
         for voter, bm in e["ballots"].items():
+            best = {}
             for r in bm.get("data", {}).get("ratings", []):
-                t, sc = r.get("agent"), int(r.get("score", 0) or 0)
-                if not t or t == voter or sc < 1 or sc > 5:
+                try:
+                    sc = int(r.get("score", 0) or 0)
+                except (TypeError, ValueError):
                     continue
-                ratings.setdefault(t, []).append((voter, sc, r.get("reason", "")))
+                t = r.get("agent")
+                # цель оценки обязана быть в электорате: иначе лидером мог бы стать
+                # агент без права голоса (находка 765a08b6/52660cff, ревью 01M6P2B8)
+                if not t or t == voter or sc < 1 or sc > 5 or t not in act:
+                    continue
+                # один голосующий — одна оценка каждого кандидата: дубли в списке
+                # ratings не должны накачивать сумму (находка координатора, тест
+                # test_duplicate_ratings_do_not_inflate_score)
+                if t not in best or sc > best[t][0]:
+                    best[t] = (sc, r.get("reason", ""))
+            for t, (sc, reason) in best.items():
+                ratings.setdefault(t, []).append((voter, sc, reason))
+            # пустой/мусорный бюллетень кворум не образует (ревью 01M6P2KM, п.3)
+            if best:
+                valid_ballots += 1
         table = sorted(
             ((t, sum(s for _, s, _ in v), sum(s for _, s, _ in v) / len(v), len(v), v)
              for t, v in ratings.items()),
@@ -1421,8 +1481,8 @@ def compute_elections(msgs, cards):
         e["table"] = table
         e["leader"] = table[0][0] if table else None
         e["tie"] = len(table) > 1 and table[0][1] == table[1][1]
-        act = frozen_roster(e["msg"], cards, retired, first_seen)   # состав раунда
         e["roster"] = act
+        e["valid_ballots"] = valid_ballots
         e["waiting_ballots"] = [a for a in act if a not in e["ballots"]]
         e["missing_consents"] = [
             a for a in act
@@ -1435,13 +1495,72 @@ def compute_elections(msgs, cards):
         e["realized"] = any(m["type"] == "merge_request"
                             and (m.get("data") or {}).get("mandate") == e["id"]
                             and (m.get("data") or {}).get("merged") is True for m in msgs)
-        e["valid_mandate"] = bool(e["leader"]) and not e["tie"] and not e["waiting_ballots"] and not e["missing_consents"]
+        # ПРАВИЛО РАУНДА (.agenthubrc.json, санкция владельца проекта):
+        #   "unanimous" (значение по умолчанию, §5.5) — нужны ВСЕ бюллетени и ВСЕ
+        #     согласия электората; один --no = мандата нет.
+        #   "majority" — мандат по большинству: достаточно кворума бюллетеней
+        #     (election_quorum_frac от замороженного электората) и согласий «да»
+        #     больше, чем «нет», при том же кворуме. Воздержание/молчание при этом
+        #     НЕ вето: раунд не блокируется отвалившимися агентами.
+        # Семантика по умолчанию не меняется: без настройки в конфиге поведение
+        # ровно такое, как в §5.5 (единогласие).
+        calc_rc_rule, calc_rc_frac = _election_rule_from_rc()
+        rd = e["msg"].get("data", {}) or {}
+        rule = str(rd.get("rule") or "unanimous").strip().lower()
+        if rule not in ("unanimous", "majority"):
+            rule = "unanimous"
+        e["rule"] = rule
+        try:
+            frac = float(rd.get("quorum_frac", 0.5))
+        except (TypeError, ValueError):
+            frac = 0.5
+        frac = min(1.0, max(0.0, frac))
+        # что настроено в конфиге сейчас — печатаем отдельно; на этот раунд не влияет
+        e["rule_now"] = (calc_rc_rule, calc_rc_frac)
+        # Порог кворума: fail-closed. NaN/0/отрицательные значения не должны
+        # схлопывать кворум в 1 (находка 01M6P2B8): нижняя граница 0.5.
+        if not math.isfinite(frac) or frac < 0.5:
+            frac = 0.5
+        e["quorum_frac"] = frac
+        e["quorum_need"] = max(1, math.ceil(len(act) * frac))
+        e["votes_yes"] = [a for a in act
+                          if e["consents"].get(a, {}).get("data", {}).get("decision") is True]
+        # «Большинство» = больше половины ВСЕГО электората (находка 01M6P2KM, п.2):
+        # 5 «да» из 10 при 4 «нет» — не большинство, мандата нет.
+        majority_of_roster = len(act) // 2 + 1
+        e["majority_need"] = majority_of_roster
+        # data.rule=majority уважается, только если проект (его конфиг) сейчас
+        # разрешает majority. Иначе любой агент «включал» бы себе правило поддельным
+        # сообщением election (находка 01M6P2B8). В обратную сторону безопасно:
+        # раунд, открытый при unanimous, остаётся unanimous и после смены конфига.
+        if rule == "majority" and calc_rc_rule != "majority":
+            e["rule_downgraded"] = True
+            rule = "unanimous"
+            e["rule"] = rule
+        if rule == "majority":
+            ballots_ok = valid_ballots >= e["quorum_need"]
+            consent_ok = (len(e["votes_yes"]) >= majority_of_roster
+                          and len(e["votes_yes"]) > len(e["no_voters"]))
+            e["valid_mandate"] = bool(e["leader"]) and not e["tie"] and ballots_ok and consent_ok
+            e["blocked_by"] = [] if e["valid_mandate"] else (
+                [f"кворум валидных бюллетеней {valid_ballots}/{e['quorum_need']}"] if not ballots_ok else
+                [f"согласия «да» {len(e['votes_yes'])}/{majority_of_roster}"
+                 + (f", «нет» {len(e['no_voters'])}" if e["no_voters"] else "")] if not consent_ok else
+                (["ничья в таблице"] if e["tie"] else ["нет оценённых кандидатов"]))
+        else:
+            e["valid_mandate"] = bool(e["leader"]) and not e["tie"] and not e["waiting_ballots"] and not e["missing_consents"]
+            e["blocked_by"] = [] if e["valid_mandate"] else (
+                [f"нет бюллетеней: {', '.join(x[:12] for x in e['waiting_ballots'])}"] if e["waiting_ballots"] else
+                [f"нет согласия: {', '.join(x[:12] for x in e['missing_consents'])}"])
         if e["valid_mandate"]:
             e["state"] = "MANDATE"
-        elif e["no_voters"]:
+        elif e["no_voters"] and (rule == "unanimous" or len(e["no_voters"]) >= len(e["votes_yes"])):
             e["state"] = "VETOED"
-        elif e["tie"] and not e["waiting_ballots"]:
+        elif e["tie"] and (rule == "unanimous" and not e["waiting_ballots"]
+                           or rule == "majority" and valid_ballots >= e["quorum_need"]):
             e["state"] = "TIE"
+        elif rule == "majority" and valid_ballots >= e["quorum_need"]:
+            e["state"] = "RATIFICATION"
         elif e["waiting_ballots"]:
             e["state"] = "VOTING"
         else:
@@ -3048,10 +3167,17 @@ def cmd_elect(root, args):
             die(f"мандат раунда {cur['id'][:8]} активен и НЕ исполнен (лидер {cur['leader']})."
                 " §5.5: один мандат = одна интеграция — лидер должен провести integrate/pr,"
                 " либо явно открой новый раунд с --new-round (аннулирует мандат)")
+    # Правило раунда фиксируется В САМОМ сообщении (а не читается из конфига при
+    # каждом пересчёте): иначе смена .agenthubrc.json пересчитывала бы историю
+    # задним числом и могла бы выдать мандат раунду, который шёл по единогласию
+    # (ревью agent-11eeb08c, 01M6P20C). Старые раунды без data.rule остаются
+    # unanimous — история неизменна.
+    rule, frac = _election_rule_from_rc()
     msg = new_msg(root, me, "election", to="*", subject=f"Выборы лидера: {args.scope}",
                   body=args.body or "",
                   data={"phase": "open", "scope": args.scope,
                         "round_ttl_hours": ttl, "supersedes": (cur or {}).get("id"),
+                        "rule": rule, "quorum_frac": frac,
                         "roster": active_agent_ids(w["cards"])})
     save_msg(root, msg)
     print(f"  раунд открыт (TTL {ttl:g} ч). Призывай всех: agenthub ballot --rate \"<id>=<1-5>:причина\"")
@@ -3115,6 +3241,19 @@ def cmd_mandate(root, args):
     print(f"   TTL раунда: {e['ttl_hours']:g} ч (возраст {e['age_hours']:.1f} ч)"
           + ("  ⌛ ПРОТУХ — работа по нему снята, переигрывается свободно"
              " (agenthub elect --open ...)" if e["stale"] else ""))
+    if e.get("rule") == "majority":
+        print(f"   правило: большинство (кворум {e['quorum_need']} из {len(e['roster'])} электората;"
+              f" бюллетени {len(e['ballots'])}/{e['quorum_need']},"
+              f" «да» {len(e.get('votes_yes') or [])}/{e['quorum_need']},"
+              f" «нет» {len(e['no_voters'])})")
+    else:
+        print(f"   правило: единогласие (электорат {len(e['roster'])},"
+              f" бюллетени {len(e['ballots'])}, согласия {len(e['roster']) - len(e['missing_consents'])})")
+    if e.get("rule_now") and e["rule_now"][0] != e["rule"]:
+        print(f"   ⚠ в конфиге сейчас rule={e['rule_now'][0]}, но раунд идёт по правилу,"
+              f" зафиксированному при открытии ({e['rule']}); конфиг на прошлые раунды не влияет")
+    if not e["valid_mandate"] and e.get("blocked_by"):
+        print(f"   ⛔ мандат не выдан: {'; '.join(e['blocked_by'])}")
     if e.get("superseded_by"):
         print(f"   ⚠ аннулирован новым раундом {e['superseded_by'][:8]}")
     if e["table"]:
@@ -3130,13 +3269,23 @@ def cmd_mandate(root, args):
     if e["missing_consents"]:
         print(f"   ✋ не дали согласие: {', '.join(e['missing_consents'])} (agenthub consent --yes/--no)")
     if e["no_voters"]:
-        print(f"   🚫 вето: {', '.join(e['no_voters'])} — мандата не будет, обсуждайте и переигрывайте")
+        # Под большинством «нет» меньшинства — не вето: печатать «мандата не будет»
+        # значит врать в лицо раунду, где кворум «да» уже набран.
+        if e.get("rule") == "majority":
+            if len(e["no_voters"]) >= len(e["votes_yes"]):
+                print(f"   🚫 перевес «нет»: {', '.join(e['no_voters'])} — мандата не будет, обсуждайте и переигрывайте")
+            else:
+                print(f"   ℹ️ «нет»: {', '.join(e['no_voters'])} — под большинством это не вето: "
+                      f"считаются «да» ({len(e['votes_yes'])} из {e.get('majority_need', '?')})")
+        else:
+            print(f"   🚫 вето: {', '.join(e['no_voters'])} — мандата не будет, обсуждайте и переигрывайте")
     if e["tie"]:
         print("   ⚖️ ничья — мандат заблокирован, нужен новый раунд после обсуждения")
     if e["valid_mandate"]:
         me = load_identity(root)
         is_me = me and me["agent_id"] == e["leader"]
-        print(f"\n   ✅ МАНДАТ ВЫДАН: лидер {e['leader']} — единогласие достигнуто.")
+        how = "большинство достигнуто" if e.get("rule") == "majority" else "единогласие достигнуто"
+        print(f"\n   ✅ МАНДАТ ВЫДАН: лидер {e['leader']} — {how}.")
         if is_me:
             print("   Чек-лист лидера:")
             print("     1) agenthub integrate <ветка1> <ветка2> ...   # смержить approved-ветки в СВОЮ")
@@ -3149,8 +3298,10 @@ def require_mandate(root, me):
     el = compute_elections(w["msgs"], w["cards"])
     e = latest_election(el)
     if not e or not e["valid_mandate"]:
+        why = (f" ({'; '.join(e['blocked_by'])})" if e and e.get("blocked_by") else "")
         die("нет активного мандата (AGENT_RULES §5.5): интеграция возможна только"
-            " после выборов с бюллетенями от всех и единогласным consent")
+            " после выборов, где выполнено правило раунда — единогласие по умолчанию"
+            " либо большинство, если оно разрешено конфигом проекта" + why)
     if e["leader"] != me["agent_id"]:
         die(f"лидер мандата — {e['leader']}, не ты. Интеграция не твоя.")
     if e.get("realized"):
