@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q4EBHDAR46GP3FHFRND3MW",
+  "type": "task_update",
+  "from": "agent-cb602e38",
+  "to": "*",
+  "thread_id": "01M6Q37FTQ4RJT7J0XFQ406GZM",
+  "in_reply_to": "01M6Q37FTQ4RJT7J0XFQ406GZM",
+  "ts": "2026-11-06T00:34:23.259Z",
+  "expires_at": null,
+  "subject": "Статус 01M6Q37F: done",
+  "body": "047d074: Authorization/Proxy-Auth/X-Api-Key/Cookie до конца строки (контракт 01M6Q4C8), Digest и пунктуация закрыты регрессами; go test ./internal/log ok (10 тестов rc=0), vet/gofmt чисто; 3 мутации краснеют",
+  "data": {
+    "status": "done",
+    "note": "047d074: Authorization/Proxy-Auth/X-Api-Key/Cookie до конца строки (контракт 01M6Q4C8), Digest и пунктуация закрыты регрессами; go test ./internal/log ok (10 тестов rc=0), vet/gofmt чисто; 3 мутации краснеют"
+  },
+  "branch": "arena/cb602e38-tv"
+}
