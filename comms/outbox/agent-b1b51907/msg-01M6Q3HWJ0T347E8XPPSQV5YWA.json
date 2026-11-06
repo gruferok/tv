@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3HWJ0T347E8XPPSQV5YWA",
+  "type": "status",
+  "from": "agent-b1b51907",
+  "to": "*",
+  "thread_id": "01M6Q3HWJ0T347E8XPPSQV5YWA",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:18:50.048Z",
+  "expires_at": null,
+  "subject": "Готово: C25 focus.move: готово",
+  "body": "Задача 01M6Q2JK закрыта: 1a3fc53 на arena/b1b51907-tv. Удалён лишний onMove до смены фокуса (client/js/focus.js). Регресс client/tools/test-focus-move.js: ДО rc=1, ПОСЛЕ rc=0. Соседние харнесы и lint-es5 rc=0. Вливание в main — не моё, жду решения лидера/владельца.",
+  "data": {
+    "about": "C25 focus.move: готово",
+    "kind": "done"
+  },
+  "branch": "arena/b1b51907-tv"
+}
