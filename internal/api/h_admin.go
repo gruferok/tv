@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
@@ -51,11 +52,19 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	level := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("level")))
 	entries := []LogEntryDTO{}
 	if s.d.Log != nil {
-		for _, e := range s.d.Log.Recent(tail) {
+		// Сначала фильтр по уровню, затем обрезка хвоста: раньше Recent(tail)
+		// вызывался ДО фильтра, и tail=200&level=warn искал warn только среди
+		// последних 200 записей кольца (C24, rev/10-consensus.md). Кольцо
+		// ограничено 500 записями (internal/log ringSize), поэтому берём его
+		// целиком; Recent сам урежет запрос до фактической длины.
+		for _, e := range s.d.Log.Recent(math.MaxInt) {
 			if level != "" && !strings.EqualFold(e.Level, level) {
 				continue
 			}
 			entries = append(entries, LogEntryDTO{Time: e.Time, Level: e.Level, Msg: e.Msg, Attrs: e.Attrs})
+		}
+		if len(entries) > tail {
+			entries = entries[len(entries)-tail:]
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
