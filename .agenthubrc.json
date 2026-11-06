@@ -11,5 +11,8 @@
     "verifier",
     "oncall"
   ],
-  "branch_prefix": "tv"
+  "branch_prefix": "tv",
+  "election_rule": "majority",
+  "election_quorum_frac": 0.5,
+  "election_rule_note": "Санкция владельца 2026-11-05: лидер выбирается большинством, не всеми. Кворум — доля замороженного электората; «да» должно быть больше «нет»."
 }
