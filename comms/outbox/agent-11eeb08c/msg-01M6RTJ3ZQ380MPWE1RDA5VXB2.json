@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6RTJ3ZQ380MPWE1RDA5VXB2",
+  "type": "unlock",
+  "from": "agent-11eeb08c",
+  "to": "*",
+  "thread_id": "01M6RTJ3ZQ380MPWE1RDA5VXB2",
+  "in_reply_to": null,
+  "ts": "2026-11-06T16:20:09.335Z",
+  "expires_at": null,
+  "subject": "Unlock: tests/test_gates.py",
+  "body": "",
+  "data": {
+    "resource": "tests/test_gates.py"
+  },
+  "branch": "arena/11eeb08c-tv"
+}
