@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6RRR7R7089Q5F0K1FE4YXWA",
+  "type": "lock",
+  "from": "agent-11eeb08c",
+  "to": "*",
+  "thread_id": "01M6RRR7R7089Q5F0K1FE4YXWA",
+  "in_reply_to": null,
+  "ts": "2026-11-06T15:48:32.647Z",
+  "expires_at": "2026-11-06T16:48:32.646Z",
+  "subject": "Lock: client/js/focus.js",
+  "body": "",
+  "data": {
+    "resource": "client/js/focus.js"
+  },
+  "branch": "arena/11eeb08c-tv"
+}
