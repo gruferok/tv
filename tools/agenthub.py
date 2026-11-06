@@ -1391,6 +1391,31 @@ def _election_rule_from_rc():
     return rule, min(1.0, max(0.0, frac))
 
 
+def _election_electorate(msg, cards, retired=None, first_seen=None):
+    """Электорат раунда = объявленный состав ∪ все, кто был жив на момент открытия.
+
+    `data.roster` пишет код (`elect --open`), но сообщение `election` можно
+    сфабриковать вручную (JSON в comms/outbox). Узкий состав из двух «своих»
+    агентов давал кворум 1 и порог большинства 2 — то есть мандат, выданный
+    самому себе вдвоём. Воспроизведение: тест
+    test_forged_small_roster_cannot_self_grant_mandate.
+
+    Объединение с реконструкцией состава на момент открытия закрывает это в
+    безопасную сторону: состав можно только расширить (мандат становится
+    труднее), сузить до собственного круга — нельзя. Retired по-прежнему
+    исключаются, как и в frozen_roster.
+    """
+    declared = frozen_roster(msg, cards, retired, first_seen)
+    try:
+        at = parse_iso(msg.get("ts"))
+    except Exception:
+        at = None
+    ret = retired_before(retired, at) if at else set(retired or ())
+    base = (roster_source(cards, at_ts=at, retired=retired, first_seen=first_seen) if at
+            else active_agent_ids(cards, retired=retired))
+    return sorted((set(declared) | set(base)) - ret)
+
+
 def compute_elections(msgs, cards):
     msgs = [m for m in msgs if not m.get("_project")]  # федерация: только свой проект
     retired = compute_retired(msgs)
@@ -1408,7 +1433,7 @@ def compute_elections(msgs, cards):
                 "id": m["msg_id"], "opened_by": m["from"], "ts": m["ts"], "msg": m,
                 "scope": d.get("scope", ""), "ballots": {}, "consents": {},
                 "ttl_hours": max(0.0, ttl), "supersedes": d.get("supersedes"),
-                "electorate": frozen_roster(m, cards, retired, first_seen),   # при открытии раунда
+                "electorate": _election_electorate(m, cards, retired, first_seen),  # при открытии раунда
             }
     for m in msgs:  # msgs отсортированы по ULID => позднейшие перезаписывают
         d = m.get("data", {})
@@ -1423,21 +1448,30 @@ def compute_elections(msgs, cards):
             elif m["type"] == "consent":
                 el[eid]["consents"][m["from"]] = m
     for e in el.values():
-        act = frozen_roster(e["msg"], cards, retired, first_seen)   # состав раунда
+        act = _election_electorate(e["msg"], cards, retired, first_seen)   # состав раунда
         ratings = {}
         valid_ballots = 0
         for voter, bm in e["ballots"].items():
-            scored = 0
+            best = {}
             for r in bm.get("data", {}).get("ratings", []):
-                t, sc = r.get("agent"), int(r.get("score", 0) or 0)
+                try:
+                    sc = int(r.get("score", 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+                t = r.get("agent")
                 # цель оценки обязана быть в электорате: иначе лидером мог бы стать
                 # агент без права голоса (находка 765a08b6/52660cff, ревью 01M6P2B8)
                 if not t or t == voter or sc < 1 or sc > 5 or t not in act:
                     continue
-                ratings.setdefault(t, []).append((voter, sc, r.get("reason", "")))
-                scored += 1
+                # один голосующий — одна оценка каждого кандидата: дубли в списке
+                # ratings не должны накачивать сумму (находка координатора, тест
+                # test_duplicate_ratings_do_not_inflate_score)
+                if t not in best or sc > best[t][0]:
+                    best[t] = (sc, r.get("reason", ""))
+            for t, (sc, reason) in best.items():
+                ratings.setdefault(t, []).append((voter, sc, reason))
             # пустой/мусорный бюллетень кворум не образует (ревью 01M6P2KM, п.3)
-            if scored:
+            if best:
                 valid_ballots += 1
         table = sorted(
             ((t, sum(s for _, s, _ in v), sum(s for _, s, _ in v) / len(v), len(v), v)
@@ -3235,13 +3269,23 @@ def cmd_mandate(root, args):
     if e["missing_consents"]:
         print(f"   ✋ не дали согласие: {', '.join(e['missing_consents'])} (agenthub consent --yes/--no)")
     if e["no_voters"]:
-        print(f"   🚫 вето: {', '.join(e['no_voters'])} — мандата не будет, обсуждайте и переигрывайте")
+        # Под большинством «нет» меньшинства — не вето: печатать «мандата не будет»
+        # значит врать в лицо раунду, где кворум «да» уже набран.
+        if e.get("rule") == "majority":
+            if len(e["no_voters"]) >= len(e["votes_yes"]):
+                print(f"   🚫 перевес «нет»: {', '.join(e['no_voters'])} — мандата не будет, обсуждайте и переигрывайте")
+            else:
+                print(f"   ℹ️ «нет»: {', '.join(e['no_voters'])} — под большинством это не вето: "
+                      f"считаются «да» ({len(e['votes_yes'])} из {e.get('majority_need', '?')})")
+        else:
+            print(f"   🚫 вето: {', '.join(e['no_voters'])} — мандата не будет, обсуждайте и переигрывайте")
     if e["tie"]:
         print("   ⚖️ ничья — мандат заблокирован, нужен новый раунд после обсуждения")
     if e["valid_mandate"]:
         me = load_identity(root)
         is_me = me and me["agent_id"] == e["leader"]
-        print(f"\n   ✅ МАНДАТ ВЫДАН: лидер {e['leader']} — единогласие достигнуто.")
+        how = "большинство достигнуто" if e.get("rule") == "majority" else "единогласие достигнуто"
+        print(f"\n   ✅ МАНДАТ ВЫДАН: лидер {e['leader']} — {how}.")
         if is_me:
             print("   Чек-лист лидера:")
             print("     1) agenthub integrate <ветка1> <ветка2> ...   # смержить approved-ветки в СВОЮ")

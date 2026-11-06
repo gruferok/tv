@@ -14,7 +14,7 @@
 """
 import importlib.util
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -187,21 +187,79 @@ class ElectionRuleTest(unittest.TestCase):
         self.assertFalse(e["valid_mandate"])
 
     def test_leader_must_be_inside_electorate(self):
-        """Голоса за агента вне электората не делают его лидером."""
+        """Голоса за агента вне электората не делают его лидером.
+
+        «Вне электората» = агента не было на момент открытия раунда: его карточка
+        появилась позже (since/ts > ts раунда). Агент, который уже был жив на
+        момент открытия, теперь попадает в состав автоматически (см.
+        _election_electorate) — это и есть защита от узкого объявленного состава.
+        """
         ah._RC["election_rule"] = "majority"
         self.round_rule, self.round_frac = "majority", 0.5
         self.ballots = ELECTORATE[:6]
         self.consents = {a: True for a in ELECTORATE[:6]}
         msgs, cards = _world(self.ballots, self.consents, rule="majority")
         outsider = "agent-outsider"
+        later = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
         cards[outsider] = {"agent_id": outsider, "alias": "outsider", "role": "researcher",
-                           "status": "ready", "since": NOW, "ts": NOW}
+                           "status": "ready", "since": later, "ts": later}
         for m in msgs:
             if m["type"] == "quality_vote":
                 m["data"]["ratings"] = [{"agent": outsider, "score": 5, "reason": "вне электората"}]
         e = list(ah.compute_elections(msgs, cards).values())[0]
+        self.assertNotIn(outsider, e["roster"])
         self.assertNotEqual(e["leader"], outsider)
         self.assertFalse(e["table"] and e["table"][0][0] == outsider)
+
+    # ── находки координатора 2026-11-06 (самовыдача мандата, накачка суммы) ────
+
+    def test_forged_small_roster_cannot_self_grant_mandate(self):
+        """Фальшивый раунд «нас двое» не должен выдавать мандат: состав = живые на момент открытия.
+
+        Воспроизведение дыры: сообщение type=election с data.roster из двух агентов
+        (любой агент может положить JSON в comms/outbox) давало кворум 1 и порог
+        большинства 2 → один бюллетень + два «да» = MANDATE. Теперь объявленный
+        состав объединяется с реконструкцией на момент открытия, поэтому порог
+        считается по всему живому составу.
+        """
+        ah._RC["election_rule"] = "majority"
+        ah._RC["election_quorum_frac"] = 0.5
+        a, b = "agent-a1", "agent-a2"
+        msgs = [
+            _msg("01EL0000000000000000000001", a, "election",
+                 {"scope": "самовыдача", "roster": [a, b], "rule": "majority", "quorum_frac": 0.5}),
+            _msg("01V0000000000000000000001", b, "quality_vote",
+                 {"election": "01EL0000000000000000000001",
+                  "ratings": [{"agent": a, "score": 5, "reason": "свой"}]}),
+            _msg("01C0000000000000000000001", a, "consent",
+                 {"election": "01EL0000000000000000000001", "decision": True}),
+            _msg("01C0000000000000000000002", b, "consent",
+                 {"election": "01EL0000000000000000000001", "decision": True}),
+        ]
+        cards = {x: {"agent_id": x, "alias": x, "role": "researcher", "status": "ready",
+                     "since": NOW, "ts": NOW} for x in ELECTORATE}
+        e = list(ah.compute_elections(msgs, cards).values())[0]
+        self.assertGreaterEqual(len(e["roster"]), len(ELECTORATE), "узкий состав не должен выжить")
+        self.assertEqual(e["quorum_need"], 5)
+        self.assertEqual(e["majority_need"], 6)
+        self.assertFalse(e["valid_mandate"], "мандат вдвоём — самовыдача")
+
+    def test_duplicate_ratings_do_not_inflate_score(self):
+        """Дубли оценок в одном бюллетене не накачивают сумму: одна оценка на кандидата."""
+        ah._RC["election_rule"] = "majority"
+        self.round_rule, self.round_frac = "majority", 0.5
+        self.ballots = ELECTORATE[:6]
+        self.consents = {a: True for a in ELECTORATE[:6]}
+        msgs, cards = _world(self.ballots, self.consents, rule="majority")
+        for m in msgs:
+            if m["type"] == "quality_vote":
+                m["data"]["ratings"] = [{"agent": "agent-a2", "score": 5, "reason": "x"}] * 7
+        e = list(ah.compute_elections(msgs, cards).values())[0]
+        row = [r for r in e["table"] if r[0] == "agent-a2"][0]
+        # agent-a2 сам себя не оценивает: голосуют a1,a3..a6 → 5 голосующих, по 5 максимум
+        voters = [a for a in self.ballots if a != "agent-a2"]
+        self.assertEqual(row[1], 5 * len(voters), "сумма = 5 за каждого голосующего, дубли не считаются")
+        self.assertEqual(row[3], len(voters), "голосов за кандидата = число бюллетеней, не число строк")
 
 
 if __name__ == "__main__":
