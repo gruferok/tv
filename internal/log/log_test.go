@@ -154,6 +154,23 @@ func TestRedactTextKeepsHarmlessFields(t *testing.T) {
 		}
 	}
 
+	// Ревью 01M6Q52R: форма через «=» тоже обязана скрывать значение до конца
+	// строки — Digest несёт параметры через запятую, ключ может содержать «;»/«,».
+	for _, c := range []struct{ in, want string }{
+		{`authorization=Digest username="u", realm="r", response="deadbeef"`, "authorization=***"},
+		{"X-Api-Key=abc;def,ghi", "X-Api-Key=***"},
+		{"authorization=Bearer eyJhbGciOiJIUzI1NiJ9.X", "authorization=***"},
+		// ОГРАНИЧЕНИЕ КОНТРАКТА (ревью 01M6Q52R, A): для остальных query-параметров
+		// значение ограничено разделителями запроса — это значения параметров,
+		// а не креденшелы. Поведение зафиксировано тестом, а не «как получилось».
+		{"?token=abc;def,ghi", "?token=***;def,ghi"},
+		{"?token=abc&x=1", "?token=***&x=1"},
+	} {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+
 	// Ревью 01M6Q463: имя заголовка примыкает к префиксу построчного лога
 	// (>, |, -) — раньше такой заголовок не маскировался вовсе.
 	for _, c := range []struct{ in, want string }{
@@ -265,6 +282,33 @@ func TestRedactTextHidesAuthHeaders(t *testing.T) {
 		if got := RedactText(c.in); got != c.want {
 			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
 		}
+	}
+}
+
+// ОГРАНИЧЕНИЕ КОНТРАКТА (ревью 01M6Q52R, находка B), зафиксировано тестом, а не
+// молчаливым поведением: RedactText — построчный редактор. Если строка содержит
+// секрет в заголовке, хвост строки скрывается ВМЕСТЕ с секретом. Для целых
+// JSON-объектов это означает порчу структуры, поэтому к ним применяется
+// RedactJSON (он маскирует только значение поля, структура сохраняется).
+// Проверяется именно поведение: если кто-то решит «сохранять хвост», тест
+// упадёт, и решение придётся принимать осознанно.
+func TestRedactTextSwallowsTailInStructuredLines(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// JSON-запись: скрывается значение, замыкающие кавычки/скобки сохраняются,
+		// но соседние поля строкой не спасаются — для них нужен RedactJSON.
+		{`{"note":"Authorization: Bearer abc","keep":"ok","user":"ivan"}`, `{"note":"Authorization: ***"}`},
+		{"[Authorization: Bearer abc] tail=important", "[Authorization: ***"},
+		{"ts=1 Authorization: Bearer abc user=bob action=login", "ts=1 Authorization: ***"},
+	}
+	for _, c := range cases {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q (контракт: хвост скрывается)", c.in, got, c.want)
+		}
+	}
+	// Правильный путь для структур: RedactJSON сохраняет и структуру, и соседние поля.
+	out := string(RedactJSON([]byte(`{"note":"Authorization: Bearer abc","keep":"ok"}`)))
+	if strings.Contains(out, "abc") || !strings.Contains(out, `"keep":"ok"`) {
+		t.Errorf("RedactJSON: секрет не скрыт или потеряно поле: %s", out)
 	}
 }
 
