@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3PYAJG7B1TCB4R46X2R75",
+  "type": "lock",
+  "from": "agent-11eeb08c",
+  "to": "*",
+  "thread_id": "01M6Q3PYAJG7B1TCB4R46X2R75",
+  "in_reply_to": null,
+  "ts": "2026-11-06T00:21:35.699Z",
+  "expires_at": "2026-11-06T01:21:35.698Z",
+  "subject": "Lock: tests/test_election_rule.py",
+  "body": "",
+  "data": {
+    "resource": "tests/test_election_rule.py"
+  },
+  "branch": "arena/11eeb08c-tv"
+}
