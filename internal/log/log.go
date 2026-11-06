@@ -367,15 +367,62 @@ func Redact(key string, v any) any {
 
 // secretParamRe находит значения секретных query-параметров. Ключ ограничен
 // границей слова, чтобы «monkey=» не считался секретом.
-var secretParamRe = regexp.MustCompile(`(?i)([?&;\s])(token|pass|password|api_?key|key|secret|authorization)=([^&\s"'#]+)`)
+var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|api_?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#]+)`)
+
+// secretHeaderRe находит HTTP-заголовки с секретом и их значение целиком:
+// «Authorization: Bearer eyJ…», «Proxy-Authorization: Basic …», «X-Api-Key: …»,
+// «Cookie: …». Значение забирается до конца строки вместе с префиксом схемы
+// (Bearer/Basic), потому что сам префикс секретом не является, а токен — да.
+//
+// Имя заголовка должно стоять в начале строки или после разделителя, иначе
+// «myauthorization» и «X-Api-Keys» ловились бы как секреты. Группа `\b` перед
+// именем этого не даёт, поэтому разделитель перечислен явно.
+// Значение — группа 3: всё до конца строки, кроме закрывающей кавычки/скобки,
+// чтобы в JSON- и списковых записях не съедался синтаксис вокруг значения.
+var secretHeaderRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{])((?:proxy-)?authorization|x-api-key|cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"'\)\]]+)`)
+
+// secretFieldRe — секрет в JSON-подобной записи: поле с именем
+// authorization/x-api-key/cookie и строковое значение в кавычках. Отдельное
+// правило нужно потому, что форма «"authorization": "Bearer …"» — это не
+// HTTP-заголовок (двоеточие внутри строки), и secretHeaderRe её не видит.
+// Ключ ограничен кавычками/разделителями, чтобы «myauthorization» не совпадал.
+var secretFieldRe = regexp.MustCompile(`(?i)(["']?(?:(?:proxy-)?authorization|x-api-key|cookie|set-cookie)["']?[ \t]*[:=][ \t]*)(["'])([^"']*)(["'])`)
+
+// alreadyMaskedRe — значение уже замаскировано (повторный проход не должен
+// превращать «***» в «*****» или менять форму результата).
+var alreadyMaskedRe = regexp.MustCompile(`^\*+$`)
 
 // RedactText вырезает секреты из произвольного текста: URL с ?token=…, пары
-// key=value в сообщениях об ошибках. Возвращает исходную строку, если секретов нет.
+// key=value в сообщениях об ошибках и HTTP-заголовки с токеном
+// (Authorization/Proxy-Authorization/X-Api-Key/Cookie). Возвращает исходную
+// строку, если секретов нет.
 func RedactText(s string) string {
 	if s == "" {
 		return s
 	}
-	return secretParamRe.ReplaceAllString(s, "$1$2=***")
+	out := secretHeaderRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := secretHeaderRe.FindStringSubmatch(m)
+		if sub == nil {
+			return m
+		}
+		// Пустое значение — не секрет (не превращаем «Cookie: » в «Cookie: ***»).
+		if strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
+			return m
+		}
+		return sub[1] + sub[2] + ": ***"
+	})
+	// JSON-подобные записи: «"authorization": "Bearer …"» → «"authorization": "***"»,
+	// кавычки и синтаксис вокруг значения сохраняются.
+	out = secretFieldRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := secretFieldRe.FindStringSubmatch(m)
+		if sub == nil || strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
+			return m
+		}
+		return sub[1] + sub[2] + "***" + sub[4]
+	})
+	// Схема авторизации (Bearer/Basic) не секрет, но токен после неё — да:
+	// «authorization=Bearer eyJ…» маскируется целиком до конца значения.
+	return secretParamRe.ReplaceAllString(out, "${1}${2}=***")
 }
 
 // RedactJSON проходит по JSON-объекту и маскирует секретные поля (для debug/bundle).
