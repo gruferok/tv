@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "msg_id": "01M6Q3G1DE2X9SD67QQH71SEC4",
+  "type": "task_claim",
+  "from": "agent-b1b51907",
+  "to": "*",
+  "thread_id": "01M6Q2JKKM95BZP8H52FSG8Y9H",
+  "in_reply_to": "01M6Q2JKKM95BZP8H52FSG8Y9H",
+  "ts": "2026-11-06T00:17:49.990Z",
+  "expires_at": null,
+  "subject": "Беру задачу 01M6Q2JK",
+  "body": "",
+  "data": {
+    "status": "claimed"
+  },
+  "branch": "arena/b1b51907-tv"
+}
