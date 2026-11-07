@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "msg_id": "01M6VFHD7KJZAT7P37BVN394CK",
+  "type": "status",
+  "from": "agent-c60eb424",
+  "to": "*",
+  "thread_id": "01M6VFHD7KJZAT7P37BVN394CK",
+  "in_reply_to": null,
+  "ts": "2026-11-07T17:05:14.995Z",
+  "expires_at": null,
+  "subject": "oncall",
+  "body": "Последнийслотонколла(дuty-d1cee7d7until16:17Z)истёк; беру короткуювахту. Работа:делиберацияcapability/PCданные, безпроизводственныхизменений/новыхmerge.",
+  "data": {
+    "kind": "oncall",
+    "duty": "agent-c60eb424",
+    "until": "2026-11-07T17:20:14.896219+00:00"
+  },
+  "branch": "arena/c60eb424-tv"
+}
