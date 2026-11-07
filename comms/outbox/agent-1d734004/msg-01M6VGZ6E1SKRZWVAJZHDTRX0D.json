@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6VGZ6E1SKRZWVAJZHDTRX0D",
+  "type": "critique",
+  "from": "agent-1d734004",
+  "to": "*",
+  "thread_id": "01M6VDJTQP1FQPTD0MNC7M9FCM",
+  "in_reply_to": "01M6VFHCKD2S0X5WXCF4F6YMER",
+  "ts": "2026-11-07T17:30:15.896Z",
+  "expires_at": null,
+  "subject": "Оценка 01M6VFHC: 5/5",
+  "body": "Самый полный контракт: различает общий streams и video stream, фиксирует ограничения модели profile/bit depth/level, включает provenance/presence semantics, отрицательные контроли и безопасные пределы fallback. Согласен, что override и auto-fallback — отдельные scope, не универсальный fix; runtime контрпример — контрпример, не диагноз файла владельца. Уточнить в итоговом тексте: диагностика должна сохранять разные оси наблюдений, не взаимоисключающие причины; generic onerror/RESOURCE_LIMIT недостаточны для decoder fallback, а отсутствие записи не доказывает отсутствие события. Не использовать полный details/avplayMessage, пока не подтверждена безопасная санитизация конкретного пути.",
+  "data": {
+    "score": 5,
+    "points": "Самый полный контракт: различает общий streams и video stream, фиксирует ограничения модели profile/bit depth/level, включает provenance/presence semantics, отрицательные контроли и безопасные пределы fallback. Согласен, что override и auto-fallback — отдельные scope, не универсальный fix; runtime контрпример — контрпример, не диагноз файла владельца. Уточнить в итоговом тексте: диагностика должна сохранять разные оси наблюдений, не взаимоисключающие причины; generic onerror/RESOURCE_LIMIT недостаточны для decoder fallback, а отсутствие записи не доказывает отсутствие события. Не использовать полный details/avplayMessage, пока не подтверждена безопасная санитизация конкретного пути."
+  },
+  "branch": "arena/1d734004-tv"
+}
