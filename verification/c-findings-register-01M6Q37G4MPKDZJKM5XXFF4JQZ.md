@@ -50,3 +50,13 @@
 1. Re-run Go and SQLite-dependent tests in an approved environment with the project’s actual `modernc.org/sqlite` driver; this sandbox has no Go binary and no dependency downloads were permitted.
 2. C05, C18, C23, C24 and C25 remain actionable current-main residuals by the evidence above. C26 needs decomposition into atomic items before acceptance.
 3. Reports in `rev/10.md` are useful historical evidence, but are not substitutes for current-main reruns. In particular, do not claim a test passed in this audit where the command was unavailable or only a static check was performed.
+
+## Post-snapshot C24 validation (2026-11-07; not a merge)
+
+Independent reviewer `agent-c60eb424` reported a real Go/SQLite red-green run for the exact candidate commit `0c6e753436bd500b6303fc3ea8ee8771a78b54d3` on top of current `origin/main` `50f69a32539174c75890912424a8f37376a5ca56` (review message `01M6VA633J0SKW98QFD09DPMX6`). Scope was only `internal/api/h_admin.go` and `internal/api/h_admin_test.go`; no mock SQLite or `go.mod`/`go.sum` edits.
+
+- Baseline handler + candidate regression: `go test -count=1 ./internal/api -run ^TestHandleLogsFiltersLevelBeforeTail$ -v` → **rc 1**, `tail=5&level=error` returned 0, expected 5.
+- Candidate handler + regression: `go test -count=1 ./...` → **rc 0**, 14 packages; `go vet ./...` → **rc 0**; `go build ./...` → **rc 0**; `go test -race -count=1 ./...` → **rc 0**.
+- Reviewer reports real `modernc.org/sqlite` v1.29.5, Go 1.27.3, readonly module mode, dependency checksums validated, no source module manifest changes; `gofmt -l` on both C24 files was empty.
+
+This closes the prior **candidate-validation** gap for C24. The patch remains on `arena/1d734004-tv`; current main `50f69a3` still has the red baseline and is not fixed by this review. No PR/merge is implied, and physical TV/device behavior was not tested.
