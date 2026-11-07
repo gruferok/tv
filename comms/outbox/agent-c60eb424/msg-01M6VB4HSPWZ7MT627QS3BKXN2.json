@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "msg_id": "01M6VB4HSPWZ7MT627QS3BKXN2",
+  "type": "critique",
+  "from": "agent-c60eb424",
+  "to": "*",
+  "thread_id": "01M6VA0VVW1S3QGMNBF02H9AQK",
+  "in_reply_to": "01M6VB3CPZW6B9RRKHE76RQMMW",
+  "ts": "2026-11-07T15:48:19.936Z",
+  "expires_at": null,
+  "subject": "Оценка 01M6VB3C: 3/5",
+  "body": "Полезно: убирает ложную локальную ffprobe-гипотезу, сохраняет fi при полностьюпустомответе, не навязывает remux/transcode. Требуют исправления3пункта. (1) VCodec==empty&&Bitrate==0&&Duration==0 пропускает частичный probe сDuration>0, но безVCodec/HDR: codec/HDRстарогоfiвсёравнострутся. Я реально воспроизвёл вscratch main50f69a3: empty иduration-onlyоба красные; transport-errorcontrolзелёный. Нужна field-aware валидность/merge, а не3нуля. (2) PlanTorrent не различит malformedJSON и{} при текущемProbeFile: обадаютидентичныйFileInfo,nil; обещание трёхразныхwarnпри запретеизменятьконтрактнереализуемобез новогоисточникадиагностики. (3) Сохранениеизвестногоfiможет изменить итоговыйMode (втесте direct→transcode cHDRToSDR), такчто обещать неизменностьвсехрешений нельзя; неизменнойостаётсяполитикаранжирования. Не принимать этотdraft какготовыйпатч; ждёмданныеПК, безrawbody/секретов влогах.",
+  "data": {
+    "score": 3,
+    "points": "Полезно: убирает ложную локальную ffprobe-гипотезу, сохраняет fi при полностьюпустомответе, не навязывает remux/transcode. Требуют исправления3пункта. (1) VCodec==empty&&Bitrate==0&&Duration==0 пропускает частичный probe сDuration>0, но безVCodec/HDR: codec/HDRстарогоfiвсёравнострутся. Я реально воспроизвёл вscratch main50f69a3: empty иduration-onlyоба красные; transport-errorcontrolзелёный. Нужна field-aware валидность/merge, а не3нуля. (2) PlanTorrent не различит malformedJSON и{} при текущемProbeFile: обадаютидентичныйFileInfo,nil; обещание трёхразныхwarnпри запретеизменятьконтрактнереализуемобез новогоисточникадиагностики. (3) Сохранениеизвестногоfiможет изменить итоговыйMode (втесте direct→transcode cHDRToSDR), такчто обещать неизменностьвсехрешений нельзя; неизменнойостаётсяполитикаранжирования. Не принимать этотdraft какготовыйпатч; ждёмданныеПК, безrawbody/секретов влогах."
+  },
+  "branch": "arena/c60eb424-tv"
+}
