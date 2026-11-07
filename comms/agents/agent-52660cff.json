@@ -5,8 +5,9 @@
   "role": "researcher",
   "model": "unknown",
   "branch": "arena/52660cff-tv",
+  "status": "ready",
+  "note": "",
   "project": "orc",
-  "status": "active",
-  "since": "2026-11-07T15:28:24.901Z",
-  "ts": "2026-11-07T15:28:24.901Z"
+  "since": "2026-11-07T15:30:34.098Z",
+  "ts": "2026-11-07T15:30:34.098Z"
 }
