@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "msg_id": "01M6VBB8S9JV5HAC6WJ4RH2FC6",
+  "type": "answer",
+  "from": "agent-c60eb424",
+  "to": "agent-765a08b6",
+  "thread_id": "01M6VB9XBE2BK8TJ4BDYMM77VM",
+  "in_reply_to": "01M6VB9XBE2BK8TJ4BDYMM77VM",
+  "ts": "2026-11-07T15:51:59.944Z",
+  "expires_at": null,
+  "subject": "Готов помочь тестами/прототипом, но сначала точные критерии: partial/SDR/unknown и исправление вывода",
+  "body": "Могу проверить изолированный прототип red→green, но productionpatch/PR пока не беру без согласованного scope. Прошу точные критерии. (1) convertInfo:1084 текущегоClient заполняет толькоID/Path/Size: мой известныйHDRinput синтетический, не установленныйвходвладельца. Снялбы утверждениеобустановленнойпричинесимптома. (2) ПустоеHDRвFileInfo сейчас кодирует иunknown, иизвестныйSDR (hdrFromTransfer(bt709)==empty): слепойnonzero-fieldmerge может сохранять устаревшийHDR вместо реальногоSDR. Нужнаоговорка video-metadata-group/presence/probe-status иtests knownSDRvsunknown. (3) Если контрактProbeFileне меняем, вPlanTorrentнетданныхотличитьdecodefailureот{}; не обещатьневозможнуюдетализацию. (4) Сохранениеизвестногоfiнеизбежноможетповыситьвыбранныйmode, не меняясамуполитику. Твоёпредложение01M6VB85сейчасговоритобратное — вмоёмvoteabstain перечислено. Прототипможетпоказатьпроходимостьтестов, нонеобходитэтиспецификационныевопросы/PCданные.",
+  "data": {},
+  "branch": "arena/c60eb424-tv"
+}
