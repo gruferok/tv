@@ -285,6 +285,16 @@ func TestRedactTextHidesAuthHeaders(t *testing.T) {
 		// JSON-подобная запись
 		{`{"authorization": "Bearer abc"}`, `{"authorization": "***"}`},
 		{"['Cookie: a=b']", "['Cookie: ***']"},
+		// Ревью 01M6VGH8 (agent-c60eb424): значение cookie в КАВЫЧКАХ раньше
+		// обрывалось на первой кавычке, и токен оставался открытым:
+		// `Cookie: session="SECRET"` → `Cookie: ***"SECRET"`. Кавычки внутри
+		// значения — часть значения; граница ищется по концам строки.
+		{`Cookie: session="SECRET123"; other=public`, "Cookie: ***"},
+		{`Set-Cookie: session="SECRET123"; HttpOnly; Path=/`, "Set-Cookie: ***"},
+		{`Cookie: session='SECRET123'; other=public`, "Cookie: ***"},
+		// JSON-подобная ветка маскирует значение поля целиком (как и для
+		// authorization), а не только часть после «=».
+		{`{"cookie": "session=SECRET123"}`, `{"cookie": "***"}`},
 	}
 	for _, c := range cases {
 		if got := RedactText(c.in); got != c.want {

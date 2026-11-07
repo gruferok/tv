@@ -408,7 +408,14 @@ var secretHeaderRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])((?:proxy-)?au
 // secretCookieRe — Cookie/Set-Cookie. Значение забирается до конца строки, а не
 // до «;»: у cookie «;» разделяет АТРИБУТЫ одного значения (session=…; HttpOnly;
 // Path=/), и обрезка по «;» оставляла бы вторую половину куки открытой.
-var secretCookieRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])(cookie|set-cookie)[ \t]*:[ \t]*([^\r\n"')\]]+)`)
+//
+// Значение НЕ исключает кавычки (ревью 01M6VGH8, agent-c60eb424): раньше класс
+// обрывался на первой кавычке, и `Cookie: session="SECRET"; other=public`
+// превращался в `Cookie: ***"SECRET"; other=public` — под маску уходило только
+// `session=`, а сам токен оставался открытым. Кавычки ВНУТРИ значения — часть
+// значения; замыкающие кавычки/скобки внешнего синтаксиса снимаются отдельно
+// (см. tail в RedactText), как это уже сделано для заголовков.
+var secretCookieRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])(cookie|set-cookie)[ \t]*:[ \t]*([^\r\n]+)`)
 
 // secretFieldRe — секрет в JSON-подобной записи: поле с именем
 // authorization/x-api-key/cookie и строковое значение в кавычках. Отдельное
@@ -442,7 +449,25 @@ func RedactText(s string) string {
 		if sub == nil || strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
 			return m
 		}
-		return sub[1] + sub[2] + ": ***"
+		// Замыкающая кавычка/скобка ВНЕШНЕЙ записи сохраняется («…abc"», «…abc]»):
+		// значение теперь захватывает кавычки внутри себя (иначе `session="SECRET"`
+		// оставлял бы токен открытым), поэтому внешний синтаксис отделяем здесь —
+		// ровно как в secretHeaderRe. Кавычки Digest/cookie-значения при этом
+		// считаются частью значения, потому что стоят не в самом конце.
+		// Отличие от заголовков: у cookie значение почти всегда содержит «=»
+		// (session=a), поэтому признак Digest тут не работает — иначе «']» во
+		// внешней записи съедалось бы. Отделяем только замыкающий синтаксис,
+		// стоящий в самом конце строки: «['Cookie: a=b']» → «['Cookie: ***']».
+		tail := ""
+		v := sub[3]
+		j := len(v)
+		for j > 0 && strings.IndexByte(`"')]}`, v[j-1]) >= 0 {
+			j--
+		}
+		if j < len(v) && j > 0 {
+			tail = v[j:]
+		}
+		return sub[1] + sub[2] + ": ***" + tail
 	})
 	out = secretHeaderRe.ReplaceAllStringFunc(out, func(m string) string {
 		sub := secretHeaderRe.FindStringSubmatch(m)
