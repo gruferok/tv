@@ -270,11 +270,12 @@
 
 ### P-26 · `GET /api/v1/subs/{session}/{lang}` — субтитры
 - **Цель:** внешние и встроенные субтитры доезжают до ТВ.
-- **Файлы:** править `internal/api/server.go`, `internal/playback`, `internal/fsmedia`, `docs/08`.
+- **Файлы:** создать `internal/subtitles/`, `internal/api/h_subs.go`; править `internal/api/server.go`, `internal/playback`, `internal/fsmedia`, `client/js/subs.js`, `docs/08`.
 - **Самопроверка:** `python3 tools/check-gotests.py && python3 tools/code-review/runner.py --jobs 8`.
 - **Приёмка:** маршрут перестаёт быть заглушкой; отдаёт WebVTT (`text/vtt`) с правильными `Content-Type` и `Range`; умеет SRT и ASS/SSA → WebVTT (конвертация времени и тегов); язык из `{lang}`; отсутствие языка → `404` с кодом; документирован в `docs/08`.
 - **Зависит от:** P-04
 - **Проверка:** headless + runtime
+- **Статус:** сделано: пакет `internal/subtitles` (UTF-8/UTF-16/CP1251/CP1252, SRT/ASS/SSA→WebVTT, кэш `data/subtitles/<sha256>.vtt`, sidecar + `ffmpeg`), `GET /api/v1/subs/{session}/{lang}` (`.vtt`, `.json`, `Range` 206, `?from=&to=`), оконная подгрузка в `client/js/subs.js`.
 
 ### P-27 · Каталог: провайдер и маппинг
 - **Цель:** карточки с постерами, связанные с локальными файлами и торрентами.

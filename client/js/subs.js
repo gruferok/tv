@@ -7,6 +7,7 @@
 
   var TICK_MS = 250;
   var WINDOW_SEC = 600;      /* окно выборки сегмента субтитров (±10 мин) */
+  var MAX_WINDOW_SEC = 43200;/* защитный потолок автодогрузки (12 ч), если длительность неизвестна */
 
   var cues = [];
   var trackUrl = '';
@@ -21,6 +22,7 @@
      новый load() на каждом обороте, пока не придёт ответ: те же реплики
      добавлялись по 2-4 раза (ревью 10 от 25.10.2026, п.1.1). */
   var loading = false;
+  var failedTarget = '';
 
   function subsLayer() { return document.getElementById('subs-layer'); }
 
@@ -96,15 +98,38 @@
     }
   }
 
-  function tick() {
-    if (!getTime || !cues.length) { return; }
-    var pos = getTime();
-    /* Сегментная догрузка: подошли к краю окна — просим следующий кусок.
-       Начало — от loadedTo (край загруженного окна), иначе каждый тик снова
-       запрашивал тот же диапазон. Флаг loading не даёт запросам наслаиваться. */
-    if (trackUrl && !loading && loadedTo > 0 && pos > loadedTo - 60) {
-      load(trackUrl, Math.floor(loadedTo), Math.floor(loadedTo) + WINDOW_SEC, true);
+  function maxWindowCeiling() {
+    if (ORC.player && typeof ORC.player.duration === 'function') {
+      var dur = Number(ORC.player.duration()) || 0;
+      if (dur > 0) { return dur + WINDOW_SEC; }
     }
+    return MAX_WINDOW_SEC;
+  }
+
+  function tick() {
+    if (!getTime) { return; }
+    var pos = Number(getTime()) || 0;
+    if (pos < 0) { pos = 0; }
+    /* Проверка границ окна идёт ДО проверки cues.length: при немом вступлении
+       (cues пустой в 0..600) или после перемотки за пределы [loadedFrom, loadedTo]
+       клиент обязан подтянуть нужное окно (P-26). */
+    if (trackUrl && !loading && loadedTo > 0) {
+      if (pos < loadedFrom || pos > loadedTo) {
+        var seekFrom = Math.floor(pos / WINDOW_SEC) * WINDOW_SEC;
+        var seekTarget = withWindow(trackUrl, seekFrom, seekFrom + WINDOW_SEC);
+        if (seekTarget !== failedTarget) {
+          load(trackUrl, seekFrom, seekFrom + WINDOW_SEC, false);
+        }
+      } else if (pos > loadedTo - 60 && loadedTo < maxWindowCeiling()) {
+        var nextFrom = Math.floor(loadedTo);
+        var nextTo = nextFrom + WINDOW_SEC;
+        var nextTarget = withWindow(trackUrl, nextFrom, nextTo);
+        if (nextTarget !== failedTarget) {
+          load(trackUrl, nextFrom, nextTo, true);
+        }
+      }
+    }
+    if (!cues.length && !lastKey) { return; }
     render(activeAt(pos));
   }
 
@@ -147,8 +172,8 @@
     if (!url) { return Promise.resolve(0); }
     if (!append) {
       trackUrl = url;
-      loadedFrom = fromSec || 0;
-      loadedTo = toSec || 0;
+      loadedFrom = typeof fromSec === 'number' ? fromSec : 0;
+      loadedTo = typeof toSec === 'number' ? toSec : 0;
     }
     var target = withWindow(append ? trackUrl : url, fromSec, toSec);
     loading = true;
@@ -157,21 +182,27 @@
       request = ORC.api.text(target);
     } catch (e) {
       loading = false;
+      failedTarget = target;
       ORC.ui.toast('Не удалось загрузить субтитры: ' + ORC.err(e), 'warn');
       return Promise.resolve(0);
     }
     return request.then(function (text) {
+      failedTarget = '';
       var parsed = parseVTT(text);
       if (append) {
         cues = mergeCues(cues, parsed);
-        loadedTo = toSec || loadedTo;
+        if (typeof toSec === 'number' && toSec > loadedTo) { loadedTo = toSec; }
       } else {
         cues = parsed;
-        if (toSec) { loadedTo = toSec; }
+        if (typeof fromSec === 'number') { loadedFrom = fromSec; }
+        if (typeof toSec === 'number') { loadedTo = toSec; }
       }
-      ORC.ui.toast('Субтитры: ' + parsed.length + ' ' + ORC.ui.plural(parsed.length, 'строка', 'строки', 'строк'), 'info', 2500);
+      if (!append || parsed.length > 0) {
+        ORC.ui.toast('Субтитры: ' + parsed.length + ' ' + ORC.ui.plural(parsed.length, 'строка', 'строки', 'строк'), 'info', 2500);
+      }
       return parsed.length;
     }).catch(function (err) {
+      failedTarget = target;
       ORC.ui.toast('Не удалось загрузить субтитры: ' + ORC.err(err), 'warn');
       return 0;
     }).then(function (n) {
@@ -198,7 +229,12 @@
           return;
         }
       }
-      if (ORC.subs.tracks.length && ORC.subs.tracks[0].default) { ORC.subs.select(ORC.subs.tracks[0]); }
+      for (i = 0; i < ORC.subs.tracks.length; i += 1) {
+        if (ORC.subs.tracks[i].default) {
+          ORC.subs.select(ORC.subs.tracks[i]);
+          return;
+        }
+      }
     },
 
     tracks: [],
@@ -210,10 +246,17 @@
     /* select(track) — включить дорожку {lang, url}. */
     select: function (track) {
       if (!track || !track.url) { ORC.subs.clear(); return; }
+      var curPos = 0;
+      if (typeof getTime === 'function') {
+        curPos = Number(getTime()) || 0;
+        if (curPos < 0) { curPos = 0; }
+      }
+      var startFrom = Math.floor(curPos / WINDOW_SEC) * WINDOW_SEC;
       selected = track;
       cues = [];
       lastKey = '';
-      load(track.url, 0, WINDOW_SEC, false).then(function () { startTimer(); });
+      failedTarget = '';
+      load(track.url, startFrom, startFrom + WINDOW_SEC, false).then(function () { startTimer(); });
       startTimer();
     },
 
@@ -242,8 +285,12 @@
     clear: function () {
       selected = null;
       cues = [];
+      trackUrl = '';
+      loadedFrom = 0;
+      loadedTo = 0;
       lastKey = '';
       loading = false;
+      failedTarget = '';
       stopTimer();
       var layer = subsLayer();
       if (layer) { ORC.ui.clear(layer); }

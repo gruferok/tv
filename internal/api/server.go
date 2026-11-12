@@ -29,6 +29,7 @@ import (
 	"orc/internal/log"
 	"orc/internal/playback"
 	"orc/internal/store"
+	"orc/internal/subtitles"
 	"orc/internal/torrent"
 	"orc/internal/tvctl"
 	"orc/internal/tvlink"
@@ -46,6 +47,7 @@ type Deps struct {
 	Registry *playback.Registry
 	Resolver *playback.Resolver
 	HLS      *hls.Proxy
+	Subs     *subtitles.Manager
 	TV       config.TVProfile
 	// Link — канал «панель ↔ приложение» (очередь команд и зеркало состояния, ADR-14).
 	Link *tvlink.Hub
@@ -67,6 +69,7 @@ type Server struct {
 	d       *Deps
 	mux     *http.ServeMux
 	handler http.Handler
+	subs    *subtitles.Manager
 
 	apiSrv   *http.Server
 	hlsSrv   *http.Server
@@ -92,9 +95,14 @@ func New(d *Deps) *Server {
 	if d.Started.IsZero() {
 		d.Started = time.Now().UTC()
 	}
+	subsMgr := d.Subs
+	if subsMgr == nil {
+		subsMgr = subtitles.NewManager(d.Cfg, "", d.Log)
+	}
 	s := &Server{
 		d:         d,
 		mux:       http.NewServeMux(),
+		subs:      subsMgr,
 		startedAt: d.Started,
 		tv:        d.TV.Clone(),
 		clientLog: newClientLogStore(),
@@ -220,7 +228,7 @@ func (s *Server) routes() {
 	// {file...} — вложенные пути TorrServer: seg/1.m4s, subs/ru.m3u8, init.mp4.
 	// Один {file} отдавал на них 404 (ревью 2026-10-29, C07).
 	m.HandleFunc("GET /api/v1/hls/{session}/{file...}", s.handleHLSFile) // :8001
-	m.HandleFunc("GET /api/v1/subs/{session}/{lang}", s.notImplemented("субтитры (Sprint 2)"))
+	m.HandleFunc("GET /api/v1/subs/{session}/{lang}", s.handleSubsGet)   // :8001
 
 	// Веб-морда (статика) — на :8000
 	m.Handle("/", s.webUI())

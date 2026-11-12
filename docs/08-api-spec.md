@@ -317,11 +317,11 @@ Heartbeat и error тоже требуют формат `s_` + hex и отвеч
 `{"type":"online","url":"https://…"}` (orc откроет страницу сам). Дальше — обычный Playback Resolver
 (`direct`/`remux`/`transcode`), сессия HLS и все endpoint'ы воспроизведения из §5, как для файлов.
 
-### `GET /api/v1/subs/{session}/{lang}.vtt`
-WebVTT (внешний файл, извлечённые из контейнера или сконвертированные). `Content-Type: text/vtt; charset=utf-8`.
+### `GET /api/v1/subs/{session}/{lang}` и `GET /api/v1/subs/{session}/{lang}.vtt` (на `:8001`)
+WebVTT для активной сессии `session` (внешний sidecar-файл или извлечённая через `ffmpeg` встроенная текстовая дорожка, сконвертированные из SRT/ASS/SSA в UTF-8 без BOM и кэшированные в `data/subtitles/<sha256>.vtt`). Заголовок: `Content-Type: text/vtt; charset=utf-8`. Полный `.vtt` отдаётся через `http.ServeContent` с поддержкой `Range` (`206 Partial Content`); опциональные параметры `?from=<sec>&to=<sec>` возвращают реплики, пересекающиеся с интервалом `[from, to]` в абсолютной шкале времени фильма (`400 BAD_REQUEST` при некорректных границах). Неизвестная сессия или отсутствующий язык `{lang}` (с нормализацией `rus/russian` → `ru`, суффиксы `ru-forced`, `ru-2`) отвечает `404 NOT_FOUND`.
 
-### `GET /api/v1/subs/{session}/{lang}.json` (опционально, для отладки)
-Массив реплик `{start,end,text}` — используется, если клиент захочет рисовать субтитры сам без VTT-парсера.
+### `GET /api/v1/subs/{session}/{lang}.json` (на `:8001`, опционально, для отладки)
+JSON-массив реплик `[{ "start": 1.25, "end": 4.5, "text": "…" }]` (с поддержкой того же окна `?from=<sec>&to=<sec>`).
 
 ---
 
@@ -444,7 +444,7 @@ WebVTT (внешний файл, извлечённые из контейнер�
 | `GET /api/v1/file/{id}` (на `:8002`) | `video/*`, `application/octet-stream` | `Range` обязателен; `Accept-Ranges: bytes`; отдаём чанками 1 МБ; поддержка `HEAD` |
 | `GET /api/v1/hls/{session}/master.m3u8` | `application/vnd.apple.mpegurl` | `no-store` |
 | `GET /api/v1/hls/{session}/seg-*.ts` | `video/mp2t` | кэшируем последние N сегментов на диск в `data/cache/hls/<session>/` |
-| `GET /api/v1/subs/{session}/{lang}.vtt` | `text/vtt` | UTF-8, BOM удалён; клиент рисует субтитры сам (свой оверлей) |
+| `GET /api/v1/subs/{session}/{lang}.vtt` (на `:8001`) | `text/vtt; charset=utf-8` | UTF-8 без BOM, `Range` (`206 Partial Content`) и окно `?from=<sec>&to=<sec>`; клиент рисует субтитры сам (свой оверлей) |
 | `GET /api/v1/art/{name}` | `image/jpeg` | из `data/posters`, `Cache-Control: max-age=86400` |
 
 ---
@@ -597,7 +597,6 @@ DRM: сервисы с защитой (Netflix, ivi, Okko, Kinopoisk 4K) не д
 | Группа | Эндпоинты | Спринт |
 |---|---|---|
 | Каталог и поиск | `GET /api/v1/home`, `GET /api/v1/catalog/{kind}`, `GET /api/v1/search` | 4 |
-| Субтитры | `GET /api/v1/subs/{session}/{lang}` | 2 |
 | Сетевой контур | `GET /api/v1/net/status`, `GET /api/v1/net/rules`, `PUT /api/v1/net/rules`, `GET /api/v1/net/rules/presets`, `POST /api/v1/net/check`, `GET /api/v1/net/whoami`, `GET /api/v1/net/connections`, `POST /api/v1/net/forwarding` | 6 |
 | Фоновый браузер | все `/api/v1/browser/*` из §13 | 9 |
 

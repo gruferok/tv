@@ -761,3 +761,29 @@ func TestPreloadSemaphoreCapsConcurrencyAndExecLimitsBody(t *testing.T) {
 		t.Fatalf("FetchRaw(/huge) = %v, ожидался ErrResponseTooLarge", err)
 	}
 }
+
+func TestParseFFprobeJSONSubtitles(t *testing.T) {
+	raw := []byte(`{
+		"streams": [
+			{"index": 0, "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080, "disposition": {"default": 1}},
+			{"index": 1, "codec_type": "audio", "codec_name": "aac", "disposition": {"default": 1}},
+			{"index": 2, "codec_type": "subtitle", "codec_name": "subrip", "disposition": {"default": 1, "forced": 0}, "tags": {"language": "rus", "title": "Full"}},
+			{"index": 3, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle", "disposition": {"default": 0}, "tags": {"language": "eng"}},
+			{"index": 4, "codec_type": "subtitle", "codec_name": "ass", "disposition": {"default": 0, "forced": 1}, "tags": {"LANGUAGE": "eng", "TITLE": "Signs"}}
+		],
+		"format": {"duration": "120.5", "bit_rate": "5000000"}
+	}`)
+	fi, ok := ParseFFprobeJSON(raw)
+	if !ok {
+		t.Fatal("ParseFFprobeJSON returned ok=false")
+	}
+	if len(fi.Subtitles) != 2 {
+		t.Fatalf("expected 2 text subtitle streams (bitmap PGS skipped), got %d: %+v", len(fi.Subtitles), fi.Subtitles)
+	}
+	if fi.Subtitles[0].StreamIndex != 2 || fi.Subtitles[0].Codec != "subrip" || fi.Subtitles[0].Lang != "rus" || !fi.Subtitles[0].Default {
+		t.Fatalf("sub[0] mismatch: %+v", fi.Subtitles[0])
+	}
+	if fi.Subtitles[1].StreamIndex != 4 || fi.Subtitles[1].Codec != "ass" || fi.Subtitles[1].Lang != "eng" || !fi.Subtitles[1].Forced {
+		t.Fatalf("sub[1] mismatch: %+v", fi.Subtitles[1])
+	}
+}

@@ -160,7 +160,7 @@ type SubtitleDTO struct {
 	Lang    string `json:"lang"`
 	Title   string `json:"title,omitempty"`
 	URL     string `json:"url,omitempty"`
-	Default bool   `json:"default,omitempty"`
+	Default bool   `json:"default"`
 }
 
 // ProgressRequest — POST /api/v1/progress (батч, клиент шлёт раз в 10 с).

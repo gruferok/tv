@@ -32,6 +32,7 @@ import (
 	"orc/internal/log"
 	"orc/internal/playback"
 	"orc/internal/store"
+	"orc/internal/subtitles"
 	"orc/internal/torrent"
 	"orc/internal/tvctl"
 	"orc/internal/tvlink"
@@ -141,10 +142,11 @@ func main() {
 		engineIface = engine
 	}
 
-	// 7. Профиль ТВ, resolver, HLS-прокси, реестр сессий.
+	// 7. Профиль ТВ, resolver, HLS-прокси, менеджер субтитров, реестр сессий.
 	tvProfile := config.BuildTVProfile(cfg)
 	resolver := playback.NewResolver(cfg, tvProfile, engineIface, lg)
 	registry := playback.NewRegistry(lg)
+	subsMgr := subtitles.NewManager(cfg, cfg.Resolve(filepath.Join("data", "subtitles")), lg)
 	hlsProxy := hls.New(cfg, engineIface, registry, sup, lg, cfg.Resolve(filepath.Join("data", "cache", "hls")))
 	defer hlsProxy.StopAll()
 
@@ -168,7 +170,7 @@ func main() {
 	srv := api.New(&api.Deps{
 		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Files: files,
 		Torrent: engineIface, Registry: registry, Resolver: resolver, HLS: hlsProxy,
-		TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
+		Subs: subsMgr, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
 	})
 	if err := srv.Start(); err != nil {
 		lg.Error("не удалось поднять HTTP-серверы", "err", err.Error())

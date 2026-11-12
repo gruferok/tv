@@ -36,7 +36,7 @@
 - [internal/tvctl/tvctl.go](internal/tvctl/tvctl.go): протокол WS-remote Samsung (8001 ws / 8002 wss + токен), запуск приложений, WOL.
 - [internal/wsx/wsx.go](internal/wsx/wsx.go): минимальный WebSocket-клиент RFC 6455 (нужен и для CDP браузера).
 - [internal/config/config.go](internal/config/config.go): конфиг, `Default()`, валидация, запись под мьютексом.
-- [internal/hls](internal/hls), [internal/playback](internal/playback), [internal/fsmedia](internal/fsmedia): HLS-поток, сессии воспроизведения, раздача файлов с Range.
+- [internal/hls](internal/hls), [internal/playback](internal/playback), [internal/fsmedia](internal/fsmedia), [internal/subtitles](internal/subtitles): HLS-поток, сессии воспроизведения, раздача файлов с Range, субтитры (SRT/ASS→WebVTT, кэш, окна).
 - [internal/torrent](internal/torrent), [internal/store](internal/store), [internal/jobs](internal/jobs): торренты, библиотека, фоновые задачи.
 - [internal/execx](internal/execx), [internal/log](internal/log): запуск внешних процессов, логи.
 

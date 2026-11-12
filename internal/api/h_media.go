@@ -399,13 +399,17 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		// Заводим раздачу в каталоге: без media_item_id история и «Продолжить»
 		// отбрасывали торрент-сессии, и экран выглядел пустым (docs/06 §4).
 		mediaID, sourceID := s.registerTorrentSource(ctx, info, plan.FileID)
+		torrSrc := s.torrentFFmpegSource(info.Hash, plan.FileID, req.AudioTrack, plan.Duration, req.StartPositionSec)
+		subTracks := s.prepareTorrentSubtitles(ctx, sourceID, info.Hash, plan.FileID, plan.FileSize, plan.Subtitles, torrSrc, req.SubsTrack)
 		session := s.d.Registry.New(playback.Session{
 			Mode: plan.Mode, SourceType: "torrent", Hash: info.Hash, FileID: plan.FileID,
 			MediaID: mediaID, SourceID: sourceID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
 			MaxHeight: plan.MaxHeight, MaxBitrateKbps: plan.MaxBitrateKbps, HDRToSDR: plan.HDRToSDR,
+			SubTracks: subTracks,
 		})
+		subsDTO := s.subtitleDTOs(host, session.ID, subTracks)
 		// Греем начало файла в моторе (preload уходит в фон внутри клиента):
 		// без читателя поднятая раздача куски не тянет, и старт упирался в
 		// холодный кэш (docs/06 §7). Ошибка прогрева просмотр не отменяет —
@@ -435,10 +439,10 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 				Session: session.ID, Mode: plan.Mode, FileID: plan.FileID, Stream: session.StreamURL,
 				DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
 				Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
+				Subs:  subsDTO,
 			})
 			return
 		}
-		torrSrc := s.torrentFFmpegSource(info.Hash, plan.FileID, req.AudioTrack, plan.Duration, req.StartPositionSec)
 		session = s.markPlaying(session, s.d.HLS.BaseURL(host, session.ID)+"master.m3u8"+hls.AuthQuery(s.d.Cfg))
 		if err := s.d.HLS.Start(ctx, session, torrSrc); err != nil {
 			s.d.Registry.Remove(session.ID)
@@ -456,6 +460,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, BaseOffsetSec: baseOffsetSec,
 			Reason: plan.Reason,
 			Audio:  []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
+			Subs:   subsDTO,
 		})
 	case "file":
 		src, err := s.d.Store.Media.Source(ctx, req.Source.ID)
@@ -480,7 +485,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			duration = float64(item.DurationSec)
 		}
 		srcReq := sourceFromRequest(req)
-		s.enrichLocalFileIfNeeded(ctx, &src, &item, hasItem, &duration, &srcReq)
+		probedSubs := s.enrichLocalFileIfNeeded(ctx, &src, &item, hasItem, &duration, &srcReq)
 		plan, err := s.d.Resolver.PlanFile(ctx, src, duration, srcReq)
 		if err != nil {
 			s.writeError(w, r, err)
@@ -496,12 +501,15 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec, "audioIdx", plan.AudioIdx,
 				"bitrateKbps", src.BitrateKbps, "durationSec", duration)
 		}
+		subTracks := s.prepareFileSubtitles(ctx, src, probedSubs, req.SubsTrack)
 		session := s.d.Registry.New(playback.Session{
 			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
 			AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack,
 			MaxHeight: plan.MaxHeight, MaxBitrateKbps: plan.MaxBitrateKbps, HDRToSDR: plan.HDRToSDR,
+			SubTracks: subTracks,
 		})
+		subsDTO := s.subtitleDTOs(host, session.ID, subTracks)
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
 			cfg := s.d.Cfg.Snapshot()
@@ -515,6 +523,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, PlayResponse{
 				Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
 				DurationSec: duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
+				Subs: subsDTO,
 			})
 			return
 		}
@@ -536,6 +545,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
 			DurationSec: duration, StartPositionSec: plan.StartSec, BaseOffsetSec: baseOffsetSec,
 			Reason: plan.Reason,
+			Subs:   subsDTO,
 		})
 	default:
 		s.writeError(w, r, errBadRequest("source.type должен быть torrent или file"))
@@ -882,13 +892,13 @@ func (s *Server) enrichLocalFileIfNeeded(
 	hasItem bool,
 	duration *float64,
 	srcReq *playback.Source,
-) {
+) []torrent.SubtitleStreamInfo {
 	if src == nil || src.Path == "" || (src.VCodec != "" && *duration > 0) {
-		return
+		return nil
 	}
 	probeBin := resolveFFprobeBinary(s.d.Cfg.Snapshot())
 	if probeBin == "" {
-		return
+		return nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -901,11 +911,11 @@ func (s *Server) enrichLocalFileIfNeeded(
 		src.Path,
 	).Output()
 	if err != nil || len(out) == 0 {
-		return
+		return nil
 	}
 	fi, ok := torrent.ParseFFprobeJSON(out)
 	if !ok {
-		return
+		return nil
 	}
 	if srcReq != nil {
 		srcReq.VProfile = fi.Profile
@@ -950,6 +960,7 @@ func (s *Server) enrichLocalFileIfNeeded(
 			_ = s.d.Store.Media.UpsertItem(ctx, *item)
 		}
 	}
+	return fi.Subtitles
 }
 
 func resolveFFprobeBinary(cfg *config.Config) string {

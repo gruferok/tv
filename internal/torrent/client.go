@@ -124,13 +124,24 @@ type FileInfo struct {
 	/* HDR — динамический диапазон из ffprobe (hdr10/hlg). Без него resolver
 	   не знает, что поток HDR, и отдаёт его на SDR-панель как есть
 	   (ревью 2026-10-29, C14). */
-	HDR                string `json:"hdr,omitempty"`
-	Profile            string `json:"profile,omitempty"`
-	PixFmt             string `json:"pixFmt,omitempty"`
-	Level              int    `json:"level,omitempty"`
-	CodecTag           string `json:"codecTag,omitempty"`
-	DVProfile          int    `json:"dvProfile,omitempty"`
-	DVBLSignalCompatID int    `json:"dvBlSignalCompatId,omitempty"`
+	HDR                string               `json:"hdr,omitempty"`
+	Profile            string               `json:"profile,omitempty"`
+	PixFmt             string               `json:"pixFmt,omitempty"`
+	Level              int                  `json:"level,omitempty"`
+	CodecTag           string               `json:"codecTag,omitempty"`
+	DVProfile          int                  `json:"dvProfile,omitempty"`
+	DVBLSignalCompatID int                  `json:"dvBlSignalCompatId,omitempty"`
+	Subtitles          []SubtitleStreamInfo `json:"subtitles,omitempty"`
+}
+
+// SubtitleStreamInfo — метаданные текстовой дорожки субтитров из ffprobe (P-26).
+type SubtitleStreamInfo struct {
+	StreamIndex int    `json:"streamIndex"`
+	Codec       string `json:"codec"`
+	Lang        string `json:"lang,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Default     bool   `json:"default,omitempty"`
+	Forced      bool   `json:"forced,omitempty"`
 }
 
 // Info — состояние раздачи.
@@ -629,6 +640,7 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 // уровень, Dolby Vision и HDR.
 func ParseFFprobeJSON(body []byte) (FileInfo, bool) {
 	type probeStream struct {
+		Index          int    `json:"index"`
 		CodecType      string `json:"codec_type"`
 		CodecName      string `json:"codec_name"`
 		CodecTagString string `json:"codec_tag_string"`
@@ -640,8 +652,10 @@ func ParseFFprobeJSON(body []byte) (FileInfo, bool) {
 		ColorTransfer  string `json:"color_transfer"`
 		Disposition    struct {
 			Default     int `json:"default"`
+			Forced      int `json:"forced"`
 			AttachedPic int `json:"attached_pic"`
 		} `json:"disposition"`
+		Tags         map[string]string `json:"tags"`
 		SideDataList []struct {
 			SideDataType            string `json:"side_data_type"`
 			DVProfile               int    `json:"dv_profile"`
@@ -683,6 +697,22 @@ func ParseFFprobeJSON(body []byte) (FileInfo, bool) {
 			if chosenAudio == nil || (chosenAudio.Disposition.Default != 1 && s.Disposition.Default == 1) {
 				chosenAudio = s
 			}
+		case "subtitle":
+			if !isTextSubtitleCodec(s.CodecName) {
+				continue
+			}
+			idx := s.Index
+			if idx == 0 && i > 0 {
+				idx = i
+			}
+			out.Subtitles = append(out.Subtitles, SubtitleStreamInfo{
+				StreamIndex: idx,
+				Codec:       strings.ToLower(strings.TrimSpace(s.CodecName)),
+				Lang:        probeTagValue(s.Tags, "language"),
+				Title:       probeTagValue(s.Tags, "title"),
+				Default:     s.Disposition.Default == 1,
+				Forced:      s.Disposition.Forced == 1,
+			})
 		}
 	}
 	if chosenVideo != nil {
@@ -730,6 +760,29 @@ func isStillImageCodec(codec string) bool {
 		return true
 	}
 	return false
+}
+
+func isTextSubtitleCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "subrip", "srt", "ass", "ssa", "webvtt", "vtt", "mov_text", "text", "utf8":
+		return true
+	}
+	return false
+}
+
+func probeTagValue(tags map[string]string, key string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	if v, ok := tags[key]; ok {
+		return strings.TrimSpace(v)
+	}
+	for k, v := range tags {
+		if strings.EqualFold(k, key) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // hdrFromTransfer переводит color_transfer ffprobe в метку HDR.

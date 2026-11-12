@@ -21,6 +21,7 @@ import (
 	"orc/internal/config"
 	"orc/internal/log"
 	"orc/internal/store"
+	"orc/internal/subtitles"
 	"orc/internal/torrent"
 )
 
@@ -79,9 +80,11 @@ type Plan struct {
 	   самоцелью: ffmpeg копировал исходное разрешение и CRF-качество, и файл
 	   100 Мбит/с после «перекодирования» всё равно не влезал в 63 Мбит/с
 	   (ревью 2026-10-29, C14). 0 — ограничения нет. */
-	MaxHeight      int  `json:"maxHeight,omitempty"`
-	MaxBitrateKbps int  `json:"maxBitrateKbps,omitempty"`
-	HDRToSDR       bool `json:"hdrToSdr,omitempty"`
+	MaxHeight      int                          `json:"maxHeight,omitempty"`
+	MaxBitrateKbps int                          `json:"maxBitrateKbps,omitempty"`
+	HDRToSDR       bool                         `json:"hdrToSdr,omitempty"`
+	FileSize       int64                        `json:"-"`
+	Subtitles      []torrent.SubtitleStreamInfo `json:"-"`
 }
 
 // Resolver принимает решения о режиме воспроизведения.
@@ -491,6 +494,7 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 			/* HDR и профиль/глубина цвета/Dolby Vision из ffprobe: без них resolver
 			   отдавал H.264 Hi10P и DV Profile 5 как direct (звук есть, видео нет). */
 			fi.HDR = probed.HDR
+			fi.Subtitles = probed.Subtitles
 			srcReq.VProfile = probed.Profile
 			srcReq.PixFmt = probed.PixFmt
 			srcReq.VLevel = probed.Level
@@ -509,6 +513,10 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 		return plan, err
 	}
 	plan.FileID = fi.ID
+	plan.FileSize = fi.Size
+	if len(fi.Subtitles) > 0 {
+		plan.Subtitles = append([]torrent.SubtitleStreamInfo(nil), fi.Subtitles...)
+	}
 	if fi.DurationSec > 0 {
 		plan.Duration = float64(fi.DurationSec)
 	}
@@ -565,9 +573,24 @@ type Session struct {
 	SubsLang    string    `json:"subsLang,omitempty"`
 	/* Ограничения транскода из Plan. Живут в сессии, потому что ffmpeg
 	   запускается по сессии (HLS.Start → ffmpegArgs), а не по плану. */
-	MaxHeight      int  `json:"-"`
-	MaxBitrateKbps int  `json:"-"`
-	HDRToSDR       bool `json:"-"`
+	MaxHeight      int               `json:"-"`
+	MaxBitrateKbps int               `json:"-"`
+	HDRToSDR       bool              `json:"-"`
+	SubTracks      []subtitles.Track `json:"-"`
+}
+
+func cloneSession(s Session) Session {
+	if len(s.SubTracks) > 0 {
+		tracks := make([]subtitles.Track, len(s.SubTracks))
+		for i, tr := range s.SubTracks {
+			if len(tr.InputHeaders) > 0 {
+				tr.InputHeaders = append([]string(nil), tr.InputHeaders...)
+			}
+			tracks[i] = tr
+		}
+		s.SubTracks = tracks
+	}
+	return s
 }
 
 // Registry хранит сессии в памяти (переживать перезапуск не обязаны: клиент перезапросит /play).
@@ -617,11 +640,11 @@ func (r *Registry) New(s Session) *Session {
 	// В реестр и наружу уходит ОТДЕЛЬНАЯ копия: если отдать тот же указатель, что лежит
 	// в карте, вызывающий начнёт менять поля вне блокировки (так handlePlay писал
 	// StreamURL/State), а параллельный читатель получит гонку данных.
-	stored := s
+	stored := cloneSession(s)
 	r.mu.Lock()
 	r.sessions[s.ID] = &stored
 	r.mu.Unlock()
-	cp := s
+	cp := cloneSession(s)
 	return &cp
 }
 
@@ -639,7 +662,7 @@ func (r *Registry) Get(id string) (*Session, bool) {
 	if !ok {
 		return nil, false
 	}
-	cp := *s
+	cp := cloneSession(*s)
 	return &cp, true
 }
 
@@ -658,7 +681,7 @@ func (r *Registry) Update(id string, fn func(*Session)) (*Session, bool) {
 	}
 	fn(s)
 	s.LastSeen = time.Now().UTC()
-	cp := *s
+	cp := cloneSession(*s)
 	return &cp, true
 }
 
@@ -675,7 +698,7 @@ func (r *Registry) List() []Session {
 	defer r.mu.RUnlock()
 	out := make([]Session, 0, len(r.sessions))
 	for _, s := range r.sessions {
-		out = append(out, *s)
+		out = append(out, cloneSession(*s))
 	}
 	return out
 }
@@ -689,7 +712,7 @@ func (r *Registry) ReapExpired(ttl time.Duration) []Session {
 	r.mu.Lock()
 	for id, s := range r.sessions {
 		if s.LastSeen.Before(cut) {
-			closed = append(closed, *s)
+			closed = append(closed, cloneSession(*s))
 			delete(r.sessions, id)
 		}
 	}
@@ -706,7 +729,7 @@ func (r *Registry) Drain() []Session {
 	r.mu.Lock()
 	out := make([]Session, 0, len(r.sessions))
 	for id, s := range r.sessions {
-		out = append(out, *s)
+		out = append(out, cloneSession(*s))
 		delete(r.sessions, id)
 	}
 	r.mu.Unlock()
