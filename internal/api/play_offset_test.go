@@ -229,11 +229,175 @@ func TestPlayResponseBaseOffsetSec(t *testing.T) {
 		t.Fatalf("torrent+direct: mode=%q baseOffsetSec=%v, ожидалось direct и 0", gotTorrentDirect.Mode, gotTorrentDirect.BaseOffsetSec)
 	}
 
-	gotTorrentGST := doPlay("torrent+remux(gst)", map[string]any{
+	gotTorrentRemux := doPlay("torrent+remux(ffmpeg)", map[string]any{
 		"source":           map[string]any{"type": "torrent", "hash": "bbbb2222", "fileId": 1},
 		"startPositionSec": 600,
 	})
-	if gotTorrentGST.Mode == playback.ModeDirect || gotTorrentGST.BaseOffsetSec != 0 {
-		t.Fatalf("torrent+gst: mode=%q baseOffsetSec=%v, ожидался не-direct и baseOffsetSec=0", gotTorrentGST.Mode, gotTorrentGST.BaseOffsetSec)
+	if gotTorrentRemux.Mode == playback.ModeDirect || gotTorrentRemux.BaseOffsetSec != 600 {
+		t.Fatalf("torrent+ffmpeg: mode=%q baseOffsetSec=%v, ожидался не-direct и baseOffsetSec=600",
+			gotTorrentRemux.Mode, gotTorrentRemux.BaseOffsetSec)
+	}
+}
+
+func TestPlayForceModeAndErrorLift(t *testing.T) {
+	st := rootsStore(t)
+	base := t.TempDir()
+	moviesDir := filepath.Join(base, "Movies")
+	logDir := filepath.Join(base, "logs")
+	cacheDir := filepath.Join(base, "data", "cache", "hls")
+	for _, d := range []string{moviesDir, logDir, cacheDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directPath := filepath.Join(moviesDir, "direct.mp4")
+	directPath2 := filepath.Join(moviesDir, "direct2.mp4")
+	for _, p := range []string{directPath, directPath2} {
+		if err := os.WriteFile(p, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stInfo, err := os.Stat(directPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Path = filepath.Join(base, "config", "orc.config.json")
+	cfg.Auth.Disabled = true
+	cfg.Auth.AllowLanOnly = false
+	cfg.Files.Roots = []string{moviesDir}
+	cfg.Log.Dir = logDir
+	cfg.FFmpeg.Path = writeFakeFFmpeg(t, base)
+	cfg.FFmpeg.MaxConcurrent = 6
+	cfg.Playback.PlayTimeoutSec = 5
+
+	ctx := context.Background()
+	for _, item := range []struct{ mID, sID, p string }{
+		{"m_1", "f_1", directPath},
+		{"m_2", "f_2", directPath2},
+	} {
+		if err := st.Media.UpsertItem(ctx, store.MediaItem{ID: item.mID, Kind: "movie", Title: item.mID, DurationSec: 1800}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Media.AddSource(ctx, store.MediaSource{
+			ID: item.sID, MediaItemID: item.mID, Type: "file", Path: item.p,
+			Size: stInfo.Size(), MTime: stInfo.ModTime().UTC(),
+			Container: "mp4", VCodec: "h264", ACodec: "aac", Width: 1920, Height: 1080, BitrateKbps: 5000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	eng := &playOffsetEngine{
+		infos: map[string]torrent.Info{
+			"cccc3333": {
+				Hash:  "cccc3333",
+				Title: "Torrent Force",
+				Files: []torrent.FileInfo{{
+					ID: 1, Path: "movie.mp4", Size: 1024 * 1024,
+					VCodec: "h264", ACodec: "aac", Width: 1920, Height: 1080, BitrateKbps: 5000, DurationSec: 1800,
+				}},
+			},
+		},
+	}
+
+	files := fsmedia.New(cfg.Files, st, nil)
+	reg := playback.NewRegistry(nil)
+	sup := execx.New(nil)
+	profile := config.DefaultTVProfile(cfg)
+	hlsProxy := hls.New(cfg, eng, reg, sup, nil, cacheDir)
+	t.Cleanup(func() {
+		for _, s := range reg.List() {
+			hlsProxy.Stop(s.ID)
+		}
+	})
+
+	srv := New(&Deps{
+		Cfg: cfg, Store: st, Files: files, Torrent: eng,
+		Registry: reg, TV: profile, Resolver: playback.NewResolver(cfg, profile, eng, nil), HLS: hlsProxy,
+	})
+
+	postJSON := func(path string, payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(raw)))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Неизвестный forceMode отвергается 400.
+	bad := postJSON("/api/v1/play", map[string]any{
+		"source":    map[string]any{"type": "file", "id": "f_1"},
+		"forceMode": "invalid",
+	})
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("некорректный forceMode дал %d, ожидался 400", bad.Code)
+	}
+
+	// 2. forceMode="remux" на торренте поднимает режим и запоминает Lift.
+	recForce := postJSON("/api/v1/play", map[string]any{
+		"source":    map[string]any{"type": "torrent", "hash": "cccc3333", "fileId": 1},
+		"forceMode": "remux",
+	})
+	if recForce.Code != http.StatusOK {
+		t.Fatalf("forceMode remux: %d (%s)", recForce.Code, recForce.Body.String())
+	}
+	var respForce PlayResponse
+	_ = json.Unmarshal(recForce.Body.Bytes(), &respForce)
+	if respForce.Mode != playback.ModeRemux {
+		t.Fatalf("forceMode=remux вернул %q", respForce.Mode)
+	}
+	recNext := postJSON("/api/v1/play", map[string]any{
+		"source": map[string]any{"type": "torrent", "hash": "cccc3333", "fileId": 1},
+	})
+	var respNext PlayResponse
+	_ = json.Unmarshal(recNext.Body.Bytes(), &respNext)
+	if respNext.Mode != playback.ModeRemux {
+		t.Fatalf("повторный /play без forceMode откатился в %q вместо сохранённого remux", respNext.Mode)
+	}
+
+	// 3. Ошибка NO_VIDEO_TRACK сразу поднимает direct → transcode (минуя remux).
+	recDir := postJSON("/api/v1/play", map[string]any{
+		"source": map[string]any{"type": "file", "id": "f_1"},
+	})
+	var respDir PlayResponse
+	_ = json.Unmarshal(recDir.Body.Bytes(), &respDir)
+	if respDir.Mode != playback.ModeDirect {
+		t.Fatalf("ожидался начальный direct, получено %q", respDir.Mode)
+	}
+	recErr := postJSON("/api/v1/play/"+respDir.Session+"/error", map[string]any{
+		"code":    "NO_VIDEO_TRACK",
+		"message": "звук без видео",
+	})
+	if recErr.Code != http.StatusAccepted {
+		t.Fatalf("playError NO_VIDEO_TRACK: %d", recErr.Code)
+	}
+	recAfterNoVideo := postJSON("/api/v1/play", map[string]any{
+		"source": map[string]any{"type": "file", "id": "f_1"},
+	})
+	var respAfterNoVideo PlayResponse
+	_ = json.Unmarshal(recAfterNoVideo.Body.Bytes(), &respAfterNoVideo)
+	if respAfterNoVideo.Mode != playback.ModeTranscode {
+		t.Fatalf("после NO_VIDEO_TRACK ожидался transcode, получено %q", respAfterNoVideo.Mode)
+	}
+
+	// 4. Обычная ошибка плеера поднимает ступенчато: direct → remux → transcode.
+	recStep0 := postJSON("/api/v1/play", map[string]any{"source": map[string]any{"type": "file", "id": "f_2"}})
+	var s0 PlayResponse
+	_ = json.Unmarshal(recStep0.Body.Bytes(), &s0)
+	postJSON("/api/v1/play/"+s0.Session+"/error", map[string]any{"code": "PLAYER_PLAY_FAILED", "message": "err"})
+	recStep1 := postJSON("/api/v1/play", map[string]any{"source": map[string]any{"type": "file", "id": "f_2"}})
+	var s1 PlayResponse
+	_ = json.Unmarshal(recStep1.Body.Bytes(), &s1)
+	if s1.Mode != playback.ModeRemux {
+		t.Fatalf("первая ошибка должна поднять direct → remux, получено %q", s1.Mode)
+	}
+	postJSON("/api/v1/play/"+s1.Session+"/error", map[string]any{"code": "PLAYER_PLAY_FAILED", "message": "err2"})
+	recStep2 := postJSON("/api/v1/play", map[string]any{"source": map[string]any{"type": "file", "id": "f_2"}})
+	var s2 PlayResponse
+	_ = json.Unmarshal(recStep2.Body.Bytes(), &s2)
+	if s2.Mode != playback.ModeTranscode {
+		t.Fatalf("вторая ошибка должна поднять remux → transcode, получено %q", s2.Mode)
 	}
 }

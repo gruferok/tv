@@ -222,7 +222,7 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 4. prepareAsync(onSuccess, onError) → если (startPositionSec - baseOffsetSec) > порога, seekTo(ms, onOk, onErr) с таймаутом 1.5 с и нефатальным откатом к 0:00 → play(); готовность обрабатываем success-callback, не событием setListener `onprepared` (выдуманный метод WebAPI для сдвига времени в Tizen 3.0 отсутствует — используется только `webapis.avplay.seekTo`)
 5. Каждые 10 с: heartbeat (позиция/буфер/дропы) → возможен action: switch_mode; логическая позиция = baseOffsetSec + ms/1000
 6. seek: для direct — seekTo(ms, onOk, onErr) под защитой seekSeq и ожидания oncurrentplaytime (до 3 попыток); для HLS со скользящим окном — переоткрытие /play на целевой позиции с обновлением baseOffsetSec
-7. switch_mode: stop() → POST /play (та же позиция) → open(...) → оверлей «Перестраиваю поток…» → play()
+7. switch_mode: stop() → POST /play (та же позиция + forceMode: remux|transcode) → open(...) → оверлей «Перестраиваю поток…» → play(); в обычном OSD плеера есть кнопка «Режим», а при продвижении времени >= 3 с с AUDIO без VIDEO (или VIDEO 0x0) автодетектор однократно за start() шлёт NO_VIDEO_TRACK и переключает в transcode
 8. stop: POST /play/{session}/stop с позицией; exit: запомнить позицию локально
 ```
 

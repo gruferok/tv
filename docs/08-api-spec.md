@@ -229,9 +229,9 @@ Authorization: Bearer <token>
 
 ### `POST /api/v1/play`
 ```json
-// запрос
+// запрос (forceMode опционален: "remux" | "transcode")
 { "source": { "type":"torrent", "hash":"9f8a…", "fileId":2 },
-  "audioTrack": 0, "subsTrack": "ru", "startPositionSec": 1420 }
+  "audioTrack": 0, "subsTrack": "ru", "startPositionSec": 1420, "forceMode": "transcode" }
 // или
 { "source": { "type":"file", "id":"f_55" }, "audioTrack": 1 }
 ```
@@ -247,9 +247,9 @@ Authorization: Bearer <token>
 ```
 Поведение:
 * В ответе на torrent `fileId` — фактически выбранный сервером файл (в том числе если клиент не указал файл и сервер выбрал самый крупный); при file-пути поле опускается.
-* `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS). Для торрента `direct` — тот же адрес `:8002/api/v1/file/<sourceId>`: orc проксирует Range-запросы ТВ в `GET /play/<hash>/<id>` TorrServer, который докачивает куски по мере чтения — фильм смотрится, пока качается, GST для этого режима не нужен. `remux`/`transcode` торрента по-прежнему идут через HLS/GST (§7 док. 06); при запросе master-плейлиста orc передаёт `index=<fileId>` выбранного файла.
+* `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS). Для торрента `direct` — тот же адрес `:8002/api/v1/file/<sourceId>`: orc проксирует Range-запросы ТВ в `GET /play/<hash>/<id>` TorrServer, который докачивает куски по мере чтения — фильм смотрится, пока качается, GST для этого режима не нужен. В `remux`/`transcode` для торрента `orc` запускает локальный `ffmpeg` поверх `GET /play/<hash>/<id>` TorrServer (проксирование `/gst/` с `index=<fileId>` сохраняется как запасной путь). Опциональный `forceMode` (`"remux"` | `"transcode"`; иное значение → `400 BAD_REQUEST`) поднимает минимальный режим источника в `Resolver`.
 * Если первых кусков ещё нет — сервер держит запрос до `playTimeoutSec` (по умолчанию 20 с), затем `424 SOURCE_NOT_READY` (клиент показывает «Подготавливаю поток…» и повторяет).
-* `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах). Поле `baseOffsetSec` сообщает фактическое серверное смещение начала потока: `startPositionSec` при запуске локального `ffmpeg -ss`, и `0` для `direct` и проксирования TorrServer `/gst/`.
+* `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах). Поле `baseOffsetSec` сообщает фактическое серверное смещение начала потока: `startPositionSec` при запуске локального `ffmpeg -ss` (для файлов и торрентов через `InputURL`), и `0` для `direct` и fallback-проксирования `/gst/`.
 
 ### `GET /api/v1/hls/{session}/master.m3u8`
 Плейлист, сгенерированный/переписанный orc; сегменты указывают на `seg-<n>.ts` на `:8001`. Заголовки: `Cache-Control: no-store`.

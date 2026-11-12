@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -332,9 +334,19 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
+	req.ForceMode = strings.ToLower(strings.TrimSpace(req.ForceMode))
+	switch req.ForceMode {
+	case "", playback.ModeRemux, playback.ModeTranscode:
+	default:
+		s.writeError(w, r, errBadRequest("forceMode: допустимы только remux или transcode"))
+		return
+	}
 	if s.d.Resolver == nil || s.d.Registry == nil || s.d.HLS == nil {
 		s.writeError(w, r, errNotImplemented("воспроизведение (Sprint 2)"))
 		return
+	}
+	if req.ForceMode != "" {
+		s.d.Resolver.LiftSource(sourceFromRequest(req), req.ForceMode)
 	}
 	ctx := r.Context()
 	host := hostOf(r)
@@ -411,18 +423,24 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		torrSrc := s.torrentFFmpegSource(info.Hash, plan.FileID, req.AudioTrack, plan.Duration, req.StartPositionSec)
 		session = s.markPlaying(session, s.d.HLS.BaseURL(host, session.ID)+"master.m3u8"+hls.AuthQuery(s.d.Cfg))
-		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{}); err != nil {
+		if err := s.d.HLS.Start(ctx, session, torrSrc); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
 			return
+		}
+		baseOffsetSec := 0.0
+		if torrSrc.InputURL != "" && req.StartPositionSec > 0 {
+			baseOffsetSec = req.StartPositionSec
 		}
 		s.logPlaybackSession(r, session, plan, sourceID)
 		s.persistPlaybackStart(r, session, plan, sourceID)
 		writeJSON(w, http.StatusOK, PlayResponse{
 			Session: session.ID, Mode: plan.Mode, FileID: plan.FileID, Stream: session.StreamURL,
-			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
-			Audio: []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
+			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, BaseOffsetSec: baseOffsetSec,
+			Reason: plan.Reason,
+			Audio:  []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
 		})
 	case "file":
 		src, err := s.d.Store.Media.Source(ctx, req.Source.ID)
@@ -758,7 +776,57 @@ func (s *Server) handlePlayError(w http.ResponseWriter, r *http.Request) {
 			s.d.Log.Warn("не удалось записать ошибку плеера", "session", sessionID, "err", err.Error())
 		}
 	}
+	if s.d.Registry != nil && s.d.Resolver != nil {
+		if session, ok := s.d.Registry.Get(sessionID); ok {
+			code := strings.ToUpper(strings.TrimSpace(req.Code))
+			nextMode := ""
+			switch {
+			case code == "NO_VIDEO_TRACK" || code == "VIDEO_DECODE_FAILED":
+				// Ремукс (-c:v copy) не чинит неподдерживаемый видеокодек/профиль — сразу транскод.
+				nextMode = playback.ModeTranscode
+			case session.Mode == playback.ModeDirect:
+				nextMode = playback.ModeRemux
+			case session.Mode == playback.ModeRemux:
+				nextMode = playback.ModeTranscode
+			}
+			if nextMode != "" {
+				s.d.Resolver.Lift(playback.SourceKey(session), nextMode)
+			}
+		}
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
+}
+
+// torrentFFmpegSource строит вход ffmpeg поверх HTTP-потока TorrServer (/play/<hash>/<id>),
+// чтобы торренты в remux/transcode работали на штатном TorrServer без GStreamer.
+func (s *Server) torrentFFmpegSource(hash string, fileID int, audioIdx int, durationSec, startSec float64) hls.LocalSource {
+	if hash == "" || fileID <= 0 {
+		return hls.LocalSource{}
+	}
+	cfg := s.d.Cfg.Snapshot()
+	baseURL := ""
+	if bp, ok := s.d.Torrent.(interface{ Base() string }); ok {
+		baseURL = strings.TrimRight(bp.Base(), "/")
+	}
+	if baseURL == "" {
+		addr := "127.0.0.1:8090"
+		if cfg != nil && cfg.TorrServer.Addr != "" {
+			addr = cfg.TorrServer.Addr
+		}
+		baseURL = "http://" + addr
+	}
+	var headers []string
+	if cfg != nil && (cfg.TorrServer.User != "" || cfg.TorrServer.Pass != "") {
+		cred := base64.StdEncoding.EncodeToString([]byte(cfg.TorrServer.User + ":" + cfg.TorrServer.Pass))
+		headers = append(headers, "Authorization: Basic "+cred)
+	}
+	return hls.LocalSource{
+		InputURL:     baseURL + "/play/" + url.PathEscape(hash) + "/" + itoa(fileID),
+		InputHeaders: headers,
+		AudioIdx:     audioIdx,
+		DurationSec:  durationSec,
+		StartSec:     startSec,
+	}
 }
 
 // webUI отдаёт веб-морду (:8000) — статику из web/ (вшивается в бинарник через embed).
@@ -780,6 +848,7 @@ func sourceFromRequest(req PlayRequest) playback.Source {
 	return playback.Source{
 		Type: req.Source.Type, Hash: req.Source.Hash, FileID: req.Source.FileID, MediaID: req.Source.ID,
 		AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack, StartSec: req.StartPositionSec,
+		ForceMode: req.ForceMode,
 	}
 }
 

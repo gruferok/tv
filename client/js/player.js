@@ -26,6 +26,7 @@
      10 с — на экране это выглядит как чёрный экран. */
   var SWITCH_COOLDOWN_MS = 20000;
   var SWITCH_MAX = 3;
+  var NO_VIDEO_CHECK_MS = 3000;   /* порог продвижения playtime для проверки дорожки VIDEO */
 
   /* Коды ошибок AVPlay → человеческий текст (docs/07 §7, таблица ошибок). */
   var AVPLAY_ERRORS = {
@@ -68,6 +69,9 @@
   var playOpts = null;        /* дорожка/субтитры исходного запроса — переживают switchMode */
   var switchCount = 0;
   var lastSwitchAt = 0;
+  var autoEscalated = false;  /* не более 1 автоэскалации NO_VIDEO_TRACK за один start() */
+  var videoChecked = false;
+  var playtimeStartMs = null;
   /* playGen — поколение запуска. Каждый новый старт/останов/перестроение
      увеличивает его; все асинхронные продолжения (ответ /play, prepareAsync,
      таймеры, события AVPlay) сверяют своё поколение с текущим и молча
@@ -235,6 +239,97 @@
     }
   }
 
+  function parseExtraInfo(raw) {
+    if (!raw) { return null; }
+    if (typeof raw === 'object') { return raw; }
+    if (typeof raw === 'string') {
+      try { return JSON.parse(raw); } catch (e) { return null; }
+    }
+    return null;
+  }
+
+  /* detectMissingVideoReason() — безопасный детектор «звук идёт, видео нет».
+     На стабах без getTotalTrackInfo() и на пустых массивах возвращает ''. */
+  function detectMissingVideoReason() {
+    if (!avplay() || typeof webapis.avplay.getTotalTrackInfo !== 'function') { return ''; }
+    var tracks;
+    try {
+      tracks = webapis.avplay.getTotalTrackInfo();
+    } catch (e) {
+      return '';
+    }
+    if (!tracks || !tracks.length) { return ''; }
+    var hasAudio = false;
+    var hasVideo = false;
+    var i;
+    for (i = 0; i < tracks.length; i += 1) {
+      var t = tracks[i] && tracks[i].type ? String(tracks[i].type).toUpperCase() : '';
+      if (t === 'AUDIO') { hasAudio = true; }
+      if (t === 'VIDEO') { hasVideo = true; }
+    }
+    if (!hasAudio) { return ''; }
+    if (!hasVideo) { return 'в getTotalTrackInfo есть AUDIO, но отсутствует VIDEO'; }
+    if (typeof webapis.avplay.getCurrentStreamInfo === 'function') {
+      var streams;
+      try {
+        streams = webapis.avplay.getCurrentStreamInfo();
+      } catch (e2) {
+        return '';
+      }
+      if (streams && streams.length) {
+        for (i = 0; i < streams.length; i += 1) {
+          var s = streams[i];
+          var st = s && s.type ? String(s.type).toUpperCase() : '';
+          if (st === 'VIDEO') {
+            var extra = parseExtraInfo(s.extra_info);
+            if (extra) {
+              var wRaw = extra.Width !== undefined ? extra.Width : extra.width;
+              var hRaw = extra.Height !== undefined ? extra.Height : extra.height;
+              if (wRaw !== undefined && hRaw !== undefined && wRaw !== '' && hRaw !== '' &&
+                  Number(wRaw) === 0 && Number(hRaw) === 0) {
+                return 'дорожка VIDEO имеет нулевой кадр 0x0 в getCurrentStreamInfo';
+              }
+            }
+          }
+        }
+      }
+    }
+    return '';
+  }
+
+  function checkAudioWithoutVideo(ms, gen) {
+    if (autoEscalated || videoChecked) { return; }
+    if (!plan || plan.mode === 'transcode') { return; }
+    if (state !== 'playing' || buffering || seekWaiter) {
+      playtimeStartMs = null;
+      return;
+    }
+    var curMs = Number(ms) || 0;
+    if (playtimeStartMs === null || curMs < playtimeStartMs) {
+      playtimeStartMs = curMs;
+      return;
+    }
+    if ((curMs - playtimeStartMs) < NO_VIDEO_CHECK_MS) { return; }
+    videoChecked = true;
+    var why = detectMissingVideoReason();
+    if (!why || (gen !== undefined && !generationCurrent(gen))) { return; }
+    autoEscalated = true;
+    var diagDetails = {
+      code: 'NO_VIDEO_AUTO_TRANSCODE',
+      reason: why,
+      session: session || '',
+      mode: plan ? plan.mode : '',
+      positionSec: position
+    };
+    reportError('NO_VIDEO_TRACK', why, diagDetails);
+    try {
+      if (ORC.boot && ORC.boot.report) {
+        ORC.boot.report('player', 'NO_VIDEO_AUTO_TRANSCODE: ' + why, JSON.stringify(diagDetails));
+      }
+    } catch (e) { /* диагностика не должна мешать перестроению */ }
+    switchMode('нет видео — включаю транскод', 'transcode', true).catch(function () {});
+  }
+
   /* ---- AVPlay-события ---- */
 
   function makeListener(onFailed, isPrepared, onFirstPlaytime, preparationContext, gen) {
@@ -289,6 +384,7 @@
         position = baseOffset + ((ms || 0) / 1000);
         if (onFirstPlaytime) { onFirstPlaytime(); }
         if (seekWaiter) { seekWaiter(position); }
+        checkAudioWithoutVideo(ms, gen);
         /* на экране обновляем прогресс не чаще 1 Гц — экономим CPU ТВ */
         if (nowMs() - lastTimeTick > 1000) {
           lastTimeTick = nowMs();
@@ -357,8 +453,9 @@
     };
     if (opts && opts.audioTrack !== undefined) { req.audioTrack = opts.audioTrack; }
     if (opts && opts.subsTrack) { req.subsTrack = opts.subsTrack; }
+    if (opts && opts.forceMode) { req.forceMode = opts.forceMode; }
     /* Профиль качества («До 1080p», «Экономия») сервер учитывает сам — в /play
-       передаётся только источник и стартовая позиция, как в docs/08 §5. */
+       передаётся источник, стартовая позиция и при необходимости forceMode. */
     return ORC.api.play(req);
   }
 
@@ -394,7 +491,7 @@
       }).then(function (res) {
         if (!res || res.action === 'none') { return; }
         if (res.action === 'switch_mode') {
-          switchMode(res.reason || 'сервер просит другой режим');
+          switchMode(res.reason || 'сервер просит другой режим', res.mode);
         } else if (res.action === 'stop') {
           ORC.ui.toast('Сервер остановил сессию: ' + (res.reason || 'причина не указана'), 'warn');
           close('server');
@@ -448,6 +545,8 @@
     var targetClientSeek = Math.max(0, Number(clientSeekSec) || 0);
     var seekThreshold = isExplicitSeek ? EXPLICIT_SEEK_MIN_SEC : RESUME_SEEK_MIN_SEC;
     deferredResume = null;
+    videoChecked = false;
+    playtimeStartMs = null;
     if (!avplay()) {
       setState('error', 'AVPlay недоступен (запустите приложение на телевизоре)');
       emit('error', { code: 'NO_AVPLAY', message: 'AVPlay недоступен', position: baseOffset + targetClientSeek });
@@ -746,7 +845,8 @@
     /* Новый запрос пользователя — начинаем счётчик перестроек заново. */
     switchCount = 0;
     lastSwitchAt = 0;
-    playOpts = { audioTrack: opts.audioTrack, subsTrack: opts.subsTrack };
+    autoEscalated = false;
+    playOpts = { audioTrack: opts.audioTrack, subsTrack: opts.subsTrack, forceMode: opts.forceMode };
     /* Стартовая позиция: явный 0 — это «с начала», а отсутствие поля — «продолжи
        с сохранённого». Раньше 0 и «не задано» не различались, и кнопка «С начала»
        начинала со старой позиции (ревью 6 §9, rev/2.md X-21). */
@@ -801,20 +901,22 @@
     });
   }
 
-  /* switchMode(reason) — AVPlay не меняет кодек/поток на лету, поэтому жёсткая
-     последовательность docs/07 §7 п.7: stop() → POST /play с той же позицией →
-     открытие нового потока (open в openStream) → play(). */
-  function switchMode(reason) {
+  /* switchMode(reason, targetMode, bypassCooldown) — AVPlay не меняет кодек/поток на лету,
+     поэтому жёсткая последовательность docs/07 §7 п.7: stop() → POST /play с той же
+     позицией и forceMode → открытие нового потока (open в openStream) → play(). */
+  function switchMode(reason, targetMode, bypassCooldown) {
     var at = position;
     var src = currentSource;
     if (!src) { return Promise.resolve(false); }
+    var curMode = (plan && plan.mode) ? plan.mode : 'direct';
+    var nextMode = targetMode || (curMode === 'direct' ? 'remux' : 'transcode');
     var gen = newGeneration();
     /* Ограничители: не чаще одного перестроения в 20 с и не больше трёх подряд.
        Дальше честно сообщаем, что поток сам не поднимается, — иначе бесконечная
        карусель stop/open на ТВ. */
     var now = nowMs();
     if (switchCount >= SWITCH_MAX) { return Promise.resolve(false); }
-    if (lastSwitchAt && (now - lastSwitchAt) < SWITCH_COOLDOWN_MS) { return Promise.resolve(false); }
+    if (!bypassCooldown && lastSwitchAt && (now - lastSwitchAt) < SWITCH_COOLDOWN_MS) { return Promise.resolve(false); }
     switchCount += 1;
     lastSwitchAt = now;
     ORC.ui.toast('Перестраиваю поток: ' + reason, 'warn');
@@ -826,9 +928,14 @@
     if (prev) { ORC.api.stop(prev, at).catch(function () { /* сессия всё равно закрыта */ }); }
     setState('preparing', 'Перестраиваю поток…');
 
-    /* Дорожку и субтитры сохраняем: раньше перестроение сбрасывало выбор
-       пользователя на первую дорожку. */
-    return requestPlay(src, at, playOpts || {}).then(function (res) {
+    /* Дорожку, субтитры и повышенный forceMode сохраняем при перестроении. */
+    var nextOpts = {
+      audioTrack: playOpts ? playOpts.audioTrack : undefined,
+      subsTrack: playOpts ? playOpts.subsTrack : undefined,
+      forceMode: nextMode
+    };
+    playOpts = nextOpts;
+    return requestPlay(src, at, playOpts).then(function (res) {
       if (!generationCurrent(gen)) {
         if (res && res.session) { ORC.api.stop(res.session, at).catch(function () {}); }
         throw cancelledError();
@@ -870,6 +977,7 @@
     if (pausedBeforeSeek === null) {
       pausedBeforeSeek = (state === 'paused');
     }
+    playtimeStartMs = null;
     var mySeekSeq = nextSeekSeq();
 
     /* Для не-direct потоков (скользящее окно ffmpeg HLS или GST) переоткрываем

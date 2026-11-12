@@ -50,6 +50,13 @@ var calls = [];
 var pendingPrepare = null;      /* {success, error} — ответ приходит вручную */
 var pendingSeeks = [];          /* [{ms, okCb, errCb}] при seekMode === 'manual' */
 var seekMode = 'waiter';        /* waiter | autoOk | throw | errCb | manual */
+var fakeTracks = null;          /* null — метод возвращает [], иначе массив дорожек */
+var fakeStreams = null;         /* null — метод возвращает [], иначе массив stream info */
+var fakeNowMs = 1000000;
+
+function FakeDate() {}
+FakeDate.prototype.getTime = function () { return fakeNowMs; };
+FakeDate.now = function () { return fakeNowMs; };
 
 var avplay = {
   open: function (url) { calls.push('open'); avplay.url = url; avState = 'OPENING'; },
@@ -63,6 +70,8 @@ var avplay = {
   pause: function () { calls.push('pause'); avState = 'PAUSED'; },
   stop: function () { calls.push('stop'); avState = 'IDLE'; },
   close: function () { calls.push('close'); avState = 'IDLE'; },
+  getTotalTrackInfo: function () { return fakeTracks || []; },
+  getCurrentStreamInfo: function () { return fakeStreams || []; },
   seekTo: function (ms, okCb, errCb) {
     calls.push('seekTo ' + ms);
     if (seekMode === 'throw') {
@@ -90,6 +99,7 @@ var avplay = {
 var playRequests = [];
 var stops = [];
 var progressPosts = [];
+var errorPosts = [];
 var playResponders = [];        /* очередь «ответить на /play» (порядок важен) */
 
 var api = {
@@ -105,7 +115,10 @@ var api = {
     return Promise.resolve(null);
   },
   progress: function (batch) { progressPosts.push(batch); return Promise.resolve(null); },
-  playError: function () { return Promise.resolve({ accepted: true }); }
+  playError: function (session, body) {
+    errorPosts.push({ session: session, body: body });
+    return Promise.resolve({ accepted: true });
+  }
 };
 
 function respondPlay(index, session, extra) {
@@ -188,7 +201,7 @@ windowStub.window = windowStub;
 var sandbox = {
   window: windowStub, document: windowStub.document, webapis: windowStub.webapis,
   console: console, Promise: Promise, JSON: JSON, Error: Error,
-  Math: Math, Number: Number, String: String, Object: Object, Date: Date,
+  Math: Math, Number: Number, String: String, Object: Object, Date: FakeDate,
   setTimeout: windowStub.setTimeout, clearTimeout: windowStub.clearTimeout,
   setInterval: windowStub.setInterval, clearInterval: windowStub.clearInterval
 };
@@ -204,12 +217,16 @@ function reset() {
   playRequests.length = 0;
   stops.length = 0;
   progressPosts.length = 0;
+  errorPosts.length = 0;
   savedResumes.length = 0;
   bootReports.length = 0;
   playResponders.length = 0;
   pendingSeeks.length = 0;
   pendingPrepare = null;
   seekMode = 'waiter';
+  fakeTracks = null;
+  fakeStreams = null;
+  fakeNowMs = 1000000;
   avState = 'IDLE';
   listener = null;
 }
@@ -615,6 +632,149 @@ function run() {
           JSON.stringify(res) + ' calls=' + calls.join(',') + ' pos=' + player.position());
         player.stop();
       });
+    });
+  }).then(function () {
+    /* 11. Ручной switchMode ступенчато шлёт forceMode: direct → remux → transcode с сохранением позиции. */
+    reset();
+    seekMode = 'autoOk';
+    var swStart = player.start(SRC_A, { audioTrack: 2, subsTrack: 'ru' });
+    return tick().then(function () {
+      respondPlay(0, 's_sw_0', { mode: 'direct', durationSec: 3600 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return swStart;
+    }).then(function () {
+      listener.oncurrentplaytime(25000);
+      var sw1 = player.switchMode('запрос с пульта');
+      return tick().then(function () {
+        var req1 = playRequests[playRequests.length - 1];
+        check('switchMode #1 (из direct) отправляет forceMode=remux и позицию 25 с',
+          req1.forceMode === 'remux' && req1.startPositionSec === 25 && req1.audioTrack === 2 && req1.subsTrack === 'ru',
+          JSON.stringify(req1));
+        respondPlay(1, 's_sw_1', { mode: 'remux', durationSec: 3600, startPositionSec: 25, baseOffsetSec: 25 });
+        return tick();
+      }).then(function () {
+        pendingPrepare.success();
+        return sw1;
+      }).then(function () {
+        fakeNowMs += 25000; /* после кулдауна 20 с */
+        listener.oncurrentplaytime(10000); /* 25 + 10 = 35 с */
+        var sw2 = player.switchMode('запрос с пульта');
+        return tick().then(function () {
+          var req2 = playRequests[playRequests.length - 1];
+          check('switchMode #2 (из remux) отправляет forceMode=transcode и позицию 35 с',
+            req2.forceMode === 'transcode' && req2.startPositionSec === 35,
+            JSON.stringify(req2));
+          respondPlay(2, 's_sw_2', { mode: 'transcode', durationSec: 3600, startPositionSec: 35, baseOffsetSec: 35 });
+          return tick();
+        }).then(function () {
+          pendingPrepare.success();
+          return sw2;
+        }).then(function () {
+          player.stop();
+        });
+      });
+    });
+  }).then(function () {
+    /* 12a. Безопасный автодетектор NO_VIDEO_TRACK: молчит при нормальном VIDEO (1920x1080) и пустом стабе. */
+    reset();
+    seekMode = 'autoOk';
+    fakeTracks = [{ type: 'VIDEO', index: 0 }, { type: 'AUDIO', index: 1 }];
+    fakeStreams = [{ type: 'VIDEO', extra_info: '{"Width":"1920","Height":"1080"}' }];
+    var okStart = player.start(SRC_A, {});
+    return tick().then(function () {
+      respondPlay(0, 's_vid_ok', { mode: 'direct', durationSec: 3600 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return okStart;
+    }).then(function () {
+      listener.oncurrentplaytime(0);
+      listener.oncurrentplaytime(3500);
+      return tick();
+    }).then(function () {
+      check('автодетектор молчит при здоровом VIDEO 1920x1080',
+        errorPosts.length === 0 && playRequests.length === 1 && player.session() === 's_vid_ok',
+        'errors=' + errorPosts.length + ' plays=' + playRequests.length);
+      player.stop();
+    });
+  }).then(function () {
+    /* 12b. Автодетектор NO_VIDEO_TRACK через >= 3 с поднимает direct → transcode ровно 1 раз. */
+    reset();
+    seekMode = 'autoOk';
+    fakeTracks = [{ type: 'AUDIO', index: 0 }]; /* AUDIO есть, VIDEO отсутствует */
+    var nvStart = player.start(SRC_A, {});
+    return tick().then(function () {
+      respondPlay(0, 's_no_vid', { mode: 'direct', durationSec: 3600 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return nvStart;
+    }).then(function () {
+      listener.oncurrentplaytime(500);
+      listener.oncurrentplaytime(2500);
+      check('до 3 с прироста времени автоэскалация ещё не срабатывает',
+        errorPosts.length === 0 && playRequests.length === 1,
+        'plays=' + playRequests.length);
+      listener.oncurrentplaytime(3600); /* прирост 3.1 с >= 3 с */
+      return tick();
+    }).then(function () {
+      check('через >= 3 с отправлен playError NO_VIDEO_TRACK',
+        errorPosts.length === 1 && errorPosts[0].session === 's_no_vid' && errorPosts[0].body.code === 'NO_VIDEO_TRACK',
+        JSON.stringify(errorPosts));
+      check('отправлен отчёт NO_VIDEO_AUTO_TRANSCODE в boot-guard',
+        bootReports.some(function (r) { return r.stage === 'player' && r.message.indexOf('NO_VIDEO_AUTO_TRANSCODE') === 0; }),
+        JSON.stringify(bootReports));
+      var escReq = playRequests[playRequests.length - 1];
+      check('автоэскалация запросила /play с forceMode=transcode на позиции 3.6 с',
+        playRequests.length === 2 && escReq.forceMode === 'transcode' && Math.abs(escReq.startPositionSec - 3.6) < 0.01,
+        JSON.stringify(escReq));
+      respondPlay(1, 's_esc_tr', { mode: 'transcode', durationSec: 3600, startPositionSec: 3.6, baseOffsetSec: 3.6 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return tick();
+    }).then(function () {
+      /* Даже если и дальше симулировать отсутствие VIDEO, повторной автоэскалации в рамках того же start() нет. */
+      listener.oncurrentplaytime(0);
+      listener.oncurrentplaytime(5000);
+      return tick();
+    }).then(function () {
+      check('повторная автоэскалация заблокирована (ровно 1 раз на start())',
+        errorPosts.length === 1 && playRequests.length === 2 && player.session() === 's_esc_tr',
+        'errors=' + errorPosts.length + ' plays=' + playRequests.length);
+      player.stop();
+    });
+  }).then(function () {
+    /* 12c. Детект нулевого кадра VIDEO 0x0 в extra_info также поднимает в transcode. */
+    reset();
+    seekMode = 'autoOk';
+    fakeTracks = [{ type: 'VIDEO', index: 0 }, { type: 'AUDIO', index: 1 }];
+    fakeStreams = [{ type: 'VIDEO', extra_info: '{"Width":"0","Height":"0"}' }];
+    var zeroStart = player.start(SRC_A, {});
+    return tick().then(function () {
+      respondPlay(0, 's_zero_vid', { mode: 'remux', durationSec: 3600 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return zeroStart;
+    }).then(function () {
+      listener.oncurrentplaytime(0);
+      listener.oncurrentplaytime(3100);
+      return tick();
+    }).then(function () {
+      var escReq = playRequests[playRequests.length - 1];
+      check('VIDEO 0x0 в getCurrentStreamInfo поднимает remux → transcode',
+        errorPosts.length === 1 && playRequests.length === 2 && escReq.forceMode === 'transcode',
+        JSON.stringify(escReq));
+      respondPlay(1, 's_zero_tr', { mode: 'transcode', durationSec: 3600, startPositionSec: 3.1, baseOffsetSec: 3.1 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return tick();
+    }).then(function () {
+      player.stop();
     });
   }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');

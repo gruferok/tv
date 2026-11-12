@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -97,5 +98,60 @@ func TestQualityArgsPerEncoder(t *testing.T) {
 		if strings.Contains(args, c.avoid) {
 			t.Errorf("%s: лишний %q — энкодер его не понимает:\n%s", c.encoder, c.avoid, args)
 		}
+	}
+}
+
+func TestTorrentInputURLFFmpegArgsAndLocalPlaylist(t *testing.T) {
+	p := newTestProxy(t, stubFFmpeg(t), 2, 12)
+	defer p.StopAll()
+	eng := &gstEngine{body: "#EXTM3U\nvideo.m3u8\n"}
+	p.engine = eng
+
+	s := &playback.Session{
+		ID: "s_dddd01", Mode: playback.ModeTranscode, SourceType: "torrent",
+		Hash: "0123456789abcdef", FileID: 2, MaxBitrateKbps: 63_000, MaxHeight: 1080,
+	}
+	src := LocalSource{
+		InputURL:     "http://127.0.0.1:8090/play/0123456789abcdef/2",
+		InputHeaders: []string{"Authorization: Basic b3JjOnNlY3JldA=="},
+		StartSec:     120,
+	}
+	argsSlice := p.ffmpegArgs(s, src, "/cache/s_dddd01")
+	args := strings.Join(argsSlice, " ")
+	for _, want := range []string{
+		"-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+		"-headers Authorization: Basic b3JjOnNlY3JldA==\r\n",
+		"-ss 120.000",
+		"-re -i http://127.0.0.1:8090/play/0123456789abcdef/2",
+		"-maxrate 63000k",
+		"scale=-2:'min(ih,1080)'",
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("нет %q в аргументах ffmpeg для торрента:\n%s", want, args)
+		}
+	}
+
+	// Реальный запуск Start с InputURL: сегменты и master.m3u8 должны читаться из локального кэша ffmpeg, а не из /gst/.
+	if err := p.Start(context.Background(), s, src); err != nil {
+		t.Fatalf("Start torrent InputURL: %v", err)
+	}
+	master, err := p.MasterPlaylist(context.Background(), s)
+	if err != nil {
+		t.Fatalf("MasterPlaylist local torrent: %v", err)
+	}
+	if !strings.Contains(string(master), "#EXTM3U") || eng.lastPath != "" {
+		t.Fatalf("MasterPlaylist пошёл в /gst/ (%q) вместо локального кэша ffmpeg:\n%s", eng.lastPath, string(master))
+	}
+
+	// Fallback: если Path и InputURL пусты, сохраняется прежний путь /gst/.
+	sGST := &playback.Session{ID: "s_dddd02", Mode: playback.ModeRemux, SourceType: "torrent", Hash: "fedcba", FileID: 3}
+	if err := p.Start(context.Background(), sGST, LocalSource{}); err != nil {
+		t.Fatalf("Start fallback GST: %v", err)
+	}
+	if _, err := p.MasterPlaylist(context.Background(), sGST); err != nil {
+		t.Fatalf("MasterPlaylist fallback GST: %v", err)
+	}
+	if eng.lastPath != "/gst/fedcba/master.m3u8?index=3" {
+		t.Fatalf("fallback GST обратился к %q, ожидался /gst/fedcba/master.m3u8?index=3", eng.lastPath)
 	}
 }

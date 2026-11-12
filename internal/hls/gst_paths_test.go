@@ -25,6 +25,10 @@ func (e *gstEngine) FetchRaw(_ context.Context, path string) ([]byte, error) {
 	return []byte(e.body), nil
 }
 
+func (e *gstEngine) Heartbeat(_ context.Context, _ string) error {
+	return nil
+}
+
 func torrentProxyWithToken(body string) (*Proxy, *gstEngine) {
 	engine := &gstEngine{body: body}
 	cfg := &config.Config{}

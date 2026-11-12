@@ -66,6 +66,9 @@ type Proxy struct {
 	// starting — сессии, для которых уже идёт запуск ffmpeg. Нужен, чтобы проверка
 	// «сессия уже работает»/лимит и регистрация процесса были атомарны.
 	starting map[string]bool
+	// localSessions — сессии, чьи сегменты генерирует локальный ffmpeg (файл или
+	// HTTP-поток TorrServer /play/<hash>/<id>), в отличие от проксирования /gst/.
+	localSessions map[string]bool
 }
 
 // New создаёт прокси. cacheDir — data/cache/hls.
@@ -73,7 +76,7 @@ func New(cfg *config.Config, engine torrent.Engine, reg *playback.Registry, sup 
 	return &Proxy{
 		cfg: cfg, engine: engine, reg: reg, lg: lg, sup: sup,
 		cacheDir: cacheDir, procs: map[string]*execx.Process{}, errs: map[string]error{},
-		starting: map[string]bool{},
+		starting: map[string]bool{}, localSessions: map[string]bool{},
 	}
 }
 
@@ -142,8 +145,9 @@ func (p *Proxy) sessionDir(session string) (string, error) {
 	return dir, nil
 }
 
-// Start готовит сессию: для torrent+remux/transcode достаточно TorrServer,
-// для локального файла запускаем ffmpeg (ремукс или транскод).
+// Start готовит сессию: для локального файла или HTTP-потока TorrServer (InputURL)
+// запускает ffmpeg (ремукс или транскод); если ни Path, ни InputURL не заданы,
+// оставляет fallback на проксирование TorrServer /gst/.
 func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource) error {
 	dir, err := p.sessionDir(s.ID)
 	if err != nil {
@@ -154,22 +158,21 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	}
 	if s.SourceType == "torrent" && p.engine != nil {
 		// Торкаем раздачу в моторе (Get внутри Heartbeat): поднимает из БД и
-		// продлевает жизнь. Доступность самого /gst плейлиста здесь НЕ
-		// проверяем: раньше гейтом был /gst heartbeat, и на штатном моторе
-		// без GST-сессии старт падал ещё до плейлиста. Ошибку GST честно
-		// покажет запрос master.m3u8; direct-торренты сюда не попадают.
+		// продлевает жизнь.
 		if err := p.engine.Heartbeat(ctx, s.Hash); err != nil {
 			return torrent.ErrNotReady
 		}
-		return nil
+		if src.Path == "" && src.InputURL == "" {
+			return nil
+		}
 	}
-	if src.Path == "" {
-		return errors.New("hls: не задан файл для конвертации")
+	if src.Path == "" && src.InputURL == "" {
+		return errors.New("hls: не задан источник для конвертации")
 	}
 	cfg := p.cfgSnapshot()
 	args := p.ffmpegArgs(s, src, dir)
 	if p.lg != nil {
-		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
+		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode, "sourceType", s.SourceType)
 	}
 	// Резервируем сессию ДО запуска: одна сессия — один ffmpeg, и не больше
 	// ffmpeg.maxConcurrent одновременно. Раньше здесь была только перезапись
@@ -184,7 +187,14 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		p.mu.Unlock()
 		return ErrTooManyStreams
 	}
+	if p.starting == nil {
+		p.starting = map[string]bool{}
+	}
+	if p.localSessions == nil {
+		p.localSessions = map[string]bool{}
+	}
 	p.starting[s.ID] = true
+	p.localSessions[s.ID] = true
 	p.mu.Unlock()
 
 	proc, err := p.sup.Start(ctx, execx.Cmd{
@@ -197,6 +207,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	if err != nil {
 		p.mu.Lock()
 		delete(p.starting, s.ID)
+		delete(p.localSessions, s.ID)
 		p.mu.Unlock()
 		return fmt.Errorf("не удалось запустить ffmpeg: %w", err)
 	}
@@ -242,6 +253,7 @@ func (p *Proxy) stopProc(session string, proc *execx.Process) {
 		delete(p.procs, session)
 	}
 	delete(p.starting, session)
+	delete(p.localSessions, session)
 	p.mu.Unlock()
 	if proc != nil && proc.Running() {
 		_ = proc.Stop(3 * time.Second)
@@ -273,6 +285,7 @@ func (p *Proxy) Stop(session string) {
 	delete(p.procs, session)
 	delete(p.errs, session)
 	delete(p.starting, session)
+	delete(p.localSessions, session)
 	p.mu.Unlock()
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
@@ -295,12 +308,22 @@ func (p *Proxy) StopAll() {
 	}
 }
 
+func (p *Proxy) usesTorrServerGST(s *playback.Session) bool {
+	if s == nil || s.SourceType != "torrent" || p.engine == nil {
+		return false
+	}
+	p.mu.Lock()
+	local := p.localSessions != nil && p.localSessions[s.ID]
+	p.mu.Unlock()
+	return !local
+}
+
 // MasterPlaylist отдаёт мастер-плейлист сессии, переписанный на наши адреса.
 func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte, error) {
 	if _, err := p.sessionDir(s.ID); err != nil {
 		return nil, err
 	}
-	if s.SourceType == "torrent" && p.engine != nil {
+	if p.usesTorrServerGST(s) {
 		name, err := torrentMasterPlaylistName(s.FileID)
 		if err != nil {
 			return nil, err
@@ -311,7 +334,7 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 		}
 		return p.rewritePlaylist(ctx, raw, s, ""), nil
 	}
-	// Локальный файл: ffmpeg пишет master.m3u8 прямо в кэш сессии.
+	// Локальный кэш сессии: сюда пишет ffmpeg и для файла, и для торрента (InputURL).
 	cfg := p.cfgSnapshot()
 	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
 	b, err := p.waitFile(ctx, path, time.Duration(cfg.Playback.PlayTimeoutSec)*time.Second)
@@ -353,7 +376,7 @@ func (p *Proxy) FileRequest(ctx context.Context, s *playback.Session, name, rawQ
 	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) от TorrServer — переписываем на наши URL.
 	if strings.HasSuffix(clean, ".m3u8") {
 		var raw []byte
-		if s.SourceType == "torrent" && p.engine != nil {
+		if p.usesTorrServerGST(s) {
 			raw, err = p.fetchTorrServer(ctx, s.Hash, p.withUpstreamQuery(clean, s.FileID, rawQuery))
 			if err != nil {
 				return nil, "", err
@@ -367,7 +390,7 @@ func (p *Proxy) FileRequest(ctx context.Context, s *playback.Session, name, rawQ
 		return p.rewritePlaylist(ctx, raw, s, clean), "application/vnd.apple.mpegurl", nil
 	}
 
-	if s.SourceType == "torrent" && p.engine != nil {
+	if p.usesTorrServerGST(s) {
 		raw, err := p.fetchTorrServer(ctx, s.Hash, p.withUpstreamQuery(clean, 0, rawQuery))
 		if err != nil {
 			if errors.Is(err, torrent.ErrNotFound) {
@@ -768,12 +791,31 @@ func (p *Proxy) CleanupCache(olderThan time.Duration) (int, error) {
 
 // ---------- ffmpeg ----------
 
-// LocalSource — что конвертируем (локальный файл или источник TorrServer).
+// LocalSource — что конвертируем (локальный файл или HTTP-поток TorrServer).
+// InputHeaders никогда не пишутся в лог: там может быть Authorization: Basic для TorrServer.
 type LocalSource struct {
-	Path        string
-	AudioIdx    int
-	DurationSec float64
-	StartSec    float64
+	Path         string
+	InputURL     string
+	InputHeaders []string
+	AudioIdx     int
+	DurationSec  float64
+	StartSec     float64
+}
+
+func formatFFmpegHeaders(headers []string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, h := range headers {
+		trimmed := strings.TrimRight(strings.TrimSpace(h), "\r\n")
+		if trimmed == "" {
+			continue
+		}
+		b.WriteString(trimmed)
+		b.WriteString("\r\n")
+	}
+	return b.String()
 }
 
 // ffmpegArgs собирает командную строку ffmpeg для HLS (docs/06 §6).
@@ -783,13 +825,21 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 	cfg := p.cfgSnapshot()
 	seg := cfg.Playback.SegmentSec
 	args := []string{"-hide_banner", "-loglevel", "warning", "-y"}
+	input := src.Path
+	if src.InputURL != "" {
+		input = src.InputURL
+		args = append(args, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
+		if hdrs := formatFFmpegHeaders(src.InputHeaders); hdrs != "" {
+			args = append(args, "-headers", hdrs)
+		}
+	}
 	if src.StartSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(src.StartSec, 'f', 3, 64))
 	}
 	// -re: читаем вход со скоростью воспроизведения. Без него ffmpeg кодирует
 	// быстрее реального времени, окно из hlsCacheSegments проскакивает раньше,
 	// чем ТВ успевает скачать сегменты, и delete_segments удаляет ещё нужное.
-	args = append(args, "-re", "-i", src.Path)
+	args = append(args, "-re", "-i", input)
 
 	switch s.Mode {
 	case playback.ModeRemux:

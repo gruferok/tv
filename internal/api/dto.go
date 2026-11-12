@@ -119,6 +119,7 @@ type PlayRequest struct {
 	AudioTrack       int        `json:"audioTrack,omitempty"`
 	SubsTrack        string     `json:"subsTrack,omitempty"`
 	StartPositionSec float64    `json:"startPositionSec,omitempty"`
+	ForceMode        string     `json:"forceMode,omitempty"`
 }
 
 // PlaySource — источник воспроизведения (файл на диске или файл в раздаче).

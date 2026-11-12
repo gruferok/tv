@@ -40,6 +40,7 @@ type Source struct {
 	AudioIdx           int     `json:"audioIdx,omitempty"`
 	SubsLang           string  `json:"subsLang,omitempty"`
 	StartSec           float64 `json:"startPositionSec,omitempty"`
+	ForceMode          string  `json:"forceMode,omitempty"`
 	VProfile           string  `json:"-"`
 	PixFmt             string  `json:"-"`
 	VLevel             int     `json:"-"`
@@ -246,6 +247,22 @@ const transcodeMaxHeight = 1080
 // ErrUnsupported — ТВ не сыграет этот файл ни в одном режиме.
 var ErrUnsupported = errors.New("формат не поддерживается телевизором")
 
+// LiftSource поднимает минимальный режим по входному запросу Source (forceMode).
+func (r *Resolver) LiftSource(src Source, mode string) {
+	if r == nil || modeRank(mode) < 0 {
+		return
+	}
+	var key string
+	if src.Hash != "" && src.FileID > 0 {
+		key = "t:" + strings.ToLower(src.Hash) + ":" + itoa(src.FileID)
+	} else if src.MediaID != "" {
+		key = "f:" + src.MediaID
+	}
+	if key != "" {
+		r.Lift(key, mode)
+	}
+}
+
 // PlanFile решает режим для файла с известными характеристиками.
 // durationSec — длительность из каталога (у media_source длительности нет: она хранится в media_item).
 //
@@ -253,15 +270,17 @@ var ErrUnsupported = errors.New("формат не поддерживается 
 // известного «пола» источника (см. applyLift): повторный /play после switch_mode
 // обязан вернуть тот же или более тяжёлый режим, иначе клиент зацикливается.
 func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, durationSec float64, srcReq Source) (Plan, error) {
+	if srcReq.ForceMode != "" && modeRank(srcReq.ForceMode) > 0 {
+		r.Lift(sourceKeyMedia(src), srcReq.ForceMode)
+	}
 	plan, err := r.planFile(ctx, src, durationSec, srcReq)
 	if err != nil {
 		return plan, err
 	}
 	r.applyLift(&plan, src)
 	// Ограничения навешиваются ПОСЛЕ подъёма режима: lift может превратить
-	// direct в transcode (switch_mode по heartbeat), и тогда ffmpeg обязан
-	// получить -maxrate и потолок 1080p. Раньше ограничения ставились только
-	// внутри planFile, и поднятый транскод шёл без них (ревью 2026-10-29, C14).
+	// direct в transcode (switch_mode по heartbeat или forceMode), и тогда ffmpeg
+	// обязан получить -maxrate и потолок 1080p.
 	r.applyTranscodeLimits(&plan, src)
 	return plan, nil
 }

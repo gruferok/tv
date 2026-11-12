@@ -73,6 +73,15 @@
       buttons.push({ node: pauseBtn });
       var subsBtn = button('Субтитры', function () { cycleSubs(); });
       buttons.push({ node: subsBtn });
+      var modeBtn = button('Режим', function () {
+        var cur = (ORC.player.plan() && ORC.player.plan().mode) || 'direct';
+        if (cur === 'transcode') {
+          ORC.ui.toast('Уже включён максимальный режим (транскод)', 'info');
+          return;
+        }
+        ORC.player.switchMode('запрос с пульта').catch(function () {});
+      });
+      buttons.push({ node: modeBtn });
       var stopBtn = button('Стоп', function () { ORC.app.back(); });
       buttons.push({ node: stopBtn });
 
