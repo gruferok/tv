@@ -74,8 +74,8 @@ func TestToUTF8Encodings(t *testing.T) {
 	// 3. UTF-16 BE BOM ("Ок").
 	utf16BE := []byte{
 		0xFE, 0xFF,
-		0x1E, 0x04,
-		0x3A, 0x04,
+		0x04, 0x1E,
+		0x04, 0x3A,
 	}
 	if got := ToUTF8(utf16BE); got != "Ок" {
 		t.Fatalf("UTF-16 BE: got %q", got)

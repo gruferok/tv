@@ -14,6 +14,7 @@ import (
 
 	"orc/internal/config"
 	"orc/internal/fsmedia"
+	"orc/internal/hls"
 	"orc/internal/playback"
 	"orc/internal/store"
 	"orc/internal/subtitles"
@@ -99,10 +100,11 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	reg := playback.NewRegistry(nil)
 	res := playback.NewResolver(cfg, tv, nil, nil)
 	files := fsmedia.New(cfg.Files, st, nil)
+	hlsProxy := hls.New(cfg, nil, reg, nil, nil, filepath.Join(base, "data", "cache", "hls"))
 	subsMgr := subtitles.NewManager(cfg, subsCacheDir, nil)
 
 	srv := New(&Deps{
-		Cfg: cfg, Store: st, Files: files, Registry: reg, Resolver: res, Subs: subsMgr, TV: tv,
+		Cfg: cfg, Store: st, Files: files, Registry: reg, Resolver: res, HLS: hlsProxy, Subs: subsMgr, TV: tv,
 	})
 
 	// 1. POST /api/v1/play должен вернуть список subs с внешними дорожками на :8001.
