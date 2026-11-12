@@ -153,6 +153,51 @@ func TestRedactTextKeepsHarmlessFields(t *testing.T) {
 			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
 		}
 	}
+
+	// Ревью 01M6Q52R: форма через «=» тоже обязана скрывать значение до конца
+	// строки — Digest несёт параметры через запятую, ключ может содержать «;»/«,».
+	for _, c := range []struct{ in, want string }{
+		{`authorization=Digest username="u", realm="r", response="deadbeef"`, "authorization=***"},
+		{"X-Api-Key=abc;def,ghi", "X-Api-Key=***"},
+		{"authorization=Bearer eyJhbGciOiJIUzI1NiJ9.X", "authorization=***"},
+		// Ревью 01M6Q57R: для query-значения разделителями остаются только «&»,
+		// пробел, «#» и кавычки. «;» и «,» — часть значения, потому что по
+		// контракту 01M6Q4C8 ключ может их содержать; обрезка по ним оставляла
+		// хвост секрета в логе.
+		{"?token=abc;def,ghi", "?token=***"},
+		{"?token=abc;def,ghi&keep=ok", "?token=***&keep=ok"},
+		{"?token=abc&x=1", "?token=***&x=1"},
+	} {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+
+	// Ревью 01M6Q463: имя заголовка примыкает к префиксу построчного лога
+	// (>, |, -) — раньше такой заголовок не маскировался вовсе.
+	for _, c := range []struct{ in, want string }{
+		{">Authorization: Bearer LEAK", ">Authorization: ***"},
+		{"|Cookie: a=b|", "|Cookie: ***"},
+		{"-X-Api-Key: LEAK", "-X-Api-Key: ***"},
+		// cookie — это НЕ «до ;»: HttpOnly/Path — атрибуты того же значения,
+		// и обрезка по «;» оставляла бы половину куки открытой.
+		{"Cookie: session=abc123; HttpOnly; Path=/", "Cookie: ***"},
+		{"Set-Cookie: sid=x; Secure; HttpOnly", "Set-Cookie: ***"},
+		{"|Set-Cookie: a=b; c=d|", "|Set-Cookie: ***"},
+		// форма с «=» вместо «:» для X-Api-Key (ревью 01M6Q463, п.2)
+		{"X-Api-Key=abc", "X-Api-Key=***"},
+		{"?x-api-key=abc", "?x-api-key=***"},
+		// Ревью 01M6Q57R, пп. 1–2: «=»-форма не должна расходиться с двоеточием.
+		// Раньше эти строки уходили в лог открытым текстом.
+		{"Proxy-Authorization=Bearer LEAK", "Proxy-Authorization=***"},
+		{"proxy-authorization=Basic LEAK", "proxy-authorization=***"},
+		{"Cookie=session=LEAK", "Cookie=***"},
+		{"Set-Cookie=sid=LEAK", "Set-Cookie=***"},
+	} {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
 }
 
 // Служба живёт месяцами: при смене суток файл должен переключаться сам, а старые
@@ -200,5 +245,137 @@ func TestRotationHappensOnWrite(t *testing.T) {
 	l.Info("ещё день спустя")
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("старый лог не удалён: %v", err)
+	}
+}
+
+// Секреты в HTTP-заголовках (Authorization/Proxy-Authorization/X-Api-Key/Cookie)
+// не маскировались вообще: secretParamRe знал только форму «?token=…» с
+// разделителем. Токен из заголовка уходил в текстовый лог и в debug-бандл
+// открытым текстом (находка C05, задача 01M6Q37FTQ4RJT7J0XFQ406GZM).
+// Проверяется СТРОКА ЦЕЛИКОМ: важно и то, что секрет скрыт, и то, что вокруг
+// ничего не пострадало.
+func TestRedactTextHidesAuthHeaders(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// положительные: значение целиком, включая префикс схемы
+		{"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.PAYLOAD.SIG", "Authorization: ***"},
+		{"authorization: bearer lowercase", "authorization: ***"},
+		{"Proxy-Authorization: Basic dXNlcjpwYXNz", "Proxy-Authorization: ***"},
+		{"X-Api-Key: 0123456789abcdef", "X-Api-Key: ***"},
+		{"x-api-key: short", "x-api-key: ***"},
+		{"Cookie: session=abc123; theme=dark", "Cookie: ***"},
+		{"Set-Cookie: session=abc123; HttpOnly; Path=/", "Set-Cookie: ***"},
+		// форма без двоеточия — так печатают ошибки HTTP-клиентов
+		{"authorization=Bearer eyJhbGciOiJIUzI1NiJ9.X", "authorization=***"},
+		{"authorization:Basic b64creds", "authorization: ***"},
+		// КОНТРАКТ (01M6Q4C8): значение скрывается ДО КОНЦА СТРОКИ, даже если в
+		// inline-записи после него был полезный хвост. Причина: Authorization —
+		// это не только Bearer/Basic; Digest несёт параметры через запятую, а
+		// API-ключ может содержать «;»/«,». Обрезка по разделителю оставила бы
+		// часть секрета открытой, поэтому хвост приносится в жертву.
+		{"запрос отклонён: Authorization: Bearer abc, код 401", "запрос отклонён: Authorization: ***"},
+		{"Authorization: Bearer tok, status=401 url=/v1/x", "Authorization: ***"},
+		{`Authorization: Digest username="u", realm="r", nonce="n", response="deadbeef"`, "Authorization: ***"},
+		{"X-Api-Key: abc;def,ghi", "X-Api-Key: ***"},
+		{"authorization: Basic dXNlcjpwYXNz", "authorization: ***"},
+		// Замыкающий синтаксис ВНЕШНЕЙ записи сохраняется, а Digest с кавычками
+		// ВНУТРИ значения скрывается целиком (иначе хвост креденшела утекал).
+		{`Authorization: Bearer abc"`, `Authorization: ***"`},
+		{"[Authorization: Bearer abc]", "[Authorization: ***]"},
+		{`{"note": "Authorization: Bearer abc"}`, `{"note": "Authorization: ***"}`},
+		// JSON-подобная запись
+		{`{"authorization": "Bearer abc"}`, `{"authorization": "***"}`},
+		{"['Cookie: a=b']", "['Cookie: ***']"},
+		// Ревью 01M6VGH8 (agent-c60eb424): значение cookie в КАВЫЧКАХ раньше
+		// обрывалось на первой кавычке, и токен оставался открытым:
+		// `Cookie: session="SECRET"` → `Cookie: ***"SECRET"`. Кавычки внутри
+		// значения — часть значения; граница ищется по концам строки.
+		{`Cookie: session="SECRET123"; other=public`, "Cookie: ***"},
+		{`Set-Cookie: session="SECRET123"; HttpOnly; Path=/`, "Set-Cookie: ***"},
+		{`Cookie: session='SECRET123'; other=public`, "Cookie: ***"},
+		// JSON-подобная ветка маскирует значение поля целиком (как и для
+		// authorization), а не только часть после «=».
+		{`{"cookie": "session=SECRET123"}`, `{"cookie": "***"}`},
+	}
+	for _, c := range cases {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+}
+
+// ОГРАНИЧЕНИЕ КОНТРАКТА (ревью 01M6Q52R, находка B), зафиксировано тестом, а не
+// молчаливым поведением: RedactText — построчный редактор. Если строка содержит
+// секрет в заголовке, хвост строки скрывается ВМЕСТЕ с секретом. Для целых
+// JSON-объектов это означает порчу структуры, поэтому к ним применяется
+// RedactJSON (он маскирует только значение поля, структура сохраняется).
+// Проверяется именно поведение: если кто-то решит «сохранять хвост», тест
+// упадёт, и решение придётся принимать осознанно.
+func TestRedactTextSwallowsTailInStructuredLines(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// JSON-запись: скрывается значение, замыкающие кавычки/скобки сохраняются,
+		// но соседние поля строкой не спасаются — для них нужен RedactJSON.
+		{`{"note":"Authorization: Bearer abc","keep":"ok","user":"ivan"}`, `{"note":"Authorization: ***"}`},
+		{"[Authorization: Bearer abc] tail=important", "[Authorization: ***"},
+		{"ts=1 Authorization: Bearer abc user=bob action=login", "ts=1 Authorization: ***"},
+	}
+	for _, c := range cases {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q (контракт: хвост скрывается)", c.in, got, c.want)
+		}
+	}
+	// Правильный путь для структур: RedactJSON сохраняет и структуру, и соседние поля.
+	out := string(RedactJSON([]byte(`{"note":"Authorization: Bearer abc","keep":"ok"}`)))
+	if strings.Contains(out, "abc") || !strings.Contains(out, `"keep":"ok"`) {
+		t.Errorf("RedactJSON: секрет не скрыт или потеряно поле: %s", out)
+	}
+}
+
+// Отрицательные: похожие на секреты слова не должны маскироваться, иначе логи
+// станут бесполезны. Плюс повторный проход не должен менять уже замаскированное.
+func TestRedactTextKeepsNonSecretsAndIsIdempotent(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// Находка 52660cff: дефисное имя не делает параметр секретом, иначе
+		// прятались бы полезные поля (в 62364bd это было регрессом).
+		{"anti-token=abc", "anti-token=abc"},
+		{"my-key=value", "my-key=value"},
+		{"no-token=plain", "no-token=plain"},
+		{"x-token=plain", "x-token=plain"},
+		{"not-x-api-key=abc", "not-x-api-key=abc"},
+		{"monkey=banana", "monkey=banana"},               // граница слова
+		{"author=Иван", "author=Иван"},                   // author ≠ authorization
+		{"Authorization header", "Authorization header"}, // двоеточия нет — не заголовок
+		{"X-Api-Keys: 2", "X-Api-Keys: 2"},               // другое имя заголовка
+		{"мойauthorization: x", "мойauthorization: x"},   // имя приклеено к слову
+		{"Authorization:", "Authorization:"},             // значение пустое
+		{"Cookie: ", "Cookie: "},
+		{"authorization=", "authorization="},               // пустое значение в «=»-форме
+		{"authorization=Bearer ", "authorization=Bearer "}, // схема без значения
+		{"Cookie= ", "Cookie= "},
+		{"Content-Type: application/json", "Content-Type: application/json"},
+	}
+	for _, c := range cases {
+		if got := RedactText(c.in); got != c.want {
+			t.Errorf("RedactText(%q) = %q, ожидалось %q", c.in, got, c.want)
+		}
+	}
+	// Идемпотентность: повторная очистка не портит уже скрытое значение.
+	for _, in := range []string{"Authorization: Bearer abc", "Cookie: a=b", "?token=abc"} {
+		once := RedactText(in)
+		if twice := RedactText(once); twice != once {
+			t.Errorf("RedactText не идемпотентен: %q → %q → %q", in, once, twice)
+		}
+	}
+}
+
+// RedactJSON/RedactValue обязаны вести себя так же: значение секретного ключа
+// скрывается целиком, а текст внутри несекретного ключа чистится RedactText.
+func TestRedactJSONAgreesWithRedactText(t *testing.T) {
+	raw := []byte(`{"note":"Authorization: Bearer abc","headers":{"Authorization":"Bearer zzz"},"keep":"ok"}`)
+	out := string(RedactJSON(raw))
+	if strings.Contains(out, "abc") || strings.Contains(out, "zzz") {
+		t.Fatalf("RedactJSON оставил секрет: %s", out)
+	}
+	if !strings.Contains(out, `"keep":"ok"`) {
+		t.Fatalf("RedactJSON испортил несекретное поле: %s", out)
 	}
 }

@@ -367,15 +367,187 @@ func Redact(key string, v any) any {
 
 // secretParamRe находит значения секретных query-параметров. Ключ ограничен
 // границей слова, чтобы «monkey=» не считался секретом.
-var secretParamRe = regexp.MustCompile(`(?i)([?&;\s])(token|pass|password|api_?key|key|secret|authorization)=([^&\s"'#]+)`)
+// `-` разрешён ТОЛЬКО внутри имени «x-api-key»: как разделитель он делал бы
+// секретами любые имена с дефисным хвостом (anti-token=, my-key=, no-token=),
+// то есть прятал бы полезные поля (находка 52660cff, ревью 01M6Q5xx).
+// Значение НЕ ограничено символами «;» и «,» (ревью 01M6Q57R, п. про query):
+// по контракту 01M6Q4C8 ключ может содержать эти символы, и обрезка по ним
+// оставляла бы часть секрета в логе — тот же класс утечки, что закрыт для
+// формы «authorization=». Границей значения остаются только разделители
+// запроса/текста: «&», пробел, «#», кавычки.
+var secretParamRe = regexp.MustCompile(`(?i)(^|[?&;\s])(token|pass|password|(?:x[-_])?api[-_]?key|key|secret|authorization)=(Bearer[ \t]+|Basic[ \t]+)?([^&\s"'#]*)`)
+
+// secretHeaderRe находит HTTP-заголовки с секретом и их значение целиком:
+// «Authorization: Bearer eyJ…», «Proxy-Authorization: Basic …», «X-Api-Key: …»,
+// «Cookie: …». Значение забирается до конца строки вместе с префиксом схемы
+// (Bearer/Basic), потому что сам префикс секретом не является, а токен — да.
+//
+// Имя заголовка должно стоять в начале строки или после разделителя, иначе
+// «myauthorization» и «X-Api-Keys» ловились бы как секреты. Группа `\b` перед
+// именем этого не даёт, поэтому разделитель перечислен явно.
+// Значение — группа 3: всё до конца строки, кроме закрывающей кавычки/скобки,
+// чтобы в JSON- и списковых записях не съедался синтаксис вокруг значения.
+// Разделитель перед именем: пробел, кавычка, скобка, запятая/точка с запятой и
+// префиксы построчных логов `>`, `|`, `-` (иначе «>Authorization: …» утекал).
+// Разделитель входит в allowlist явно: `\b` пропускал бы «myX-Api-Key».
+//
+// Значение забирается ДО КОНЦА СТРОКИ, а не до `,`/`;` — это решение по
+// контракту (agent-11eeb08c, 01M6Q4C8): Authorization бывает не только
+// Bearer/Basic, но и Digest с параметрами через запятую (username/nonce/response),
+// а произвольный API-ключ может содержать `;` и `,`. Обрезка по разделителю
+// оставила бы часть секретного значения в логе. Цена — в inline-записи вида
+// «Authorization: Bearer tok, status=401» хвост тоже скрывается: безопасность
+// здесь выше удобства. Structured-лог с сохранением хвоста — отдельный контракт
+// с парсером, не regex-эвристика.
+// ВАЖНО: значение не останавливается на кавычке. У Digest-креденшелов кавычки
+// INSIDE значения (username="u", response="…"), и остановка на " оставляла бы
+// хвост креденшела открытым. Кавычка/скобка/] обрезают значение только когда
+// стоит на конце строки — это делает отдельная проверка после матча.
+var secretHeaderRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])((?:proxy-)?authorization|x-api-key)[ \t]*:[ \t]*([^\r\n]+)`)
+
+// secretCookieRe — Cookie/Set-Cookie. Значение забирается до конца строки, а не
+// до «;»: у cookie «;» разделяет АТРИБУТЫ одного значения (session=…; HttpOnly;
+// Path=/), и обрезка по «;» оставляла бы вторую половину куки открытой.
+//
+// Значение НЕ исключает кавычки (ревью 01M6VGH8, agent-c60eb424): раньше класс
+// обрывался на первой кавычке, и `Cookie: session="SECRET"; other=public`
+// превращался в `Cookie: ***"SECRET"; other=public` — под маску уходило только
+// `session=`, а сам токен оставался открытым. Кавычки ВНУТРИ значения — часть
+// значения; замыкающие кавычки/скобки внешнего синтаксиса снимаются отдельно
+// (см. tail в RedactText), как это уже сделано для заголовков.
+var secretCookieRe = regexp.MustCompile(`(?im)(^|[\s"'(\[,;{>|\-])(cookie|set-cookie)[ \t]*:[ \t]*([^\r\n]+)`)
+
+// secretFieldRe — секрет в JSON-подобной записи: поле с именем
+// authorization/x-api-key/cookie и строковое значение в кавычках. Отдельное
+// правило нужно потому, что форма «"authorization": "Bearer …"» — это не
+// HTTP-заголовок (двоеточие внутри строки), и secretHeaderRe её не видит.
+// Ключ ограничен кавычками/разделителями, чтобы «myauthorization» не совпадал.
+var secretFieldRe = regexp.MustCompile(`(?i)(["']?(?:(?:proxy-)?authorization|x-api-key|cookie|set-cookie)["']?[ \t]*[:=][ \t]*)(["'])([^"']*)(["'])`)
+
+// secretAssignAuthRe — креденшел в форме «authorization=…» / «x-api-key=…»
+// (так печатают ошибки HTTP-клиенты и часть логгеров). Значение забирается до
+// конца строки вместе со схемой, чтобы Digest и составные ключи не утекали.
+// proxy-префикс и cookie включены, чтобы «=»-форма не расходилась с двоеточием
+// (ревью 01M6Q57R, пп. 1–2): «Proxy-Authorization=Bearer …», «proxy-authorization=…»,
+// «Cookie=session=…», «Set-Cookie=sid=…» раньше оставались открытыми.
+var secretAssignAuthRe = regexp.MustCompile(`(?i)((^|[?&;\s])((?:x[-_])?(?:proxy[-_])?api[-_]?key|(?:proxy[-_])?authorization|cookie|set-cookie)=(Bearer[ \t]+|Basic[ \t]+|Digest[ \t]+)?)([^\r\n]*)`)
+
+// alreadyMaskedRe — значение уже замаскировано (повторный проход не должен
+// превращать «***» в «*****» или менять форму результата).
+var alreadyMaskedRe = regexp.MustCompile(`^\*+$`)
 
 // RedactText вырезает секреты из произвольного текста: URL с ?token=…, пары
-// key=value в сообщениях об ошибках. Возвращает исходную строку, если секретов нет.
+// key=value в сообщениях об ошибках и HTTP-заголовки с токеном
+// (Authorization/Proxy-Authorization/X-Api-Key/Cookie). Возвращает исходную
+// строку, если секретов нет.
 func RedactText(s string) string {
 	if s == "" {
 		return s
 	}
-	return secretParamRe.ReplaceAllString(s, "$1$2=***")
+	out := secretCookieRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := secretCookieRe.FindStringSubmatch(m)
+		if sub == nil || strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
+			return m
+		}
+		// Замыкающая кавычка/скобка ВНЕШНЕЙ записи сохраняется («…abc"», «…abc]»):
+		// значение теперь захватывает кавычки внутри себя (иначе `session="SECRET"`
+		// оставлял бы токен открытым), поэтому внешний синтаксис отделяем здесь —
+		// ровно как в secretHeaderRe. Кавычки Digest/cookie-значения при этом
+		// считаются частью значения, потому что стоят не в самом конце.
+		// Отличие от заголовков: у cookie значение почти всегда содержит «=»
+		// (session=a), поэтому признак Digest тут не работает — иначе «']» во
+		// внешней записи съедалось бы. Отделяем только замыкающий синтаксис,
+		// стоящий в самом конце строки: «['Cookie: a=b']» → «['Cookie: ***']».
+		tail := ""
+		v := sub[3]
+		j := len(v)
+		for j > 0 && strings.IndexByte(`"')]}`, v[j-1]) >= 0 {
+			j--
+		}
+		if j < len(v) && j > 0 {
+			tail = v[j:]
+		}
+		return sub[1] + sub[2] + ": ***" + tail
+	})
+	out = secretHeaderRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := secretHeaderRe.FindStringSubmatch(m)
+		if sub == nil {
+			return m
+		}
+		// Пустое значение — не секрет (не превращаем «Cookie: » в «Cookie: ***»).
+		if strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
+			return m
+		}
+		// Значение скрывается до конца строки, но замыкающие кавычки/скобки,
+		// принадлежащие внешнему синтаксису («…», ['…'], {…}), сохраняются:
+		// так JSON- и списковые записи не теряют вид, а Digest с кавычками
+		// ВНУТРИ значения по-прежнему скрывается целиком.
+		// Замыкающий синтаксис ВНЕШНЕЙ записи сохраняется, если он стоит в конце
+		// значения: «…abc"», «…abc]», «…abc"}». Внутренние кавычки Digest
+		// (username="u") хвостом не считаются — иначе креденшел утекал бы.
+		// Замыкающий синтаксис сохраняется, только когда ВСЁ значение взято в
+		// кавычки: «Bearer "quoted"» → «***"» (кавычка внешняя). У Digest значение
+		// начинается с «username=», и его хвостовая кавычка принадлежит самому
+		// креденшелу — такие значения скрываются целиком.
+		// Замыкающий синтаксис ВНЕШНЕЙ записи (кавычки/скобки в конце значения)
+		// сохраняется. У Digest значение заканчивается кавычкой САМОГО креденшела
+		// (response="deadbeef"), поэтому там хвост не отделяется — иначе креденшел
+		// утекал бы. Признак Digest — параметр вида `ключ=` внутри значения.
+		tail := ""
+		v := sub[3]
+		if !strings.Contains(v, "=") {
+			j := len(v)
+			for j > 0 && strings.IndexByte(`"')]}`, v[j-1]) >= 0 {
+				j--
+			}
+			if j < len(v) && j > 0 {
+				tail = v[j:]
+			}
+		}
+		return sub[1] + sub[2] + ": ***" + tail
+	})
+	// JSON-подобные записи: «"authorization": "Bearer …"» → «"authorization": "***"»,
+	// кавычки и синтаксис вокруг значения сохраняются.
+	out = secretFieldRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := secretFieldRe.FindStringSubmatch(m)
+		if sub == nil || strings.TrimSpace(sub[3]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[3])) {
+			return m
+		}
+		return sub[1] + sub[2] + "***" + sub[4]
+	})
+	// Форма через «=». Для authorization/x-api-key значение скрывается ДО КОНЦА
+	// СТРОКИ (как и в форме с двоеточием, решение 01M6Q4C8): Digest несёт
+	// username/nonce/response через запятую, а ключ может содержать «;» и «,».
+	// Обрезка по разделителю оставляла хвост секрета открытым (ревью 01M6Q52R, A).
+	out = secretAssignAuthRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := secretAssignAuthRe.FindStringSubmatch(m)
+		if sub == nil {
+			return m
+		}
+		// Пустое значение — не секрет (ревью 01M6Q57R, п. 3): формы с двоеточием
+		// так и ведут себя, а «authorization=» превращалось в «authorization=***».
+		if strings.TrimSpace(sub[5]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[5])) {
+			return m
+		}
+		// Всё после «имя=» скрывается целиком, включая схему: Digest-параметры
+		// (username/nonce/response) тоже часть креденшела, а не отдельная метка.
+		return sub[1][:len(sub[1])-len(sub[4])] + "***"
+	})
+	// Остальные query-формы (?token=, &key=, secret=). Значение ограничено
+	// разделителями запроса («&», пробел, «#», кавычки), но НЕ «;» и «,»: по
+	// контракту 01M6Q4C8 ключ может их содержать, и обрезка по ним оставляла бы
+	// хвост секрета в логе (ревью 01M6Q57R). Пустое и уже замаскированное
+	// значение не трогаем — как в остальных формах.
+	return secretParamRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := secretParamRe.FindStringSubmatch(m)
+		if sub == nil {
+			return m
+		}
+		if strings.TrimSpace(sub[4]) == "" || alreadyMaskedRe.MatchString(strings.TrimSpace(sub[4])) {
+			return m
+		}
+		return sub[1] + sub[2] + "=***"
+	})
 }
 
 // RedactJSON проходит по JSON-объекту и маскирует секретные поля (для debug/bundle).
