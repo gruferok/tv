@@ -294,4 +294,3 @@ func TestSymlinkRejectedAndSegmentStreamedWithPlaylistCap(t *testing.T) {
 		}
 	}
 }
-

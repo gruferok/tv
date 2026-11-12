@@ -58,15 +58,22 @@ func TestPlayQualityValidationExplicitFileID404AndLazyFFprobe(t *testing.T) {
 	}
 
 	cfg := config.Default()
-	cfg.SetBaseDir(base)
+	cfg.Path = filepath.Join(base, "config", "orc.config.json")
 	cfg.Auth.Disabled = true
+	cfg.Auth.AllowLanOnly = false
 	cfg.Files.Roots = []string{moviesDir}
+	cfg.Log.Dir = logDir
 	cfg.FFmpeg.Path = fakeFFmpeg
 	cfg.FFmpeg.HWAccel = "none"
 	cfg.FFmpeg.H264Encoder = "libx264"
+	cfg.Playback.PlayTimeoutSec = 5
 
 	moviePath := filepath.Join(moviesDir, "Unprobed.mp4")
 	if err := os.WriteFile(moviePath, []byte("mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stMovie, err := os.Stat(moviePath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -77,6 +84,7 @@ func TestPlayQualityValidationExplicitFileID404AndLazyFFprobe(t *testing.T) {
 	}
 	if err := st.Media.AddSource(ctx, store.MediaSource{
 		ID: "f_unprobed", MediaItemID: "m_unprobed", Type: "file", Path: moviePath,
+		Size: stMovie.Size(), MTime: stMovie.ModTime().UTC(),
 		Container: "mp4", // VCodec и DurationSec намеренно пустые, как после быстрого скана.
 	}); err != nil {
 		t.Fatal(err)
@@ -94,27 +102,32 @@ func TestPlayQualityValidationExplicitFileID404AndLazyFFprobe(t *testing.T) {
 			},
 		},
 	}
-	sup := execx.NewSupervisor(nil, logDir)
-	t.Cleanup(func() { sup.StopAll(0) })
+	files := fsmedia.New(cfg.Files, st, nil)
 	reg := playback.NewRegistry(nil)
+	sup := execx.New(nil)
+	profile := config.DefaultTVProfile(cfg)
 	proxy := hls.New(cfg, eng, reg, sup, nil, cacheDir)
-	srv := New(Deps{
-		Cfg:      config.NewHolder(cfg, ""),
+	t.Cleanup(func() {
+		for _, s := range reg.List() {
+			proxy.Stop(s.ID)
+		}
+	})
+	srv := New(&Deps{
+		Cfg:      cfg,
 		Store:    st,
-		Files:    fsmedia.NewServer(cfg, st, nil),
+		Files:    files,
 		Torrent:  eng,
-		Resolver: playback.NewResolver(cfg, eng, nil),
 		Registry: reg,
+		TV:       profile,
+		Resolver: playback.NewResolver(cfg, profile, eng, nil),
 		HLS:      proxy,
 	})
-	h := srv.HandlerControl()
 
 	// 1. Неизвестное значение quality → 400 BAD_REQUEST.
 	recBadQ := httptest.NewRecorder()
 	reqBadQ := httptest.NewRequest(http.MethodPost, "/api/v1/play",
 		strings.NewReader(`{"source":{"type":"file","id":"f_unprobed"},"quality":"ultra8k"}`))
-	reqBadQ.RemoteAddr = "127.0.0.1:12345"
-	h.ServeHTTP(recBadQ, reqBadQ)
+	srv.mux.ServeHTTP(recBadQ, reqBadQ)
 	if recBadQ.Code != http.StatusBadRequest {
 		t.Fatalf("невалидный quality: status=%d, ожидался 400", recBadQ.Code)
 	}
@@ -123,18 +136,16 @@ func TestPlayQualityValidationExplicitFileID404AndLazyFFprobe(t *testing.T) {
 	rec404 := httptest.NewRecorder()
 	req404 := httptest.NewRequest(http.MethodPost, "/api/v1/play",
 		strings.NewReader(`{"source":{"type":"torrent","hash":"0123456789abcdef0123456789abcdef01234567","fileId":99}}`))
-	req404.RemoteAddr = "127.0.0.1:12345"
-	h.ServeHTTP(rec404, req404)
+	srv.mux.ServeHTTP(rec404, req404)
 	if rec404.Code != http.StatusNotFound {
 		t.Fatalf("несуществующий fileId=99: status=%d body=%s, ожидался 404", rec404.Code, rec404.Body.String())
 	}
 
-	// 3. Битая magnet-ссылка на /torrents/add → 400 BAD_REQUEST (C23).
+	// 3. Битая magnet-ссылка на POST /api/v1/torrents → 400 BAD_REQUEST (C23).
 	recMag := httptest.NewRecorder()
-	reqMag := httptest.NewRequest(http.MethodPost, "/api/v1/torrents/add",
+	reqMag := httptest.NewRequest(http.MethodPost, "/api/v1/torrents",
 		strings.NewReader(`{"magnet":"magnet:?xt=urn:btih:not-a-valid-hash"}`))
-	reqMag.RemoteAddr = "127.0.0.1:12345"
-	h.ServeHTTP(recMag, reqMag)
+	srv.mux.ServeHTTP(recMag, reqMag)
 	if recMag.Code != http.StatusBadRequest {
 		t.Fatalf("битый btih: status=%d body=%s, ожидался 400", recMag.Code, recMag.Body.String())
 	}
@@ -144,8 +155,7 @@ func TestPlayQualityValidationExplicitFileID404AndLazyFFprobe(t *testing.T) {
 	recPlay := httptest.NewRecorder()
 	reqPlay := httptest.NewRequest(http.MethodPost, "/api/v1/play",
 		strings.NewReader(`{"source":{"type":"file","id":"f_unprobed"},"quality":"save"}`))
-	reqPlay.RemoteAddr = "127.0.0.1:12345"
-	h.ServeHTTP(recPlay, reqPlay)
+	srv.mux.ServeHTTP(recPlay, reqPlay)
 	if recPlay.Code != http.StatusOK {
 		t.Fatalf("POST /play (lazy ffprobe + save): status=%d body=%s", recPlay.Code, recPlay.Body.String())
 	}

@@ -477,4 +477,3 @@ func TestPlanTorrentExplicitFileIDNotFoundAndZeroAutoPick(t *testing.T) {
 		t.Fatalf("fileId=0 должен выбирать крупнейший видеофайл (id=2, а не .iso id=1), получено fileId=%d", plan.FileID)
 	}
 }
-
