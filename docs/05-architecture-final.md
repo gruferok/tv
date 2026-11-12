@@ -41,8 +41,8 @@
 
 | Процесс | Порт(ы) | Кто запускает | Автозапуск | Логи |
 |---|---|---|---|---|
-| `orc.exe` | 8000 (API/UI), 8001 (HLS), 8002 (файлы), 53 (DNS, UDP+TCP) | служба Windows | Windows Service (`sc create` / nssm) | `logs/orc-YYYY-MM-DD.log` (JSON-строки) |
-| `TorrServer.exe` | 8090 (только локально! см. §7) | дочерний процесс orc (с watchdog) | вместе с orc | `logs/torrserver.log` |
+| `orc.exe` | 8000 (API/UI), 8001 (HLS), 8002 (файлы), 53 (DNS, UDP+TCP) | Планировщик заданий Windows (`SYSTEM`) | `Register-ScheduledTask` (`tools\install-services.ps1`) | `logs/orc-YYYY-MM-DD.log` (JSON-строки) |
+| `TorrServer.exe` | 8090 (только локально! см. §7) | Планировщик заданий Windows (`SYSTEM`) либо вручную | `Register-ScheduledTask` (`tools\install-services.ps1`) | `logs/torrserver.log` |
 | `sing-box.exe` | TUN-интерфейс, без TCP-портов | дочерний процесс orc | вместе с orc | `logs/core.log` + `logs/connections.jsonl` |
 | `ffmpeg.exe` | — | по запросу | — | `logs/ffmpeg-<job>.log` |
 | `chrome.exe` (фоновый профиль) | `9222` (CDP) — **только `127.0.0.1`** | orc: в сессии пользователя (BG-1) либо `--headless=new` (BG-2, запасной) | вместе с orc | `logs/browser.log` |
@@ -112,9 +112,9 @@ C:\tv\
 
 | Что падает | Что происходит | Мера |
 |---|---|---|
-| TorrServer | потоки рвутся, UI показывает ошибку (`503 UPSTREAM_DOWN` с понятным текстом) | orc TorrServer не запускает: его держит служба Windows `torrserver` (`tools\install-services.ps1`, восстановление после сбоя ≤5 с) или ручной запуск; раздачи восстанавливаются из БД |
+| TorrServer | потоки рвутся, UI показывает ошибку (`503 UPSTREAM_DOWN` с понятным текстом) | orc TorrServer не запускает: его держит задача Планировщика Windows `torrserver` (`tools\install-services.ps1`, автоматический перезапуск при падении) или ручной запуск; раздачи восстанавливаются из БД |
 | Ядро sing-box | нет маршрутизации → утечка/потеря интернета | watchdog + **kill-switch** (`strict_route`/правило блокировки, см. `09-...`, §6); в UI — красный индикатор |
-| orc | ТВ теряет сервер | перезапуск службой Windows (`restart on failure`) |
+| orc | ТВ теряет сервер | перезапуск задачей Планировщика Windows (`RestartCount = 3`, `RestartInterval = 1 мин`) |
 | Смена режима плеера (direct→remux→transcode) | AVPlay перезапускается с той же позиции (новая сессия) | реализовано сервером (`heartbeat` → `action: switch_mode`) и клиентом (docs/07 §7) |
 | ПК целиком | ТВ остаётся без интернета и без контента | в инструкции: «что делать»; при необходимости — план Б (ТВ возвращается на шлюз роутера одной настройкой) |
 | ТВ перезагружен | приложение и Dev Mode сохраняются; ручные настройки сети могут сброситься | проверено в T-12; при сбросе — вернуть шлюз/DNS на ПК (см. `10-operations-manual`, §8) |

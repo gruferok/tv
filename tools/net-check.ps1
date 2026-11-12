@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   net-check.ps1 — проверка сетевого контура «ТВ через ПК» (docs/09, docs/10 §6, Sprint 1).
 
@@ -63,14 +63,17 @@ function Add-Result {
     }
 }
 
-# --- 1. служба orc ---
-$svc = Get-Service -Name 'orc' -ErrorAction SilentlyContinue
-if (-not $svc) {
-    Add-Result -Check 'служба orc' -State 'fail' -Details 'Служба не создана: .\tools\install-services.ps1'
-} elseif ($svc.Status -ne 'Running') {
-    Add-Result -Check 'служба orc' -State 'fail' -Details ('Состояние: ' + $svc.Status)
+# --- 1. автозапуск и процесс orc ---
+$task = Get-ScheduledTask -TaskName 'orc' -ErrorAction SilentlyContinue
+$proc = Get-Process -Name 'orc' -ErrorAction SilentlyContinue
+if ($task -and ($task.State -eq 'Running' -or $proc)) {
+    Add-Result -Check 'автозапуск orc' -State 'ok' -Details 'задача orc зарегистрирована, процесс работает'
+} elseif ($proc) {
+    Add-Result -Check 'автозапуск orc' -State 'warn' -Details 'процесс orc работает вручную, задача не создана: .\tools\install-services.ps1'
+} elseif ($task) {
+    Add-Result -Check 'автозапуск orc' -State 'fail' -Details ('Задача orc есть, но процесс не запущен (состояние: ' + $task.State + ')')
 } else {
-    Add-Result -Check 'служба orc' -State 'ok' -Details 'работает'
+    Add-Result -Check 'автозапуск orc' -State 'fail' -Details 'Задача orc не создана и процесс не запущен: .\tools\install-services.ps1'
 }
 
 # --- 2. порты и health ---

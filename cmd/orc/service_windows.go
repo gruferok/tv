@@ -9,12 +9,13 @@ import (
 	"path/filepath"
 )
 
-// installService регистрирует orc как службу Windows с автозапуском и перезапуском при сбое.
+// installService регистрирует автозапуск orc в Планировщике заданий Windows (Register-ScheduledTask, SYSTEM, AtStartup)
+// и сетевые правила через tools/install-services.ps1 (#09).
 //
-// Почему через PowerShell-скрипт, а не через golang.org/x/sys/windows/svc:
-//   - тот же скрипт используется при ручной установке (docs/10), значит поведение одинаково;
-//   - в скрипте уже описаны политика перезапуска (restart on failure) и права;
-//   - мы не тянем вторую зависимость ради одной операции установки.
+// Почему Планировщик заданий через PowerShell-скрипт, а не sc.exe или golang.org/x/sys/windows/svc:
+//   - обычный CLI-бинарник без StartServiceCtrlDispatcher в sc.exe падает по таймауту SCM с ошибкой 1053;
+//   - тот же скрипт используется при ручной установке (docs/10) и для TorrServer, значит поведение одинаково;
+//   - мы не тянем внешние зависимости ради одной операции установки.
 func installService() error {
 	exe, err := os.Executable()
 	if err != nil {

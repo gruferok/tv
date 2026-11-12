@@ -6,7 +6,7 @@
 //	--migrate            применить миграции БД и выйти
 //	--debug              уровень debug + дублировать логи в консоль
 //	--gen-token          сгенерировать/показать токен доступа и выйти
-//	--install-service    установить orc как службу Windows (использует tools/install-services.ps1)
+//	--install-service    зарегистрировать автозапуск orc в Планировщике заданий Windows (tools/install-services.ps1)
 //	--version            показать версию
 package main
 
@@ -44,7 +44,7 @@ func main() {
 		doMigrate   = flag.Bool("migrate", false, "применить миграции БД и выйти")
 		debugMode   = flag.Bool("debug", false, "подробные логи (debug) и вывод в консоль")
 		genToken    = flag.Bool("gen-token", false, "показать токен доступа и выйти")
-		installSvc  = flag.Bool("install-service", false, "установить orc как службу Windows и выйти")
+		installSvc  = flag.Bool("install-service", false, "зарегистрировать автозапуск orc в Windows и выйти")
 		showVersion = flag.Bool("version", false, "показать версию и выйти")
 	)
 	flag.Parse()

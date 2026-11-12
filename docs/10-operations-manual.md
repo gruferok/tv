@@ -64,14 +64,14 @@ C:\tv\tools\    build-client.ps1, deploy.ps1, install-services.ps1, net-check.ps
 5. `core.profilesDir` — положите VPN-профиль (`.json`) в `config\vpn-profiles\`.
 6. `dns.upstreams` — ваш роутер (`192.168.1.1`) + резерв (`1.1.1.1`).
 
-### 3.3 Установка как служба Windows (автозапуск)
+### 3.3 Регистрация автозапуска в Windows (Планировщик заданий)
 ```powershell
-# от администратора — ЭТО ОСНОВНОЙ СПОСОБ (nssm/sc create ниже — только альтернатива)
+# от администратора — основной способ автозапуска (Register-ScheduledTask от имени SYSTEM, AtStartup)
 .\tools\install-services.ps1 -OrcPath C:\tv\bin\orc.exe -Config C:\tv\config\orc.config.json
 # проверка
-Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
+Get-ScheduledTask -TaskName orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 ```
-Скрипт: создаёт службу `orc` (автостарт, рестарт при сбое), правило файрвола для портов 8000–8002 и 53 (только LAN), открывает `:8000` в браузере для проверки.
+Скрипт: создаёт задачи Планировщика `orc` и `torrserver` (старт при загрузке ПК от имени `SYSTEM`, без лимита времени работы, до 3 перезапусков при сбое с интервалом 1 мин; обычные CLI-бинарники без `StartServiceCtrlDispatcher` нельзя ставить через `sc.exe`, иначе SCM убивает процесс с ошибкой 1053), удаляет устаревшие службы, если они оставались от прошлых установок, и открывает правила файрвола для портов 8000–8002 и 53 (только LAN).
 
 ### 3.4 Первый запуск
 1. `http://localhost:8000` → веб-морда → экран «Статус»: orc/TorrServer/ядро/DNS — все зелёные.
@@ -81,7 +81,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
    например `D:\Movies`) → **«Сохранить папки»** → **«Пересканировать»**. Скан заносит файлы в каталог:
    без этого у файла нет id, кнопка «на ТВ» не работает, а «Продолжить»/«История» остаются пустыми.
    Кнопка «Проверить» показывает: сколько папок, сколько файлов в каталоге, состояние TorrServer.
-5. **TorrServer:** служба `torrserver` (`tools\install-services.ps1 -TorrServerPath .\bin\torrserver.exe`)
+5. **TorrServer:** задача автозапуска `torrserver` (`tools\install-services.ps1 -TorrServerPath .\bin\torrserver.exe`)
    или ручной запуск `.\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver`.
    Проверка: `curl.exe -s http://127.0.0.1:8090/echo`. Пока он не поднят, на ТВ раздачи недоступны,
    и приложение пишет об этом прямо («TorrServer не запущен на ПК»), а не «внутренняя ошибка».
@@ -146,7 +146,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 | Проверить раздачи | приложение → Загрузки; там же «удалить»/«очистить кэш» |
 | Проверить сеть | приложение → Настройки → Сеть (или веб-морда → Сеть) |
 | Обновить клиент | приложение → Настройки → «Проверить обновление» (бандл подтягивается с ПК без переустановки) |
-| Обновить сервер | распаковать новый пакет поверх, `Restart-Service orc`; БД миграции применяются автоматически |
+| Обновить сервер | остановить задачу и процесс (`Stop-ScheduledTask -TaskName orc; Stop-Process -Name orc -Force -ErrorAction SilentlyContinue`), распаковать новый пакет поверх, `Start-ScheduledTask -TaskName orc`; БД миграции применяются автоматически |
 
 ---
 
@@ -176,7 +176,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 | **Установилось, но приложение просит адрес сервера / неверная версия** | `version.json` в `.wgt` записан с BOM (PowerShell 5.1: `Set-Content -Encoding UTF8` добавляет BOM), а `JSON.parse` на BOM падает — клиент молча теряет хост и версию из сборки | `tools\build-client.ps1` пишет файлы через `Write-Utf8NoBom` (без BOM) и падает, если BOM всё же появился; проверить: `Format-Hex client\dist\package\version.json` — первые байты не `EF BB BF` |
 | **Плеер чёрный экран / 401 на сегментах** | включён токен, а медиа-URL пришли без него (AVPlay не умеет заголовки) | `/play` отдаёт `stream` с `?token=…`, сегменты в плейлисте переписаны так же; проверка — `curl.exe -s -o NUL -w "%{http_code}" "<stream>"` должно быть 200, а не 401 |
 | Экран виден, но пульт не реагирует | экран открылся без группы фокуса (список наполнен до `ORC.focus.push`) | `node client\tools\test-boot.js`; правило для экранов: `focus.push` → `setItems` → `focusFirst` |
-| ТВ не видит сервер | файрвол / ПК не в той сети / служба не запущена | `Get-Service orc`; правило файрвола в `install-services.ps1`; `ping <IP ПК>` с ТВ |
+| ТВ не видит сервер | файрвол / ПК не в той сети / процесс не запущен | `Get-ScheduledTask -TaskName orc`; `Get-Process orc`; правило файрвола в `install-services.ps1`; `ping <IP ПК>` с ТВ |
 | Нет интернета на ТВ после настройки шлюза | ядро не запущено / Forwarding снят / DNS лежит | веб-морда → Статус: поднять ядро, включить Forwarding; `tools\net-check.ps1` |
 | YouTube/сервис «тормозит» | QUIC блокируется | либо разрешить QUIC и добавить правило `domain → vpn`, либо оставить как есть (TCP-фолбэк) |
 | 4K «рвётся», буферизация | провайдер/пиры медленные или канал ТВ (100 Мбит) | посмотреть `Загрузки` (скорость), понизить качество в плеере («До 1080p»), проверить кабель/порт |
@@ -193,8 +193,8 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 | **«Файлы» пустые, «нет идентификатора»** | папки не сохранены или скан не запускался: файл не в каталоге, значит `/play` его не находит | морда → «Файлы» → «Сохранить папки» → «Пересканировать»; на ТВ в «Файлах» нажать GREEN (пересканировать папку) |
 | **«Продолжить»/«История» пустые после просмотра** | запись истории без `media_item_id` (торрент-сессии до правки) | обновить сервер до текущей сборки: торрент-сессии теперь тоже заводятся в каталоге; проверить `data\library.db` → таблица `playback` |
 | **Роутер перезагрузился / раздал адреса заново** | IP ПК изменился (если он был не закреплён) → ТВ смотрит в никуда | закрепить IP ПК в роутере; проверить `net/status`; при смене адреса — поправить шлюз/DNS на ТВ |
-| **TorrServer упал / не отвечает** | потоки рвутся, `/health` жёлтый (`degraded`), на ТВ «TorrServer не запущен на ПК» | сам orc TorrServer **не запускает**. Если служба `torrserver` установлена (`install-services.ps1`), её поднимает восстановление после сбоя Windows (≤5 с): `Get-Service torrserver`, `Start-Service torrserver`. Если службы нет — запустить вручную: `.\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver`. Логи: `logs\torrserver.log` (служба) или консоль ручного запуска |
-| **Упал/перезапустился orc** | ТВ на пару секунд теряет сервер; маршрутизация кратко отключается (fail-closed) | служба Windows перезапускает автоматически (`restart on failure`); проверить `Get-Service orc` и `logs/orc-<дата>.log` |
+| **TorrServer упал / не отвечает** | потоки рвутся, `/health` жёлтый (`degraded`), на ТВ «TorrServer не запущен на ПК» | сам orc TorrServer **не запускает**. Если задача `torrserver` установлена (`install-services.ps1`), её перезапускает Планировщик заданий Windows: `Get-ScheduledTask -TaskName torrserver`, `Start-ScheduledTask -TaskName torrserver`. Если задачи нет — запустить вручную: `.\bin\torrserver.exe --port 8090 --ip 127.0.0.1 --path .\data\torrserver`. Логи: `logs\torrserver.log` или консоль ручного запуска |
+| **Упал/перезапустился orc** | ТВ на пару секунд теряет сервер; маршрутизация кратко отключается (fail-closed) | задача Планировщика Windows перезапускает процесс автоматически (`RestartCount = 3`, раз в 1 мин); проверить `Get-ScheduledTask -TaskName orc`, `Start-ScheduledTask -TaskName orc` и `logs/orc-<дата>.log` |
 
 ---
 
@@ -212,7 +212,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 ## 10. Чеклист «система передана» (для нас)
 
 1. ☐ ТВ: приложение установлено, ярлык на видном месте, запускается, обновляется.
-2. ☐ ПК: службы `orc` (+ дочерние) в автозапуске, переживают перезагрузку.
+2. ☐ ПК: задачи `orc` (+ `torrserver`) в автозапуске Планировщика заданий, переживают перезагрузку.
 3. ☐ Сеть: шлюз/DNS на ТВ = ПК; Forwarding включён; тест утечки пройден; IPv6 выключен.
 4. ☐ Правила: заполнены под заказчика, проверены `net/check` на 3 сервисах.
 5. ☐ Медиа: каталог TMDB, папки с файлами, раздачи — работают; постеры подтянуты.
@@ -226,7 +226,7 @@ Get-Service orc; Get-Content C:\tv\logs\orc-$(Get-Date -f yyyyMMdd).log -Tail 20
 
 ```powershell
 # сервер
-Get-Service orc; Restart-Service orc
+Get-ScheduledTask -TaskName orc; Stop-ScheduledTask -TaskName orc; Stop-Process -Name orc -Force -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName orc
 C:\tv\bin\orc.exe --config C:\tv\config\orc.config.json --debug     # ручной запуск с логами в консоль
 C:\tv\bin\orc.exe --migrate                                          # миграции БД
 
@@ -318,16 +318,17 @@ Select-String -Path tv.log -Pattern 'orc boot-guard|orc loader|Uncaught|TypeErro
 **Пересборка сервера — по шагам, иначе получаются две типовые ошибки стенда:**
 
 ```powershell
-Stop-Service orc -ErrorAction SilentlyContinue            # порт 8000 останется занят старым процессом, если не остановить
+Stop-ScheduledTask -TaskName orc -ErrorAction SilentlyContinue
+Stop-Process -Name orc -Force -ErrorAction SilentlyContinue  # порт 8000 останется занят старым процессом, если не остановить
 go build -ldflags "-X orc/internal/version.Version=1.0.2 -X orc/internal/version.Commit=$(git rev-parse --short HEAD) -X orc/internal/version.Date=$(Get-Date -Format o)" -o bin\orc.exe .\cmd\orc
-Start-Service orc
+Start-ScheduledTask -TaskName orc
 Invoke-RestMethod http://127.0.0.1:8000/api/v1/health | Select-Object version
 ```
 
 * без `-ldflags` версия остаётся `0.1.0-dev (unknown, unknown)` — по журналу нельзя понять,
   какая сборка работает;
-* без `Stop-Service` новый процесс падает с `порт 8000 занят (bind: Only one usage of each
-  socket address …)` — это не дефект orc, а работающая старая служба.
+* без остановки процесса `orc` новая сборка падает с `порт 8000 занят (bind: Only one usage of each
+  socket address …)` — это не дефект orc, а работающий старый экземпляр.
 
 Проверка ПК (только чтение, ничего не меняет):
 

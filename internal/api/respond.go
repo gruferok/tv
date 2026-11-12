@@ -130,7 +130,7 @@ func classify(err error) *apiError {
 		return &apiError{Status: http.StatusServiceUnavailable, Code: CodeUpstreamDown,
 			Message: "TorrServer не запущен на ПК — раздачи и торрент-потоки недоступны",
 			Details: map[string]any{
-				"hint":   "запустите службу torrserver на ПК: Get-Service torrserver | Start-Service",
+				"hint":   "запустите задачу torrserver на ПК: Start-ScheduledTask -TaskName torrserver",
 				"reason": err.Error(),
 			}}
 	case errors.Is(err, fsmedia.ErrNoRoots):

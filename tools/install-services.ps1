@@ -1,17 +1,17 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
-  install-services.ps1 — установка orc и TorrServer службами Windows + сетевые правила (docs/09, docs/10 §3, Sprint 1).
+  install-services.ps1 — регистрация автозапуска orc и TorrServer в Планировщике заданий Windows + сетевые правила (docs/09, docs/10 §3).
 
   Что делает:
-    1. проверяет права администратора — без них службы и файрвол не настроить;
+    1. проверяет права администратора — без них задачи SYSTEM и файрвол не настроить;
     2. читает tools/tv.env: LAN_CIDR, порты orc, путь к БД TorrServer;
-    3. создаёт службу orc с автозапуском, аргументом --config и перезапуском при сбое;
-    4. создаёт службу torrserver, слушающую только интерфейс 127.0.0.1 (docs/06 §7);
+    3. регистрирует задачу Планировщика orc (SYSTEM, AtStartup, без лимита времени, 3 перезапуска раз в 1 мин) и удаляет устаревшую SCM-службу sc.exe, если она осталась от старой установки (обычный CLI-бинарник без StartServiceCtrlDispatcher в sc.exe падал с ошибкой 1053);
+    4. регистрирует задачу Планировщика torrserver, слушающую только интерфейс 127.0.0.1 (docs/06 §7);
     5. открывает в файрволе порты orc только для локальной подсети LAN_CIDR;
     6. параметры маршрутизации IPv4 НЕ трогает (запрет заказчика: на ПК работает VPN/прокси,
        включение IP-форвардинга ломает ему интернет); -SkipForwarding оставлен только для
        совместимости старых командных строк и ничего не делает;
-    7. при ключе -Uninstall удаляет службы и правила, возвращая систему в исходное состояние.
+    7. при ключе -Uninstall останавливает задачи/процессы, удаляет задачи, устаревшие службы и правила файрвола.
 
   Примеры:
     .\tools\install-services.ps1 -OrcPath C:\tv\bin\orc.exe -Config C:\tv\config\orc.config.json
@@ -80,7 +80,7 @@ function Assert-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'Скрипт требует прав администратора: службы, файрвол и маршрутизация без них не настраиваются.'
+        throw 'Скрипт требует прав администратора: задачи SYSTEM и файрвол без них не настраиваются.'
     }
 }
 
@@ -92,6 +92,52 @@ function Invoke-Step {
     }
     Write-Output ("[do] " + $What)
     & $Action
+}
+
+function Remove-AutostartUnit {
+    param(
+        [string]$TaskName,
+        [string]$ProcessName
+    )
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    if ($ProcessName) {
+        Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    if (Get-Service -Name $TaskName -ErrorAction SilentlyContinue) {
+        & sc.exe stop $TaskName | Out-Null
+        Start-Sleep -Seconds 1
+        & sc.exe delete $TaskName | Out-Null
+    }
+}
+
+function Register-AutostartTask {
+    param(
+        [string]$TaskName,
+        [string]$ProcessName,
+        [string]$Executable,
+        [string]$Arguments,
+        [string]$WorkingDirectory,
+        [string]$Description
+    )
+    Remove-AutostartUnit -TaskName $TaskName -ProcessName $ProcessName
+    $action = New-ScheduledTaskAction -Execute $Executable -Argument $Arguments -WorkingDirectory $WorkingDirectory
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1) `
+        -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $TaskName -Description $Description `
+        -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
 }
 
 Assert-Admin
@@ -111,19 +157,20 @@ $filesPort = $tvEnv['ORC_FILES_PORT']
 if (-not $filesPort) { $filesPort = '8002' }
 
 if ($Uninstall) {
-    foreach ($svc in @('orc', 'torrserver')) {
-        if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
-            Invoke-Step -What ("остановить и удалить службу " + $svc) -Action {
-                & sc.exe stop $svc | Out-Null
-                Start-Sleep -Seconds 2
-                & sc.exe delete $svc | Out-Null
-            }
+    foreach ($unit in @(
+        @{ Task = 'orc';        Proc = 'orc' },
+        @{ Task = 'torrserver'; Proc = 'torrserver' }
+    )) {
+        $tName = $unit.Task
+        $pName = $unit.Proc
+        Invoke-Step -What ("остановить и удалить задачу автозапуска " + $tName) -Action {
+            Remove-AutostartUnit -TaskName $tName -ProcessName $pName
         }
     }
     Get-NetFirewallRule -DisplayName ($fwRulePrefix + '*') -ErrorAction SilentlyContinue | ForEach-Object {
         Invoke-Step -What ("удалить правило файрвола " + $_.DisplayName) -Action { Remove-NetFirewallRule -Name $_.Name }
     }
-    Write-Output 'Службы и правила удалены. Маршрутизация IPv4 не менялась — проверьте net-check.ps1.'
+    Write-Output 'Задачи автозапуска и правила файрвола удалены. Маршрутизация IPv4 не менялась — проверьте net-check.ps1.'
     return
 }
 
@@ -134,39 +181,34 @@ if (-not (Test-Path -LiteralPath $Config)) {
     throw "Нет конфига $Config — создайте его из config\orc.config.example.json"
 }
 
-$orcBin = '"' + $OrcPath + '" --config "' + $Config + '"'
-Invoke-Step -What 'создать службу orc с автозапуском' -Action {
-    if (Get-Service -Name 'orc' -ErrorAction SilentlyContinue) {
-        & sc.exe stop orc | Out-Null
-        Start-Sleep -Seconds 2
-        & sc.exe delete orc | Out-Null
-        Start-Sleep -Seconds 1
-    }
-    & sc.exe create orc binPath= $orcBin start= auto DisplayName= 'orc - медиасервер для ТВ' | Out-Null
-    & sc.exe description orc 'Тонкий сервер orc: торренты, файлы, HLS, сетевой контур для телевизора' | Out-Null
-    & sc.exe failure orc reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
-    & sc.exe start orc | Out-Null
+$orcArgs = '--config "' + $Config + '"'
+Invoke-Step -What 'зарегистрировать и запустить задачу автозапуска orc (SYSTEM, AtStartup)' -Action {
+    Register-AutostartTask `
+        -TaskName 'orc' `
+        -ProcessName 'orc' `
+        -Executable $OrcPath `
+        -Arguments $orcArgs `
+        -WorkingDirectory $projectRoot `
+        -Description 'Тонкий сервер orc: торренты, файлы, HLS, сетевой контур для телевизора'
 }
 
 if (Test-Path -LiteralPath $TorrServerPath) {
     if (-not (Test-Path -LiteralPath $TorrServerDataDir)) {
         New-Item -ItemType Directory -Path $TorrServerDataDir -Force | Out-Null
     }
-    $torrBin = '"' + $TorrServerPath + '" --port ' + $TorrServerPort + ' --ip 127.0.0.1 -d "' + $TorrServerDataDir + '"'
-    Invoke-Step -What 'создать службу torrserver (только loopback)' -Action {
-        if (Get-Service -Name 'torrserver' -ErrorAction SilentlyContinue) {
-            & sc.exe stop torrserver | Out-Null
-            Start-Sleep -Seconds 2
-            & sc.exe delete torrserver | Out-Null
-            Start-Sleep -Seconds 1
-        }
-        & sc.exe create torrserver binPath= $torrBin start= auto DisplayName= 'TorrServer (orc)' | Out-Null
-        & sc.exe description torrserver 'Торрент-движок для orc. Слушает только 127.0.0.1 — наружу не виден.' | Out-Null
-        & sc.exe failure torrserver reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
-        & sc.exe start torrserver | Out-Null
+    $torrProc = [System.IO.Path]::GetFileNameWithoutExtension($TorrServerPath)
+    $torrArgs = '--port ' + $TorrServerPort + ' --ip 127.0.0.1 -d "' + $TorrServerDataDir + '"'
+    Invoke-Step -What 'зарегистрировать и запустить задачу автозапуска torrserver (только loopback)' -Action {
+        Register-AutostartTask `
+            -TaskName 'torrserver' `
+            -ProcessName $torrProc `
+            -Executable $TorrServerPath `
+            -Arguments $torrArgs `
+            -WorkingDirectory $TorrServerDataDir `
+            -Description 'Торрент-движок для orc. Слушает только 127.0.0.1 — наружу не виден.'
     }
 } else {
-    Write-Warning "TorrServer не найден по пути $TorrServerPath — служба не создана, торренты будут недоступны."
+    Write-Warning "TorrServer не найден по пути $TorrServerPath — задача не создана, торренты будут недоступны."
 }
 
 $rules = @(
