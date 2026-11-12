@@ -70,7 +70,8 @@ type Manager struct {
 // используется <baseDir>/data/subtitles.
 func NewManager(cfg *config.Config, cacheDir string, lg *log.Logger) *Manager {
 	if cacheDir == "" {
-		if cfg != nil && cfg.Path != "" {
+		snap := cfg.Snapshot()
+		if snap != nil && snap.Path != "" {
 			cacheDir = cfg.Resolve(filepath.Join("data", "subtitles"))
 		} else {
 			cacheDir = filepath.Join(os.TempDir(), "orc-subtitles-cache")
@@ -578,8 +579,8 @@ func (m *Manager) extractEmbedded(ctx context.Context, tr Track) ([]byte, string
 }
 
 func (m *Manager) resolveFFmpeg() (string, error) {
-	if m.cfg != nil && m.cfg.FFmpeg.Path != "" {
-		cand := m.cfg.Resolve(m.cfg.FFmpeg.Path)
+	if snap := m.cfg.Snapshot(); snap != nil && snap.FFmpeg.Path != "" {
+		cand := m.cfg.Resolve(snap.FFmpeg.Path)
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 			return cand, nil
 		}
