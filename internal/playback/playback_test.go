@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"orc/internal/config"
 	"orc/internal/store"
+	"orc/internal/torrent"
 )
 
 func TestExtOf(t *testing.T) {
@@ -400,3 +402,79 @@ func TestRegistryReapExpiredPreservesPositionAndDrain(t *testing.T) {
 		t.Fatal("после Drain реестр должен быть пуст")
 	}
 }
+
+func TestQualityPresets(t *testing.T) {
+	r := newTestResolver()
+	src4K := store.MediaSource{
+		ID: "f_4k", Container: "mkv", VCodec: "hevc", ACodec: "aac",
+		Width: 3840, Height: 2160, BitrateKbps: 30_000,
+	}
+	for _, q := range []string{"", QualityAuto, QualityUp4K} {
+		plan, err := r.PlanFile(context.Background(), src4K, 100, Source{Quality: q})
+		if err != nil {
+			t.Fatalf("quality=%q: %v", q, err)
+		}
+		if plan.Mode != ModeDirect {
+			t.Fatalf("quality=%q для 4K 30 Мбит ожидался direct, получен %s (%s)", q, plan.Mode, plan.Reason)
+		}
+	}
+	plan1080, err := r.PlanFile(context.Background(), src4K, 100, Source{Quality: QualityUp1080})
+	if err != nil {
+		t.Fatalf("quality=up1080: %v", err)
+	}
+	if plan1080.Mode != ModeTranscode || plan1080.MaxHeight != 1080 {
+		t.Fatalf("quality=up1080 для 4K должен давать transcode <=1080p, получено %+v", plan1080)
+	}
+	planSave4K, err := r.PlanFile(context.Background(), src4K, 100, Source{Quality: QualitySave})
+	if err != nil {
+		t.Fatalf("quality=save 4K: %v", err)
+	}
+	if planSave4K.Mode != ModeTranscode || planSave4K.MaxBitrateKbps != 20_000 || planSave4K.MaxHeight != 1080 {
+		t.Fatalf("quality=save для 4K должен давать transcode 20 Мбит/1080p, получено %+v", planSave4K)
+	}
+
+	src1080Low := store.MediaSource{
+		ID: "f_1080_low", Container: "mp4", VCodec: "h264", ACodec: "aac",
+		Width: 1920, Height: 1080, BitrateKbps: 12_000,
+	}
+	planSaveLow, err := r.PlanFile(context.Background(), src1080Low, 100, Source{Quality: QualitySave})
+	if err != nil {
+		t.Fatalf("quality=save 12M: %v", err)
+	}
+	if planSaveLow.Mode != ModeDirect {
+		t.Fatalf("1080p 12 Мбит при save должен идти direct, получено %s (%s)", planSaveLow.Mode, planSaveLow.Reason)
+	}
+
+	src1080High := src1080Low
+	src1080High.ID = "f_1080_high"
+	src1080High.BitrateKbps = 25_000
+	planSaveHigh, err := r.PlanFile(context.Background(), src1080High, 100, Source{Quality: QualitySave})
+	if err != nil {
+		t.Fatalf("quality=save 25M: %v", err)
+	}
+	if planSaveHigh.Mode != ModeTranscode || planSaveHigh.MaxBitrateKbps != 20_000 {
+		t.Fatalf("1080p 25 Мбит при save должен идти transcode 20 Мбит, получено %+v", planSaveHigh)
+	}
+}
+
+func TestPlanTorrentExplicitFileIDNotFoundAndZeroAutoPick(t *testing.T) {
+	r := newTestResolver()
+	info := torrent.Info{
+		Hash: "deadbeef",
+		Files: []torrent.FileInfo{
+			{ID: 1, Path: "Extras/archive.iso", Size: 9_000_000_000},
+			{ID: 2, Path: "Movie.1080p.mp4", Size: 4_000_000_000, VCodec: "h264", ACodec: "aac", Width: 1920, Height: 1080, BitrateKbps: 8000},
+		},
+	}
+	if _, err := r.PlanTorrent(context.Background(), info, 99, Source{}); !errors.Is(err, ErrFileNotFound) {
+		t.Fatalf("явный несуществующий fileId=99 должен возвращать ErrFileNotFound, получено %v", err)
+	}
+	plan, err := r.PlanTorrent(context.Background(), info, 0, Source{})
+	if err != nil {
+		t.Fatalf("fileId=0: %v", err)
+	}
+	if plan.FileID != 2 {
+		t.Fatalf("fileId=0 должен выбирать крупнейший видеофайл (id=2, а не .iso id=1), получено fileId=%d", plan.FileID)
+	}
+}
+

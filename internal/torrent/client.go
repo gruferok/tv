@@ -72,6 +72,12 @@ var ErrNotFound = errors.New("раздача не найдена")
 // ErrNotReady — метаданные ещё не получены (нет пиров) — API отдаёт 424 SOURCE_NOT_READY.
 var ErrNotReady = errors.New("раздача ещё не готова")
 
+// ErrInvalidMagnet — magnet-ссылка не содержит валидного btih (40 hex / 32 Base32) или btmh.
+var ErrInvalidMagnet = errors.New("некорректная magnet-ссылка: ожидается валидный xt=urn:btih (40 hex или 32 Base32)")
+
+// ErrResponseTooLarge — ответ TorrServer превысил защитный потолок 32 МБ.
+var ErrResponseTooLarge = errors.New("torrserver: ответ превышает лимит 32 МБ")
+
 // statInDB — статус TorrServer «Torrent in db»: раздача есть в БД, но мотор её
 // не загрузил (list отдаёт нули по скоростям/сидам). См. activate.
 const statInDB = 5
@@ -90,6 +96,10 @@ const (
 	// docs/specs/review-2026-10-25-live-downloads.md). Панель и ТВ
 	// опрашивают список раз в 3 с, значит касание уходит раз в ~6 с.
 	listActivateMinInterval = 5 * time.Second
+	// maxConcurrentPreloads — не более 3 фоновых прогревов кэша одновременно (C19).
+	maxConcurrentPreloads = 3
+	// maxTorrServerBody — потолок чтения JSON/плейлиста из TorrServer в память (C20).
+	maxTorrServerBody = 32 << 20
 )
 
 // ErrNotRunning — TorrServer не слушает свой порт (запущен ли вообще?).
@@ -201,8 +211,9 @@ type Client struct {
 
 	// preloads — идущие сейчас preload'ы («hash|fileID»): повторный вызов
 	// Preload для того же файла не должен плодить второй читатель мотора.
-	preloadMu sync.Mutex
-	preloads  map[string]bool
+	preloadMu  sync.Mutex
+	preloads   map[string]bool
+	preloadSem chan struct{}
 }
 
 // New создаёт клиент. Адрес обязан быть loopback (проверяем — это часть контура безопасности).
@@ -231,10 +242,11 @@ func New(cfg config.TorrServer, lg *log.Logger) (*Client, error) {
 			Timeout:   20 * time.Second,
 			Transport: tr,
 		},
-		streamHC: &http.Client{Transport: tr},
-		lg:       lg,
-		actLast:  make(map[string]time.Time),
-		preloads: make(map[string]bool),
+		streamHC:   &http.Client{Transport: tr},
+		lg:         lg,
+		actLast:    make(map[string]time.Time),
+		preloads:   make(map[string]bool),
+		preloadSem: make(chan struct{}, maxConcurrentPreloads),
 	}, nil
 }
 
@@ -338,8 +350,8 @@ func parseTorrentSingle(raw []byte) (tsTorrent, bool, error) {
 // ответа, а файлы дожидаемся поллингом Get. Раньше ответ add выбрасывался, а
 // при пустом хэше возвращалась ПЕРВАЯ ПОПАВШАЯСЯ раздача из списка — чужая.
 func (c *Client) Add(ctx context.Context, magnet, title string, saveToDB bool) (Info, error) {
-	if !strings.HasPrefix(magnet, "magnet:") {
-		return Info{}, fmt.Errorf("ожидается magnet-ссылка")
+	if err := ValidateMagnet(magnet); err != nil {
+		return Info{}, err
 	}
 	req := torrentsRequest{Action: "add", Link: magnet, Title: title, SaveToDB: saveToDB}
 	raw, err := c.do(ctx, http.MethodPost, "/torrents", req, nil)
@@ -604,6 +616,18 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 	if err != nil {
 		return FileInfo{}, err
 	}
+	out, ok := ParseFFprobeJSON(body)
+	out.ID = fileID
+	if !ok {
+		return FileInfo{ID: fileID}, nil // ffprobe не ответил — не критично, обогащение «лучшее усилие»
+	}
+	return out, nil
+}
+
+// ParseFFprobeJSON разбирает JSON-вывод ffprobe (TorrServer /ffp или локальный ffprobe),
+// отсеивая вшитые обложки (attached_pic, mjpeg/png/…) и извлекая профиль, глубину цвета,
+// уровень, Dolby Vision и HDR.
+func ParseFFprobeJSON(body []byte) (FileInfo, bool) {
 	type probeStream struct {
 		CodecType      string `json:"codec_type"`
 		CodecName      string `json:"codec_name"`
@@ -632,9 +656,9 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 		} `json:"format"`
 	}
 	if err := json.Unmarshal(body, &probe); err != nil {
-		return FileInfo{ID: fileID}, nil // ffprobe не ответил — не критично, обогащение «лучшее усилие»
+		return FileInfo{}, false
 	}
-	out := FileInfo{ID: fileID}
+	var out FileInfo
 	var chosenVideo *probeStream
 	var chosenAudio *probeStream
 	for i := range probe.Streams {
@@ -647,7 +671,12 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 			if s.Disposition.AttachedPic == 1 || isStillImageCodec(s.CodecName) {
 				continue
 			}
-			if chosenVideo == nil || (chosenVideo.Disposition.Default != 1 && s.Disposition.Default == 1) {
+			if chosenVideo == nil {
+				chosenVideo = s
+			} else if chosenVideo.Disposition.Default != 1 && s.Disposition.Default == 1 {
+				chosenVideo = s
+			} else if chosenVideo.Disposition.Default == s.Disposition.Default &&
+				s.Width*s.Height > chosenVideo.Width*chosenVideo.Height {
 				chosenVideo = s
 			}
 		case "audio":
@@ -692,7 +721,7 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 	if br, err := strconv.ParseInt(probe.Format.BitRate, 10, 64); err == nil {
 		out.BitrateKbps = int(br / 1000)
 	}
-	return out, nil
+	return out, true
 }
 
 func isStillImageCodec(codec string) bool {
@@ -847,6 +876,15 @@ func (c *Client) releasePreload(key string) {
 	c.preloadMu.Unlock()
 }
 
+func (c *Client) ensurePreloadSem() chan struct{} {
+	c.preloadMu.Lock()
+	defer c.preloadMu.Unlock()
+	if c.preloadSem == nil {
+		c.preloadSem = make(chan struct{}, maxConcurrentPreloads)
+	}
+	return c.preloadSem
+}
+
 // startPreload запускает фоновый preload мотора: GET
 // /stream?link=<hash>&index=<id>&preload. Именно этот запрос (а не get и
 // не ffprobe) заставляет TorrServer КАЧАТЬ куски в кэш: хендлер stream с
@@ -861,11 +899,18 @@ func (c *Client) startPreload(hash string, fileID int) {
 	if !c.claimPreload(key) {
 		return
 	}
+	sem := c.ensurePreloadSem()
 
 	go func() {
 		defer c.releasePreload(key)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return
+		}
 		path := fmt.Sprintf("/stream?link=%s&index=%d&preload", url.QueryEscape(hash), fileID)
 		req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 		if err != nil {
@@ -950,7 +995,7 @@ func (c *Client) FetchRaw(ctx context.Context, path string) ([]byte, error) {
 // PlaylistURL возвращает URL мастер-плейлиста TorrServer для файла раздачи.
 // Дальше orc его переписывает на свои адреса (docs/06 §6).
 func (c *Client) PlaylistURL(hash string, fileID int) string {
-	return fmt.Sprintf("%s/gst/%s/master.m3u8?id=%d", c.base, hash, fileID)
+	return fmt.Sprintf("%s/gst/%s/master.m3u8?index=%d", c.base, hash, fileID)
 }
 
 // PlaylistURLRaw — то же, но с явным путём (video.m3u8/seg/*) — используется в HLS-прокси.
@@ -1060,9 +1105,12 @@ func (c *Client) exec(req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("torrserver недоступен: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTorrServerBody+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxTorrServerBody {
+		return nil, ErrResponseTooLarge
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return body, ErrNotFound
@@ -1150,6 +1198,76 @@ func convertInfo(t tsTorrent) Info {
 		info.Files = append(info.Files, FileInfo{ID: f.ID, Path: f.Path, Size: f.Size})
 	}
 	return info
+}
+
+// ValidateMagnet проверяет magnet-ссылку: обязателен валидный xt=urn:btih
+// (40 hex-символов или 32 символа Base32 RFC 4648) либо BitTorrent v2 xt=urn:btmh (C23).
+func ValidateMagnet(magnet string) error {
+	m := strings.TrimSpace(magnet)
+	if !strings.HasPrefix(strings.ToLower(m), "magnet:") {
+		return ErrInvalidMagnet
+	}
+	u, err := url.Parse(m)
+	if err != nil {
+		return ErrInvalidMagnet
+	}
+	xts := u.Query()["xt"]
+	if len(xts) == 0 {
+		return ErrInvalidMagnet
+	}
+	const btihPrefix = "urn:btih:"
+	const btmhPrefix = "urn:btmh:"
+	sawBTIH := false
+	validBTMH := false
+	for _, xt := range xts {
+		low := strings.ToLower(strings.TrimSpace(xt))
+		if strings.HasPrefix(low, btihPrefix) {
+			sawBTIH = true
+			val := strings.TrimSpace(xt[len(btihPrefix):])
+			if !isValidBTIH(val) {
+				return ErrInvalidMagnet
+			}
+		} else if strings.HasPrefix(low, btmhPrefix) {
+			val := strings.TrimSpace(xt[len(btmhPrefix):])
+			if len(val) >= 8 && isAllHex(val) {
+				validBTMH = true
+			}
+		}
+	}
+	if !sawBTIH && !validBTMH {
+		return ErrInvalidMagnet
+	}
+	return nil
+}
+
+func isValidBTIH(s string) bool {
+	switch len(s) {
+	case 40:
+		return isAllHex(s)
+	case 32:
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '2' && c <= '7')) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllHex(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // hashFromMagnet достаёт btih из magnet-ссылки (hex или base32 → приводим к hex-виду как есть).

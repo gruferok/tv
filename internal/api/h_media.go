@@ -7,9 +7,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"orc/internal/config"
 	"orc/internal/fsmedia"
 	"orc/internal/hls"
 	"orc/internal/jobs"
@@ -341,6 +345,17 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("forceMode: допустимы только remux или transcode"))
 		return
 	}
+	req.Quality = strings.ToLower(strings.TrimSpace(req.Quality))
+	switch req.Quality {
+	case "", playback.QualityAuto, playback.QualityUp1080, playback.QualityUp4K, playback.QualitySave:
+	default:
+		s.writeError(w, r, errBadRequest("quality: допустимы только auto, up1080, up4k или save"))
+		return
+	}
+	if req.Source.FileID < 0 {
+		s.writeError(w, r, errBadRequest("source.fileId не может быть отрицательным"))
+		return
+	}
 	if s.d.Resolver == nil || s.d.Registry == nil || s.d.HLS == nil {
 		s.writeError(w, r, errNotImplemented("воспроизведение (Sprint 2)"))
 		return
@@ -456,21 +471,30 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, r, fsmedia.ErrOutsideRoots)
 			return
 		}
-		plan, err := s.d.Resolver.PlanFile(ctx, src, 0, sourceFromRequest(req))
+		duration := 0.0
+		var item store.MediaItem
+		hasItem := false
+		if loaded, ierr := s.d.Store.Media.Item(ctx, src.MediaItemID); ierr == nil {
+			item = loaded
+			hasItem = true
+			duration = float64(item.DurationSec)
+		}
+		srcReq := sourceFromRequest(req)
+		s.enrichLocalFileIfNeeded(ctx, &src, &item, hasItem, &duration, &srcReq)
+		plan, err := s.d.Resolver.PlanFile(ctx, src, duration, srcReq)
 		if err != nil {
 			s.writeError(w, r, err)
 			return
+		}
+		if plan.Duration > 0 {
+			duration = plan.Duration
 		}
 		if s.d.Log != nil {
 			s.d.Log.Info("план воспроизведения файла",
 				"client", remoteHost(r), "sourceId", src.ID, "mode", plan.Mode,
 				"reason", plan.Reason, "container", src.Container,
 				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec, "audioIdx", plan.AudioIdx,
-				"bitrateKbps", src.BitrateKbps)
-		}
-		duration := 0.0
-		if item, ierr := s.d.Store.Media.Item(ctx, src.MediaItemID); ierr == nil {
-			duration = float64(item.DurationSec)
+				"bitrateKbps", src.BitrateKbps, "durationSec", duration)
 		}
 		session := s.d.Registry.New(playback.Session{
 			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,
@@ -495,7 +519,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session = s.markPlaying(session, s.d.HLS.BaseURL(host, session.ID)+"master.m3u8"+hls.AuthQuery(s.d.Cfg))
-		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{Path: src.Path, AudioIdx: req.AudioTrack, StartSec: req.StartPositionSec}); err != nil {
+		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{
+			Path: src.Path, AudioIdx: req.AudioTrack, DurationSec: duration, StartSec: req.StartPositionSec,
+		}); err != nil {
 			s.d.Registry.Remove(session.ID)
 			s.writeError(w, r, err)
 			return
@@ -582,28 +608,23 @@ func (s *Server) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errNotFound("сессия "+sessionID))
 		return
 	}
-	var (
-		body        []byte
-		contentType string
-		err         error
-	)
 	if file == "master.m3u8" {
-		body, err = s.d.HLS.MasterPlaylist(r.Context(), session)
-		contentType = "application/vnd.apple.mpegurl"
-	} else {
-		// Query upstream сохраняем (TorrServer: video.m3u8?audio=2), свой token
-		// прокси вырежет сам.
-		body, contentType, err = s.d.HLS.FileRequest(r.Context(), session, file, r.URL.RawQuery)
-	}
-	if err != nil {
-		s.writeError(w, r, err)
+		body, err := s.d.HLS.MasterPlaylist(r.Context(), session)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		// Плейлисты не кэшируем вообще: иначе ТВ застрянет на старом списке сегментов.
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
 		return
 	}
-	w.Header().Set("Content-Type", contentType)
-	// Плейлисты не кэшируем вообще: иначе ТВ застрянет на старом списке сегментов.
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	// Сегменты отдаём потоково через дескриптор файла (ServeContent), а под-плейлисты — с лимитом 2 МБ.
+	if err := s.d.HLS.ServeFile(r.Context(), w, r, session, file, r.URL.RawQuery); err != nil {
+		s.writeError(w, r, err)
+	}
 }
 
 // handleProgress — POST /api/v1/progress (батч, можно пачкой за оффлайн-период).
@@ -848,8 +869,111 @@ func sourceFromRequest(req PlayRequest) playback.Source {
 	return playback.Source{
 		Type: req.Source.Type, Hash: req.Source.Hash, FileID: req.Source.FileID, MediaID: req.Source.ID,
 		AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack, StartSec: req.StartPositionSec,
-		ForceMode: req.ForceMode,
+		ForceMode: req.ForceMode, Quality: req.Quality,
 	}
+}
+
+// enrichLocalFileIfNeeded лениво запускает ffprobe (<= 3 с) при первом /play локального файла,
+// если быстрый скан не заполнил видеокодек или длительность (#16), и кэширует результат в SQLite.
+func (s *Server) enrichLocalFileIfNeeded(
+	ctx context.Context,
+	src *store.MediaSource,
+	item *store.MediaItem,
+	hasItem bool,
+	duration *float64,
+	srcReq *playback.Source,
+) {
+	if src == nil || src.Path == "" || (src.VCodec != "" && *duration > 0) {
+		return
+	}
+	probeBin := resolveFFprobeBinary(s.d.Cfg.Snapshot())
+	if probeBin == "" {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(
+		pctx, probeBin,
+		"-v", "quiet",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+		src.Path,
+	).Output()
+	if err != nil || len(out) == 0 {
+		return
+	}
+	fi, ok := torrent.ParseFFprobeJSON(out)
+	if !ok {
+		return
+	}
+	if srcReq != nil {
+		srcReq.VProfile = fi.Profile
+		srcReq.PixFmt = fi.PixFmt
+		srcReq.VLevel = fi.Level
+		srcReq.VCodecTag = fi.CodecTag
+		srcReq.DVProfile = fi.DVProfile
+		srcReq.DVBLSignalCompatID = fi.DVBLSignalCompatID
+	}
+	sourceUpdated := false
+	if fi.VCodec != "" && src.VCodec == "" {
+		src.VCodec = fi.VCodec
+		sourceUpdated = true
+	}
+	if fi.ACodec != "" && src.ACodec == "" {
+		src.ACodec = fi.ACodec
+		sourceUpdated = true
+	}
+	if fi.Width > 0 && src.Width == 0 {
+		src.Width = fi.Width
+		sourceUpdated = true
+	}
+	if fi.Height > 0 && src.Height == 0 {
+		src.Height = fi.Height
+		sourceUpdated = true
+	}
+	if fi.BitrateKbps > 0 && src.BitrateKbps == 0 {
+		src.BitrateKbps = fi.BitrateKbps
+		sourceUpdated = true
+	}
+	if fi.HDR != "" && src.HDR == "" {
+		src.HDR = fi.HDR
+		sourceUpdated = true
+	}
+	if sourceUpdated && s.d.Store != nil {
+		_ = s.d.Store.Media.AddSource(ctx, *src)
+	}
+	if fi.DurationSec > 0 && *duration <= 0 {
+		*duration = float64(fi.DurationSec)
+		if hasItem && item != nil && item.DurationSec == 0 && s.d.Store != nil {
+			item.DurationSec = fi.DurationSec
+			_ = s.d.Store.Media.UpsertItem(ctx, *item)
+		}
+	}
+}
+
+func resolveFFprobeBinary(cfg *config.Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.FFmpeg.Path) != "" {
+		ffPath := cfg.Resolve(cfg.FFmpeg.Path)
+		dir := filepath.Dir(ffPath)
+		ext := filepath.Ext(ffPath)
+		candidates := []string{"ffprobe", "ffprobe.exe"}
+		if ext != "" && ext != ".exe" {
+			candidates = append([]string{"ffprobe" + ext}, candidates...)
+		} else if ext == ".exe" {
+			candidates = []string{"ffprobe.exe", "ffprobe"}
+		}
+		for _, name := range candidates {
+			cand := filepath.Join(dir, name)
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
+			}
+		}
+	}
+	if p, err := exec.LookPath("ffprobe"); err == nil {
+		return p
+	}
+	return ""
 }
 
 // гарантируем, что интерфейсы не разойдутся: io.Reader нужен для multipart-загрузки .torrent

@@ -120,8 +120,10 @@ func classify(err error) *apiError {
 		return ae
 	}
 	switch {
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, torrent.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, torrent.ErrNotFound), errors.Is(err, playback.ErrFileNotFound):
 		return &apiError{Status: http.StatusNotFound, Code: CodeNotFound, Message: err.Error()}
+	case errors.Is(err, torrent.ErrInvalidMagnet):
+		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, torrent.ErrNotRunning):
 		// 503 + UPSTREAM_DOWN: это не ошибка приложения на ТВ, а «на ПК не запущен
 		// TorrServer». Клиент по коду покажет подсказку, а не «INTERNAL» (docs/08 §1.2).
@@ -150,6 +152,8 @@ func classify(err error) *apiError {
 		return &apiError{Status: http.StatusConflict, Code: CodeTVUnsupported, Message: err.Error()}
 	case errors.Is(err, hls.ErrInvalidFileName):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
+	case errors.Is(err, hls.ErrPlaylistTooLarge), errors.Is(err, torrent.ErrResponseTooLarge):
+		return &apiError{Status: http.StatusBadGateway, Code: CodeUpstreamDown, Message: err.Error()}
 	case errors.Is(err, fsmedia.ErrOutsideRoots):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):

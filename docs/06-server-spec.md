@@ -181,10 +181,12 @@ schema_version(version INT, applied_at TEXT);
 | контейнер не из профиля (`containers`), кодек понимает (HEVC в AVI, H.264 в MPG) | `remux` | `-c:v copy` |
 | звук не поддержан / `dts` без подтверждения (T-7) | не ниже `remux` | `-c:a aac -ac 2 -b:a 192k` |
 | `bitrate × 1.15 > бюджет` | `transcode` | `-maxrate <бюджет>k -bufsize 2×` |
+| `quality = "up1080"` при исходнике > 1080p | `transcode` | `scale=-2:'min(ih,1080)'`, `-maxrate`/`-bufsize` из бюджета |
+| `quality = "save"` (экономия 20 Мбит/с) при `> 1080p`, неизвестном битрейте или `bitrate × 1.15 > 20 Мбит/с` | `transcode` | `-maxrate 20000k -bufsize 40000k`, `scale=-2:'min(ih,1080)'` |
 | HDR (`smpte2084`/`arib-std-b67` из ffprobe) при `video.hdr10 != "true"` | `transcode` + `HDRToSDR` | `zscale=…,tonemap=hable,…` до масштабирования |
 | любой `transcode` | — | `scale=-2:'min(ih,1080)'` (4K на CPU не тянет реальное время) |
 
-Ограничения навешиваются и на **поднятый** режим (lift после `switch_mode`): иначе «транскод» по heartbeat шёл без `-maxrate`. HDR берётся из `color_transfer` ffprobe через `/ffp/<hash>/<id>` (§7); для локальных файлов поле `hdr` в БД заполняется сканером (пока только из данных каталога/ручного ввода — ffprobe локальных файлов не запускается).
+Ограничения навешиваются и на **поднятый** режим (lift после `switch_mode`): иначе «транскод» по heartbeat шёл без `-maxrate`. HDR берётся из `color_transfer` ffprobe через `/ffp/<hash>/<id>` (§7); для локальных файлов при первом `POST /api/v1/play` (если `vcodec` пуст или `duration_sec == 0`) запускается ленивый `ffprobe` (таймаут 3 с) с кэшированием кодеков, битрейта, HDR и длительности в SQLite (если `ffprobe` не найден — мягкая деградация к безопасному режиму). Явно переданный `fileId > 0`, отсутствующий в раздаче, возвращает `404 NOT_FOUND` (`fileId == 0` по-прежнему выбирает крупнейший видеофайл).
 
 ### 5.3 Таблица решений (пример для UE49MU6100)
 | Контейнер | Видео | Аудио | Решение |

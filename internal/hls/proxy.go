@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -45,6 +47,11 @@ var ErrTooManyStreams = errors.New("достигнут лимит одновре
 
 // ErrInvalidFileName — имя файла сессии не является безопасным относительным путём.
 var ErrInvalidFileName = errors.New("некорректное имя файла сессии")
+
+// ErrPlaylistTooLarge — плейлист .m3u8 превысил защитный потолок 2 МБ (C20).
+var ErrPlaylistTooLarge = errors.New("плейлист превышает лимит 2 МБ")
+
+const maxPlaylistBytes = 2 << 20
 
 // Proxy — HLS-прокси сессий.
 type Proxy struct {
@@ -320,7 +327,8 @@ func (p *Proxy) usesTorrServerGST(s *playback.Session) bool {
 
 // MasterPlaylist отдаёт мастер-плейлист сессии, переписанный на наши адреса.
 func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte, error) {
-	if _, err := p.sessionDir(s.ID); err != nil {
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
 		return nil, err
 	}
 	if p.usesTorrServerGST(s) {
@@ -332,12 +340,14 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 		if err != nil {
 			return nil, err
 		}
+		if len(raw) > maxPlaylistBytes {
+			return nil, ErrPlaylistTooLarge
+		}
 		return p.rewritePlaylist(ctx, raw, s, ""), nil
 	}
 	// Локальный кэш сессии: сюда пишет ffmpeg и для файла, и для торрента (InputURL).
 	cfg := p.cfgSnapshot()
-	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
-	b, err := p.waitFile(ctx, path, time.Duration(cfg.Playback.PlayTimeoutSec)*time.Second)
+	b, err := p.waitPlaylistFile(ctx, dir, "master.m3u8", time.Duration(cfg.Playback.PlayTimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +383,7 @@ func (p *Proxy) FileRequest(ctx context.Context, s *playback.Session, name, rawQ
 	if err != nil {
 		return nil, "", err
 	}
-	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) от TorrServer — переписываем на наши URL.
+	// Вариант-плейлист (video.m3u8 / subs/*.m3u8) — переписываем на наши URL и режем потолком 2 МБ.
 	if strings.HasSuffix(clean, ".m3u8") {
 		var raw []byte
 		if p.usesTorrServerGST(s) {
@@ -381,8 +391,11 @@ func (p *Proxy) FileRequest(ctx context.Context, s *playback.Session, name, rawQ
 			if err != nil {
 				return nil, "", err
 			}
+			if len(raw) > maxPlaylistBytes {
+				return nil, "", ErrPlaylistTooLarge
+			}
 		} else {
-			raw, err = p.waitFile(ctx, filepath.Join(dir, filepath.FromSlash(clean)), 15*time.Second)
+			raw, err = p.waitPlaylistFile(ctx, dir, clean, 15*time.Second)
 			if err != nil {
 				return nil, "", err
 			}
@@ -400,18 +413,49 @@ func (p *Proxy) FileRequest(ctx context.Context, s *playback.Session, name, rawQ
 		}
 		return raw, contentTypeFor(clean), nil
 	}
-	// Локальный кэш: путь обязан остаться внутри каталога сессии даже после
-	// нормализации вложенного имени.
-	local := filepath.Join(dir, filepath.FromSlash(clean))
-	if rel, relErr := filepath.Rel(dir, local); relErr != nil || rel == "." || rel == ".." ||
-		filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return nil, "", ErrInvalidFileName
+	f, _, err := p.waitOpenLocalSegment(ctx, dir, clean, 15*time.Second)
+	if err != nil {
+		return nil, "", err
 	}
-	raw, err := p.waitFile(ctx, local, 15*time.Second)
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(f)
 	if err != nil {
 		return nil, "", err
 	}
 	return raw, contentTypeFor(clean), nil
+}
+
+// ServeFile потоково отдаёт сегмент или плейлист сессии в HTTP-ответ без чтения
+// медиа-сегментов (.ts, .m4s, .mp4) целиком в память (C20) и с защитой от симлинков (C03).
+func (p *Proxy) ServeFile(ctx context.Context, w http.ResponseWriter, r *http.Request, s *playback.Session, name, rawQuery string) error {
+	dir, err := p.sessionDir(s.ID)
+	if err != nil {
+		return err
+	}
+	clean, err := NormalizeFileName(name)
+	if err != nil {
+		return err
+	}
+	if strings.HasSuffix(clean, ".m3u8") || p.usesTorrServerGST(s) {
+		body, ct, err := p.FileRequest(ctx, s, clean, rawQuery)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+		return nil
+	}
+	f, fi, err := p.waitOpenLocalSegment(ctx, dir, clean, 15*time.Second)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	w.Header().Set("Content-Type", contentTypeFor(clean))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, path.Base(clean), fi.ModTime(), f)
+	return nil
 }
 
 // NormalizeFileName проверяет, что имя файла сессии — безопасный относительный
@@ -679,15 +723,64 @@ func (p *Proxy) fetchTorrServer(ctx context.Context, hash, name string) ([]byte,
 	return nil, errors.New("движок не поддерживает прямой fetch (нужен FetchRaw)")
 }
 
-// waitFile ждёт появления непустого файла (ffmpeg пишет сегменты асинхронно).
-func (p *Proxy) waitFile(ctx context.Context, path string, timeout time.Duration) ([]byte, error) {
+// ensureSafeLocalPath проверяет, что относительный путь clean внутри каталога сессии dir
+// не содержит симлинков (os.Lstat по всем компонентам) и после EvalSymlinks остаётся строго внутри dir (C03).
+func ensureSafeLocalPath(dir, clean string) (string, error) {
+	local := filepath.Join(dir, filepath.FromSlash(clean))
+	if rel, relErr := filepath.Rel(dir, local); relErr != nil || rel == "." || rel == ".." ||
+		filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", ErrInvalidFileName
+	}
+	cur := dir
+	for _, seg := range strings.Split(clean, "/") {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", ErrInvalidFileName
+		}
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	realLocal, err := filepath.EvalSymlinks(local)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(realDir, realLocal)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) ||
+		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", ErrInvalidFileName
+	}
+	return realLocal, nil
+}
+
+func (p *Proxy) waitPlaylistFile(ctx context.Context, dir, clean string, timeout time.Duration) ([]byte, error) {
+	sessionID := filepath.Base(dir)
 	deadline := time.Now().Add(timeout)
 	for {
-		if p.errForSession(filepath.Base(filepath.Dir(path))) != nil {
-			return nil, fmt.Errorf("поток недоступен: %w", p.errForSession(filepath.Base(filepath.Dir(path))))
+		if err := p.errForSession(sessionID); err != nil {
+			return nil, fmt.Errorf("поток недоступен: %w", err)
 		}
-		if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
-			return b, nil
+		resolved, err := ensureSafeLocalPath(dir, clean)
+		if errors.Is(err, ErrInvalidFileName) {
+			return nil, ErrInvalidFileName
+		}
+		if err == nil {
+			f, oerr := os.Open(resolved)
+			if oerr == nil {
+				b, rerr := io.ReadAll(io.LimitReader(f, maxPlaylistBytes+1))
+				_ = f.Close()
+				if rerr == nil && len(b) > maxPlaylistBytes {
+					return nil, ErrPlaylistTooLarge
+				}
+				if rerr == nil && len(b) > 0 {
+					return b, nil
+				}
+			}
 		}
 		if time.Now().After(deadline) {
 			return nil, ErrSegmentNotReady
@@ -695,6 +788,38 @@ func (p *Proxy) waitFile(ctx context.Context, path string, timeout time.Duration
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+func (p *Proxy) waitOpenLocalSegment(ctx context.Context, dir, clean string, timeout time.Duration) (*os.File, os.FileInfo, error) {
+	sessionID := filepath.Base(dir)
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := p.errForSession(sessionID); err != nil {
+			return nil, nil, fmt.Errorf("поток недоступен: %w", err)
+		}
+		resolved, err := ensureSafeLocalPath(dir, clean)
+		if errors.Is(err, ErrInvalidFileName) {
+			return nil, nil, ErrInvalidFileName
+		}
+		if err == nil {
+			f, oerr := os.Open(resolved)
+			if oerr == nil {
+				fi, serr := f.Stat()
+				if serr == nil && !fi.IsDir() && fi.Size() > 0 {
+					return f, fi, nil
+				}
+				_ = f.Close()
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, nil, ErrSegmentNotReady
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
@@ -739,7 +864,16 @@ func (p *Proxy) errForSession(session string) error {
 // playlistComplete сообщает, что плейлист дописан до ENDLIST: ffmpeg закончил
 // сегментирование (нужно коротким файлам, где сегментов меньше ожидаемых).
 func playlistComplete(path string) bool {
-	b, err := os.ReadFile(path)
+	fi, err := os.Lstat(path)
+	if err != nil || fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || fi.Size() == 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxPlaylistBytes))
 	if err != nil || len(b) == 0 {
 		return false
 	}

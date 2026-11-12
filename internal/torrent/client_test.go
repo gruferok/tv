@@ -663,3 +663,102 @@ func TestProbeFileExtractsDolbyVisionProfile5WithoutHDR10(t *testing.T) {
 		t.Fatalf("DV Profile 5 не имеет базового слоя HDR10, ожидался пустой HDR, получено %q", fi.HDR)
 	}
 }
+
+func TestValidateMagnetAndAddRejectMalformedBTIH(t *testing.T) {
+	valid := []string{
+		"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Film",
+		"magnet:?xt=urn:btih:ABCDEF234567ABCDEF234567ABCDEF23&dn=Base32Film",
+		"magnet:?xt=urn:btmh:1220abcdef01&dn=V2Film",
+	}
+	for _, m := range valid {
+		if err := ValidateMagnet(m); err != nil {
+			t.Errorf("ValidateMagnet(%q) = %v, ожидался nil", m, err)
+		}
+	}
+	invalid := []string{
+		"",
+		"http://127.0.0.1/file.torrent",
+		"magnet:?dn=NoXtParam",
+		"magnet:?xt=urn:btih:",
+		"magnet:?xt=urn:btih:short",
+		"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef0123456z",
+		"magnet:?xt=urn:btih:ABCDEF234567ABCDEF234567ABCDEF18", // '1' и '8' не входят в Base32 RFC 4648
+	}
+	f := &fakeTorrServer{}
+	c := newFakeClient(t, f)
+	for _, m := range invalid {
+		if err := ValidateMagnet(m); !errors.Is(err, ErrInvalidMagnet) {
+			t.Errorf("ValidateMagnet(%q) = %v, ожидался ErrInvalidMagnet", m, err)
+		}
+		if _, err := c.Add(context.Background(), m, "", true); !errors.Is(err, ErrInvalidMagnet) {
+			t.Errorf("Add(%q) = %v, ожидался ErrInvalidMagnet", m, err)
+		}
+	}
+}
+
+func TestPlaylistURLUsesIndexQuery(t *testing.T) {
+	f := &fakeTorrServer{}
+	c := newFakeClient(t, f)
+	got := c.PlaylistURL("deadbeef", 7)
+	if !strings.HasSuffix(got, "/gst/deadbeef/master.m3u8?index=7") {
+		t.Fatalf("PlaylistURL = %q, ожидался суффикс /gst/deadbeef/master.m3u8?index=7", got)
+	}
+}
+
+func TestPreloadSemaphoreCapsConcurrencyAndExecLimitsBody(t *testing.T) {
+	var active, maxSeen int32
+	unblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/torrents":
+			_, _ = w.Write([]byte(`{"hash":"aaa","stat":3,"file_stats":[{"id":1,"path":"1.mkv","length":100},{"id":2,"path":"2.mkv","length":100},{"id":3,"path":"3.mkv","length":100},{"id":4,"path":"4.mkv","length":100},{"id":5,"path":"5.mkv","length":100},{"id":6,"path":"6.mkv","length":100}]}`))
+		case r.URL.Path == "/stream":
+			cur := atomic.AddInt32(&active, 1)
+			for {
+				prev := atomic.LoadInt32(&maxSeen)
+				if cur <= prev || atomic.CompareAndSwapInt32(&maxSeen, prev, cur) {
+					break
+				}
+			}
+			<-unblock
+			atomic.AddInt32(&active, -1)
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/huge":
+			w.WriteHeader(http.StatusOK)
+			chunk := strings.Repeat("x", 64<<10)
+			for written := 0; written <= maxTorrServerBody+1024; written += len(chunk) {
+				if _, err := w.Write([]byte(chunk)); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.TorrServer.Addr = strings.TrimPrefix(srv.URL, "http://")
+	c, err := New(cfg, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for id := 1; id <= 6; id++ {
+		if err := c.Preload(context.Background(), "aaa", id, 10); err != nil {
+			t.Fatalf("Preload(%d): %v", id, err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&maxSeen) < maxConcurrentPreloads && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if got := atomic.LoadInt32(&maxSeen); got > maxConcurrentPreloads {
+		close(unblock)
+		t.Fatalf("одновременно шло %d preload-запросов, потолок %d", got, maxConcurrentPreloads)
+	}
+	close(unblock)
+
+	if _, err := c.FetchRaw(context.Background(), "/huge"); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("FetchRaw(/huge) = %v, ожидался ErrResponseTooLarge", err)
+	}
+}
+

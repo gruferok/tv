@@ -1,10 +1,15 @@
 package hls
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"orc/internal/config"
@@ -229,3 +234,64 @@ func TestStartAndFileRejectInvalidSession(t *testing.T) {
 		t.Fatalf("MasterPlaylist с некорректным id = %v, ожидалось ErrInvalidSession", err)
 	}
 }
+
+func TestSymlinkRejectedAndSegmentStreamedWithPlaylistCap(t *testing.T) {
+	cacheDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.ts")
+	if err := os.WriteFile(outside, []byte("top-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sessDir := filepath.Join(cacheDir, "s_7f3a")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := New(config.Default(), nil, playback.NewRegistry(nil), nil, nil, cacheDir)
+	sess := &playback.Session{ID: "s_7f3a", SourceType: "file"}
+
+	// 1. Потоковая раздача реального сегмента с поддержкой Range.
+	segPath := filepath.Join(sessDir, "seg-000001.m4s")
+	if err := os.WriteFile(segPath, []byte("0123456789abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/hls/s_7f3a/seg-000001.m4s", nil)
+	req.Header.Set("Range", "bytes=0-3")
+	rec := httptest.NewRecorder()
+	if err := p.ServeFile(context.Background(), rec, req, sess, "seg-000001.m4s", ""); err != nil {
+		t.Fatalf("ServeFile: %v", err)
+	}
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "0123" {
+		t.Fatalf("ServeFile Range: status=%d body=%q, ожидалось 206 '0123'", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("Content-Type = %q, ожидалось video/mp4", ct)
+	}
+
+	// 2. Плейлист > 2 МБ отвергается с ErrPlaylistTooLarge.
+	bigM3U8 := filepath.Join(sessDir, "huge.m3u8")
+	if err := os.WriteFile(bigM3U8, bytes.Repeat([]byte("#EXTINF:4.0,\nseg.ts\n"), (maxPlaylistBytes/20)+64), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.FileRequest(context.Background(), sess, "huge.m3u8", ""); !errors.Is(err, ErrPlaylistTooLarge) {
+		t.Fatalf("huge.m3u8: err = %v, ожидалось ErrPlaylistTooLarge", err)
+	}
+
+	// 3. Симлинк наружу из каталога сессии отвергается с ErrInvalidFileName.
+	if runtime.GOOS != "windows" {
+		linkPath := filepath.Join(sessDir, "evil.ts")
+		if err := os.Symlink(outside, linkPath); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		if _, _, err := p.FileRequest(context.Background(), sess, "evil.ts", ""); !errors.Is(err, ErrInvalidFileName) {
+			t.Fatalf("FileRequest по симлинку = %v, ожидалось ErrInvalidFileName", err)
+		}
+		recSym := httptest.NewRecorder()
+		reqSym := httptest.NewRequest(http.MethodGet, "/api/v1/hls/s_7f3a/evil.ts", nil)
+		if err := p.ServeFile(context.Background(), recSym, reqSym, sess, "evil.ts", ""); !errors.Is(err, ErrInvalidFileName) {
+			t.Fatalf("ServeFile по симлинку = %v, ожидалось ErrInvalidFileName", err)
+		}
+		if strings.Contains(recSym.Body.String(), "top-secret") {
+			t.Fatal("утечка содержимого по симлинку")
+		}
+	}
+}
+

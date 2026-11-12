@@ -229,11 +229,11 @@ Authorization: Bearer <token>
 
 ### `POST /api/v1/play`
 ```json
-// запрос (forceMode опционален: "remux" | "transcode")
+// запрос (forceMode опционален: "remux" | "transcode"; quality опционален: "auto" | "up1080" | "up4k" | "save")
 { "source": { "type":"torrent", "hash":"9f8a…", "fileId":2 },
-  "audioTrack": 0, "subsTrack": "ru", "startPositionSec": 1420, "forceMode": "transcode" }
+  "audioTrack": 0, "subsTrack": "ru", "startPositionSec": 1420, "forceMode": "transcode", "quality": "auto" }
 // или
-{ "source": { "type":"file", "id":"f_55" }, "audioTrack": 1 }
+{ "source": { "type":"file", "id":"f_55" }, "audioTrack": 1, "quality": "up1080" }
 ```
 ```json
 // ответ 200
@@ -246,8 +246,8 @@ Authorization: Bearer <token>
   "files":[ {"id":2,"path":"Dune.2021.2160p.mkv"} ] }
 ```
 Поведение:
-* В ответе на torrent `fileId` — фактически выбранный сервером файл (в том числе если клиент не указал файл и сервер выбрал самый крупный); при file-пути поле опускается.
-* `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS). Для торрента `direct` — тот же адрес `:8002/api/v1/file/<sourceId>`: orc проксирует Range-запросы ТВ в `GET /play/<hash>/<id>` TorrServer, который докачивает куски по мере чтения — фильм смотрится, пока качается, GST для этого режима не нужен. В `remux`/`transcode` для торрента `orc` запускает локальный `ffmpeg` поверх `GET /play/<hash>/<id>` TorrServer (проксирование `/gst/` с `index=<fileId>` сохраняется как запасной путь). Опциональный `forceMode` (`"remux"` | `"transcode"`; иное значение → `400 BAD_REQUEST`) поднимает минимальный режим источника в `Resolver`.
+* В ответе на torrent `fileId` — фактически выбранный сервером файл (`fileId == 0` выбирает крупнейший видеофайл; явно запрошенный `fileId > 0`, отсутствующий в `files`, даёт `404 NOT_FOUND`); при file-пути поле опускается.
+* `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS). Для торрента `direct` — тот же адрес `:8002/api/v1/file/<sourceId>`: orc проксирует Range-запросы ТВ в `GET /play/<hash>/<id>` TorrServer, который докачивает куски по мере чтения — фильм смотрится, пока качается, GST для этого режима не нужен. В `remux`/`transcode` для торрента `orc` запускает локальный `ffmpeg` поверх `GET /play/<hash>/<id>` TorrServer (проксирование `/gst/` с `index=<fileId>` сохраняется как запасной путь). Опциональный `forceMode` (`"remux"` | `"transcode"`; иное значение → `400 BAD_REQUEST`) поднимает минимальный режим источника в `Resolver`. Опциональный `quality` (`"auto"` | `"up1080"` | `"up4k"` | `"save"`; иное значение → `400 BAD_REQUEST`) применяет пользовательский пресет качества (`up1080` перекодирует потоки > 1080p до 1080p, `save` ограничивает поток потолком 20 Мбит/с и 1080p).
 * Если первых кусков ещё нет — сервер держит запрос до `playTimeoutSec` (по умолчанию 20 с), затем `424 SOURCE_NOT_READY` (клиент показывает «Подготавливаю поток…» и повторяет).
 * `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах). Поле `baseOffsetSec` сообщает фактическое серверное смещение начала потока: `startPositionSec` при запуске локального `ffmpeg -ss` (для файлов и торрентов через `InputURL`), и `0` для `direct` и fallback-проксирования `/gst/`.
 

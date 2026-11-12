@@ -31,6 +31,19 @@ const (
 	ModeTranscode = "transcode"
 )
 
+// Пресеты качества из настроек ТВ-клиента (client/js/views/settings.js, #29).
+const (
+	QualityAuto   = "auto"
+	QualityUp1080 = "up1080"
+	QualityUp4K   = "up4k"
+	QualitySave   = "save"
+
+	savePresetBitrateKbps = 20_000
+)
+
+// ErrFileNotFound — явно запрошенный fileId отсутствует в списке файлов раздачи (#21).
+var ErrFileNotFound = errors.New("файл раздачи не найден")
+
 // Source — то, что просит клиент (плюс обогащение видеопотока из ffprobe на время расчёта плана).
 type Source struct {
 	Type               string  `json:"type"` // torrent | file
@@ -41,6 +54,7 @@ type Source struct {
 	SubsLang           string  `json:"subsLang,omitempty"`
 	StartSec           float64 `json:"startPositionSec,omitempty"`
 	ForceMode          string  `json:"forceMode,omitempty"`
+	Quality            string  `json:"quality,omitempty"`
 	VProfile           string  `json:"-"`
 	PixFmt             string  `json:"-"`
 	VLevel             int     `json:"-"`
@@ -281,7 +295,7 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 	// Ограничения навешиваются ПОСЛЕ подъёма режима: lift может превратить
 	// direct в transcode (switch_mode по heartbeat или forceMode), и тогда ffmpeg
 	// обязан получить -maxrate и потолок 1080p.
-	r.applyTranscodeLimits(&plan, src)
+	r.applyTranscodeLimits(&plan, src, srcReq)
 	return plan, nil
 }
 
@@ -290,7 +304,7 @@ func (r *Resolver) PlanFile(ctx context.Context, src store.MediaSource, duration
 // влезал: CRF сам по себе не гарантирует пики. Разрешение — до 1080p
 // (docs/06 §5.2): 4K на CPU этого ПК не тянет в реальном времени, и
 // «перекодировали в 4K» означало буферизацию вместо снижения требований.
-func (r *Resolver) applyTranscodeLimits(plan *Plan, src store.MediaSource) {
+func (r *Resolver) applyTranscodeLimits(plan *Plan, src store.MediaSource, srcReq Source) {
 	if plan.Mode != ModeTranscode {
 		return
 	}
@@ -300,6 +314,11 @@ func (r *Resolver) applyTranscodeLimits(plan *Plan, src store.MediaSource) {
 		} else if src.BitrateKbps > 0 {
 			// Бюджет не задан — хотя бы не раздувать поток выше исходного.
 			plan.MaxBitrateKbps = src.BitrateKbps
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(srcReq.Quality), QualitySave) {
+		if plan.MaxBitrateKbps == 0 || plan.MaxBitrateKbps > savePresetBitrateKbps {
+			plan.MaxBitrateKbps = savePresetBitrateKbps
 		}
 	}
 	if plan.MaxHeight == 0 {
@@ -407,6 +426,21 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 		want(ModeTranscode, "HDR10 не подтверждён на этом ТВ (тест T-6) — переводим в SDR")
 	}
 
+	// Пользовательский пресет качества из настроек ТВ (#29).
+	switch strings.ToLower(strings.TrimSpace(srcReq.Quality)) {
+	case QualityUp1080:
+		if src.Height > 1080 || src.Width > 1920 {
+			want(ModeTranscode, "пресет качества «До 1080p» — уменьшаем разрешение до 1080p")
+		}
+	case QualitySave:
+		if src.Height > 1080 || src.Width > 1920 {
+			want(ModeTranscode, "пресет качества «Экономия 20 Мбит» — уменьшаем разрешение до 1080p")
+		}
+		if src.BitrateKbps <= 0 || src.BitrateKbps*115 > savePresetBitrateKbps*100 {
+			want(ModeTranscode, "пресет качества «Экономия 20 Мбит» — ограничиваем битрейт до 20 Мбит/с")
+		}
+	}
+
 	if plan.Mode == "" {
 		plan.Mode = ModeDirect
 	}
@@ -421,17 +455,28 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 // PlanTorrent решает режим для файла внутри раздачи: сначала спрашиваем ffprobe по файлу.
 func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID int, srcReq Source) (Plan, error) {
 	fi := torrent.FileInfo{}
-	for _, f := range info.Files {
-		if f.ID == fileID {
-			fi = f
-			break
-		}
-	}
-	if fi.ID == 0 && len(info.Files) > 0 {
-		// fileID не указан — берём самый крупный файл (обычно это и есть фильм).
+	if fileID > 0 {
 		for _, f := range info.Files {
-			if f.Size > fi.Size {
+			if f.ID == fileID {
 				fi = f
+				break
+			}
+		}
+		if fi.ID == 0 {
+			return Plan{}, fmt.Errorf("%w: fileId=%d", ErrFileNotFound, fileID)
+		}
+	} else if len(info.Files) > 0 {
+		// fileID не указан (0) — берём самый крупный видеофайл (с фолбэком на крупнейший вообще).
+		for _, f := range info.Files {
+			if isVideoExt(extOf(f.Path)) && f.Size > fi.Size {
+				fi = f
+			}
+		}
+		if fi.ID == 0 {
+			for _, f := range info.Files {
+				if f.Size > fi.Size {
+					fi = f
+				}
 			}
 		}
 	}
@@ -485,6 +530,14 @@ func extOf(path string) string {
 		return ""
 	}
 	return strings.ToLower(base[i+1:])
+}
+
+func isVideoExt(ext string) bool {
+	switch ext {
+	case "mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mts", "mov", "webm", "mpg", "mpeg", "flv", "wmv":
+		return true
+	}
+	return false
 }
 
 // ---------- сессии ----------
