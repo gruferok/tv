@@ -137,19 +137,23 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
-	cfg := s.d.Cfg
+	runtimeCfg := s.d.Cfg
 	if req.Files != nil && len(req.Files.Roots) == 0 {
 		s.writeError(w, r, errBadRequest("files.roots не может быть пустым — иначе «полка» станет недоступной"))
 		return
 	}
-	/* Изменения применяются к памяти и к диску одним шагом: проверка → запись →
-	   публикация в runtime (roots, профиль ТВ). Раньше roots применялись до
-	   SaveLocked, и ответ 500 оставлял в памяти новые корни, которых нет на
-	   диске (ревью 2026-10-29, C11). */
-	cfg.Begin()
-	defer cfg.End()
+	/* Изменения готовятся в глубокой копии и публикуются в runtime только после
+	   успешной записи на диск: проверка → запись → применение (roots, профиль
+	   ТВ). Раньше merge шёл прямо в s.d.Cfg (Deps.Cfg — указатель, копия
+	   структуры была лишь вторым указателем на тот же объект), поэтому ветки
+	   «отката» правили тот же самый конфиг, а ошибка SaveLocked давала 500 при
+	   уже изменённом runtime — рассинхрония памяти и диска (ревью 2026-10-29 и
+	   2026-11-12, C11). Копия к тому же исключает гонку с читателями s.d.Cfg
+	   вне saveMu: пока идёт merge и запись, живой конфиг не меняется вовсе. */
+	runtimeCfg.Begin()
+	defer runtimeCfg.End()
 
-	oldFiles, oldPlayback, oldLog := cfg.Files, cfg.Playback, cfg.Log
+	cfg := runtimeCfg.Snapshot()
 	changedFiles, changedPlayback := false, false
 	if req.Files != nil {
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
@@ -196,15 +200,17 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	// Полная проверка конфига до записи: точечные проверки выше не покрывали
 	// диапазоны портов и прочие инварианты (ревью 2026-10-29, C11).
 	if err := cfg.Validate(); err != nil {
-		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
 		s.writeError(w, r, errBadRequest(err.Error()))
 		return
 	}
 	if err := cfg.SaveLocked(cfg.Path); err != nil {
-		cfg.Files, cfg.Playback, cfg.Log = oldFiles, oldPlayback, oldLog
 		s.writeError(w, r, errInternal(err))
 		return
 	}
+	// Запись удалась — публикуем изменения в живой конфиг одним неделимым
+	// шагом (мы всё ещё под saveMu) и синхронизируем разделённые слайсы,
+	// чтобы читатели не увидели общий массив с копией.
+	*runtimeCfg = *cfg
 	if changedFiles && s.d.Files != nil {
 		s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
 		// Уже открытые сессии могли читать файлы, которые новыми корнями
