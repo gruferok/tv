@@ -41,7 +41,7 @@ El.prototype.addEventListener = function () {};
 El.prototype.querySelectorAll = function () { return []; };
 El.prototype.querySelector = function () { return new El('sub'); };
 
-var IDS = ['token', 'save-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime',
+var IDS = ['token', 'save-token', 'rotate-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime',
   'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
   'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
   'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',

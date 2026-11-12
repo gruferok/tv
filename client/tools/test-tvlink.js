@@ -643,7 +643,53 @@ var steps = [
 
   function latePollAfterStopStep() { return latePollAfterStop(); },
 
-  function latePollAfterDisableStep() { return latePollAfterDisable(); }
+  function latePollAfterDisableStep() { return latePollAfterDisable(); },
+
+  /* #20 + C21: очередь многофайловой раздачи (один hash, разные fileId) и пауза на мгновенном пустом ответе. */
+  function torrentMultiFileQueueAndEmptyPollPauseStep() {
+    ORC.store._s.acceptRemote = true;
+    seq = tl.stats().since;
+    tl.start();
+    applied.length = 0;
+    push({
+      action: 'play',
+      args: {
+        source: { type: 'torrent', hash: 'season_hash', fileId: 1 },
+        queue: [
+          { type: 'torrent', hash: 'season_hash', fileId: 1 },
+          { type: 'torrent', hash: 'season_hash', fileId: 2 },
+          { type: 'torrent', hash: 'season_hash', fileId: 3 }
+        ]
+      }
+    });
+    return drain().then(function () {
+      applied.length = 0;
+      push({ action: 'next' });
+      return drain();
+    }).then(function () {
+      var n1 = applied.filter(function (a) { return a.indexOf('player.start') === 0; });
+      check('многофайловая раздача: next с fileId=1 переключает на fileId=2 (#20)',
+        n1.length === 1 && n1[0].indexOf('"fileId":2') >= 0, n1.join(' | '));
+      applied.length = 0;
+      push({ action: 'next' });
+      return drain();
+    }).then(function () {
+      var n2 = applied.filter(function (a) { return a.indexOf('player.start') === 0; });
+      check('многофайловая раздача: второй next переключает на fileId=3 (#20)',
+        n2.length === 1 && n2[0].indexOf('"fileId":3') >= 0, n2.join(' | '));
+      applied.length = 0;
+      push({ action: 'prev' });
+      return drain();
+    }).then(function () {
+      var p1 = applied.filter(function (a) { return a.indexOf('player.start') === 0; });
+      check('многофайловая раздача: prev возвращает на fileId=2 (#20)',
+        p1.length === 1 && p1[0].indexOf('"fileId":2') >= 0, p1.join(' | '));
+      check('мгновенный пустой ответ long-poll ставит защитную паузу > 0 мс (C21)',
+        delays.some(function (d) { return d > 0 && d < 1000; }),
+        delays.slice(-6).join(','));
+      tl.stop();
+    });
+  }
 ];
 
 console.log('модуль: ' + Object.keys(tl).join(','));

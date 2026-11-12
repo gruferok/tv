@@ -24,6 +24,8 @@
   var POLL_TIMEOUT_MS = 65000;   /* чуть больше серверного tvlink.longPollSec = 30 с */
   var STATE_PERIOD_MS = 1000;    /* троттлинг состояния: 1 Гц (docs/08 §12) */
   var BACKOFF_MS = [1000, 2000, 5000, 10000, 20000];
+  var INSTANT_POLL_THRESHOLD_MS = 200;
+  var EMPTY_POLL_PAUSE_MS = 250; /* C21: защита от пустого spin-loop без удержания long-poll */
   var MAX_TEXT = 512;
   var MAX_QUEUE = 20;            /* сколько источников держим в очереди «следующая серия» */
 
@@ -117,16 +119,32 @@
       return false;
     }
     /* Текущий источник — из плеера: player.session() это идентификатор сессии
-       (строка), а не источник, поэтому сравнивать с ним было бессмысленно. */
+       (строка), а не источник, поэтому сравнивать с ним было бессмысленно.
+       Для многофайловых раздач (сезонов) сопоставляем и hash, и fileId (#20). */
     var current = ORC.player.source && ORC.player.source();
+    var plan = (ORC.player.plan && ORC.player.plan()) || {};
+    var curFileId = Number((current && current.fileId) || plan.fileId || 0);
     var idx = 0;
+    var exactMatched = false;
     var i;
     for (i = 0; i < queue.length; i += 1) {
       var s = queue[i];
-      var same = s.type === 'torrent'
-        ? (current && s.hash === current.hash)
-        : (s.id && s.id === (current && current.id));
-      if (same) { idx = i; }
+      if (s.type === 'torrent') {
+        if (current && s.hash === current.hash) {
+          var sFileId = Number(s.fileId) || 0;
+          if (sFileId === curFileId) {
+            idx = i;
+            exactMatched = true;
+            break;
+          }
+          if (!exactMatched && curFileId === 0) {
+            idx = i;
+          }
+        }
+      } else if (s.id && s.id === (current && current.id)) {
+        idx = i;
+        break;
+      }
     }
     var next = queue[(idx + step + queue.length) % queue.length];
     ORC.player.start(next, {}).catch(function (err) {
@@ -230,6 +248,7 @@
   function poll() {
     if (!running || !accepting()) { return; }
     var gen = runGen;
+    var startedAt = new Date().getTime();
     ORC.api.get('/api/v1/tv/commands?since=' + since, { timeout: POLL_TIMEOUT_MS, retries: 0 })
       .then(function (res) {
         /* Канал выключили (пользователь снял «принимать команды», смена сервера,
@@ -257,7 +276,8 @@
           apply(list[i]);
         }
         if (res && res.seq > since) { since = res.seq; }
-        schedule(0);
+        var elapsed = new Date().getTime() - startedAt;
+        schedule(list.length === 0 && elapsed < INSTANT_POLL_THRESHOLD_MS ? EMPTY_POLL_PAUSE_MS : 0);
       }, function (err) {
         if (gen !== runGen) { return; }
         fails += 1;

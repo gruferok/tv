@@ -216,7 +216,7 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 ## 7. Плеер (AVPlay) — жизненный цикл
 
 ```
-1. POST /api/v1/play → {session, stream, mode, fileId? (для torrent), durationSec, startPositionSec, baseOffsetSec, audio[], subs[]}
+1. POST /api/v1/play (с текущим пресетом quality: auto|up1080|up4k|save) → {session, stream, mode, fileId? (для torrent), durationSec, startPositionSec, baseOffsetSec, audio[], subs[]}
 2. Если mode != direct: показать «Подготавливаю поток…» с прогрессом (индикатор от orc — /jobs/{id} или heartbeat)
 3. webapis.avplay.open(stream); setDisplayRect(0,0,w,h); setListener({...})
 4. prepareAsync(onSuccess, onError) → если (startPositionSec - baseOffsetSec) > порога, seekTo(ms, onOk, onErr) с таймаутом 1.5 с и нефатальным откатом к 0:00 → play(); готовность обрабатываем success-callback, не событием setListener `onprepared` (выдуманный метод WebAPI для сдвига времени в Tizen 3.0 отсутствует — используется только `webapis.avplay.seekTo`)

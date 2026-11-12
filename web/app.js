@@ -279,6 +279,7 @@
           if (pEl) pEl.innerHTML = '<strong style="color: var(--ok);">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
           $('token').style.display = 'none';
           $('save-token').style.display = 'none';
+          if ($('rotate-token')) { $('rotate-token').style.display = 'none'; }
         }
       }
     }).catch(function () { /* токен ещё не введён */ });
@@ -457,6 +458,24 @@
     loadRoots();
     loadFiles($('path').value.trim());
     toast('Токен сохранён', 'ok');
+  });
+
+  on('rotate-token', 'click', function () {
+    if (window.confirm && !window.confirm('Выпустить новый токен на сервере? Старый токен на ТВ перестанет действовать.')) {
+      return;
+    }
+    var btn = $('rotate-token');
+    busy(btn, api('/api/v1/auth/token/rotate', { method: 'POST', retries: 0 }))
+      .then(function (res) {
+        var next = res && res.token ? String(res.token).trim() : '';
+        if (next) {
+          if ($('token')) { $('token').value = next; }
+          window.localStorage.setItem('orc.token', next);
+          state.token = next;
+        }
+        toast('Новый токен сохранён в браузере (обновите его на ТВ)', 'ok');
+      })
+      .catch(function (err) { toast('Не удалось сменить токен: ' + (err && err.message || err), 'err'); });
   });
 
   on('add-magnet', 'click', function () {

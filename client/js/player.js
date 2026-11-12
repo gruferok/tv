@@ -72,6 +72,7 @@
   var autoEscalated = false;  /* не более 1 автоэскалации NO_VIDEO_TRACK за один start() */
   var videoChecked = false;
   var playtimeStartMs = null;
+  var streamCompleted = false;/* защита #16: после onstreamcompleted close() не перезаписывает resume */
   /* playGen — поколение запуска. Каждый новый старт/останов/перестроение
      увеличивает его; все асинхронные продолжения (ответ /play, prepareAsync,
      таймеры, события AVPlay) сверяют своё поколение с текущим и молча
@@ -393,6 +394,7 @@
       },
       onstreamcompleted: function () {
         if (stale()) { return; }
+        streamCompleted = true;
         ORC.store.clearResume(resumeKey(currentSource));
         setState('ended');
         emit('ended', { position: position, duration: duration });
@@ -454,8 +456,9 @@
     if (opts && opts.audioTrack !== undefined) { req.audioTrack = opts.audioTrack; }
     if (opts && opts.subsTrack) { req.subsTrack = opts.subsTrack; }
     if (opts && opts.forceMode) { req.forceMode = opts.forceMode; }
-    /* Профиль качества («До 1080p», «Экономия») сервер учитывает сам — в /play
-       передаётся источник, стартовая позиция и при необходимости forceMode. */
+    var quality = (opts && opts.quality) ||
+      (ORC.store && ORC.store.settings && ORC.store.settings() && ORC.store.settings().quality) || '';
+    if (quality) { req.quality = quality; }
     return ORC.api.play(req);
   }
 
@@ -530,7 +533,12 @@
   /* saveLocalPosition() — позиция на самом ТВ: работает и без сервера. */
   function saveLocalPosition() {
     var key = resumeKey(currentSource);
-    if (!key || position <= 0) { return; }
+    if (!key) { return; }
+    if (streamCompleted) {
+      ORC.store.clearResume(key);
+      return;
+    }
+    if (position <= 0) { return; }
     if (duration > 0 && position > duration - 30) {
       ORC.store.clearResume(key);   /* почти досмотрели — «продолжить» не нужно */
       return;
@@ -840,6 +848,7 @@
     seekReopening = false;
     pausedBeforeSeek = null;
     baseOffset = 0;
+    streamCompleted = false;
     currentSource = source;
     resolvedFileID = source && source.fileId ? source.fileId : 0;
     /* Новый запрос пользователя — начинаем счётчик перестроек заново. */
@@ -971,6 +980,7 @@
 
   function seekTo(targetSec) {
     if (!avplay() || (!session && !seekReopening)) { return Promise.resolve(false); }
+    streamCompleted = false;
     var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
     /* Пауза запоминается ДО setState('buffering'), и сохраняется при серии
        быстрых перемоток подряд, когда второй seek приходит уже при state='buffering'. */

@@ -18,7 +18,7 @@
   var POSTER_CACHE_LIMIT_BYTES = 48 * 1024 * 1024;
 
   var DEFAULT_SETTINGS = {
-    quality: 'auto',          /* auto | up1080 | up4k */
+    quality: 'auto',          /* auto | up1080 | up4k | save */
     subsFontPx: 40,
     subsBg: true,
     subsDelaySec: 0,

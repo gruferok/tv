@@ -138,15 +138,17 @@ function respondPlay(index, session, extra) {
 }
 
 var savedResumes = [];
+var clearedResumes = [];
+var storeSettings = {};
 var bootReports = [];
 
 var ORC = {
   api: api,
   store: {
     resume: function () { return null; },
-    clearResume: function () {},
+    clearResume: function (key) { clearedResumes.push(key); },
     setResume: function (key, pos, dur) { savedResumes.push({ key: key, pos: pos, dur: dur }); },
-    settings: function () { return {}; }
+    settings: function () { return storeSettings; }
   },
   ui: {
     toast: function (text) { calls.push('toast ' + text); },
@@ -452,11 +454,10 @@ function run() {
         respondPlay(0, 's_res_timeout', { mode: 'direct', durationSec: 3600, startPositionSec: 150, baseOffsetSec: 0 });
         return tick();
       }).then(function () {
-        var beforeTimers = timers.length;
         pendingPrepare.success();
         check('Resume timeout: до срабатывания таймера play() ещё ждёт seekTo',
           calls.indexOf('play') < 0 && pendingSeeks.length === 1, calls.join(','));
-        drainTimers(beforeTimers);
+        drainTimers(0);
         return timeoutStart;
       }).then(function () {
         check('Resume timeout (1500 мс): таймер страховки запускает play()',
@@ -777,9 +778,46 @@ function run() {
       player.stop();
     });
   }).then(function () {
+    /* 13. #29 + #16: отправка quality из ORC.store.settings() и запрет воскрешения
+       resume при close() после onstreamcompleted даже при durationSec === 0. */
+    reset();
+    savedResumes.length = 0;
+    clearedResumes.length = 0;
+    storeSettings = { quality: 'save' };
+    seekMode = 'autoOk';
+    var startEof = player.start(SRC_A, {});
+    return tick().then(function () {
+      check('requestPlay передаёт quality из ORC.store.settings()',
+        playRequests.length === 1 && playRequests[0].quality === 'save',
+        JSON.stringify(playRequests[0]));
+      respondPlay(0, 's_eof_zero', { mode: 'direct', durationSec: 0 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return startEof;
+    }).then(function () {
+      listener.oncurrentplaytime(5400000);
+      listener.onstreamcompleted();
+      savedResumes.length = 0;
+      player.stop();
+      check('после onstreamcompleted при duration=0 close() не вызывает setResume',
+        savedResumes.length === 0 && clearedResumes.indexOf('f:f_a') >= 0,
+        'saved=' + JSON.stringify(savedResumes) + ' cleared=' + JSON.stringify(clearedResumes));
+      storeSettings = {};
+    });
+  }).then(function () {
+    suiteFinished = true;
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
   });
 }
+
+var suiteFinished = false;
+process.on('beforeExit', function () {
+  if (!suiteFinished) {
+    console.error('FAIL: цепочка промисов test-player-lifecycle.js не дошла до конца');
+    process.exitCode = 1;
+  }
+});
 
 run().catch(function (err) {
   console.error('ошибка харнесса: ' + (err && err.stack || err));

@@ -66,6 +66,12 @@
           action: function () { editToken(); }
         },
         {
+          id: 'rotate-token',
+          title: 'Сервер: сменить токен',
+          meta: 'POST /api/v1/auth/token/rotate',
+          action: function () { rotateToken(); }
+        },
+        {
           id: 'check',
           title: 'Проверить связь с сервером',
           meta: 'GET /api/v1/health',
@@ -250,6 +256,28 @@
           render(document.getElementById('layer-view'));
         }
       });
+    }
+
+    function rotateToken() {
+      ORC.ui.confirm(
+        'Смена токена',
+        'Выпустить новый токен на сервере? В веб-панели на ПК потребуется обновить токен из orc.config.json.',
+        function () {
+          ORC.ui.spinner(true);
+          ORC.api.tokenRotate().then(function (res) {
+            ORC.ui.spinner(false);
+            var next = res && res.token ? String(res.token).replace(/\s+/g, '') : '';
+            if (next) {
+              ORC.store.setServer(ORC.store.server().url, next);
+            }
+            ORC.ui.toast('Новый токен выпущен и сохранён на ТВ', 'info', 8000);
+            if (alive) { render(document.getElementById('layer-view')); }
+          }).catch(function (err) {
+            ORC.ui.spinner(false);
+            ORC.ui.toast('Не удалось сменить токен: ' + ORC.err(err), 'error', 8000);
+          });
+        }
+      );
     }
 
     function checkHealth() {

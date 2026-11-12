@@ -112,8 +112,10 @@ var CODES = {
   INFO: 457, CH_UP: 427, CH_DOWN: 428, DIGIT_0: 48
 };
 
+var lists = {};
 function fakeList(box, opts) {
   var list = { items: [], group: { id: 'list-' + opts.id, nodes: [] } };
+  lists[opts.id] = list;
   list.setItems = function (items) {
     list.items = items || [];
     focusCalls.push('setNodes:list-' + opts.id);
@@ -153,6 +155,9 @@ var playerStub = {
   droppedFrames: function () { return 0; }
 };
 
+var savedServers = [];
+var lastConfirmYes = null;
+
 var ORC = {
   api: {
     home: apiMethod('home'),
@@ -164,6 +169,7 @@ var ORC = {
     search: apiMethod('search'),
     tvProfile: apiMethod('tvProfile'),
     health: apiMethod('health'),
+    tokenRotate: apiMethod('tokenRotate'),
     art: function (p) { return '/art?path=' + encodeURIComponent(String(p || '')); }
   },
   keys: { CODES: CODES, init: function () {}, on: function () {} },
@@ -182,7 +188,7 @@ var ORC = {
     spinner: function () {},
     toast: function (msg) { toasts.push(String(msg)); },
     modal: function (opts) { modals.push(opts && opts.title); },
-    confirm: function (title, text, onYes) { modals.push(title); },
+    confirm: function (title, text, onYes) { modals.push(title); lastConfirmYes = onYes; },
     List: fakeList,
     Carousel: fakeCarousel,
     poster: function () { return new El('div'); },
@@ -197,7 +203,7 @@ var ORC = {
                subsLang: 'ru', acceptRemote: true, audioLang: 'rus' };
     },
     server: function () { return { url: 'http://192.168.1.10:8000', token: 'tok' }; },
-    setServer: function () {},
+    setServer: function (url, tok) { savedServers.push({ url: url, token: tok }); },
     saveSettings: function () {},
     isConfigured: function () { return true; },
     setLastView: function () {},
@@ -456,6 +462,33 @@ Promise.resolve()
   .then(function () { return happy('files', {}, 'files', { entries: [] }, 'Файлы:'); })
   .then(function () { return happy('card', { id: 'm_1' }, 'catalogItem', { sources: [] }, 'Карточка'); })
   .then(function () { return happy('settings', {}, 'tvProfile', { model: 'UE49MU6100' }, 'Настройки'); })
+  .then(function () {
+    console.log('— ротация токена в Настройках (C15) —');
+    savedServers.length = 0;
+    lastConfirmYes = null;
+    ORC.app.go('settings', {});
+    var rotRow = null;
+    var items = lists['settings'] && lists['settings'].items || [];
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i].id === 'rotate-token') { rotRow = items[i]; break; }
+    }
+    check('settings: пункт rotate-token присутствует', !!rotRow);
+    if (!rotRow) { return undefined; }
+    rotRow.action();
+    check('settings: rotate-token запрашивает подтверждение', typeof lastConfirmYes === 'function');
+    lastConfirmYes();
+    var dRot = pending['tokenRotate'];
+    check('settings: вызван ORC.api.tokenRotate()', !!dRot);
+    ORC.app.go('probe');
+    dRot.resolve({ token: 'rotated-secret-99' });
+    return tick().then(function () {
+      check('settings: новый токен сохранён в ORC.store.setServer',
+            savedServers.length === 1 && savedServers[0].token === 'rotated-secret-99',
+            JSON.stringify(savedServers));
+      check('settings: отложенный ответ tokenRotate после ухода не перерисовывает чужой экран',
+            subtreeText(layer('layer-view')).indexOf('PROBE') >= 0);
+    });
+  })
   .then(function () {
     console.log(bad === 0 ? '\nЖизненный цикл: все проверки пройдены (' + ok + ')'
                           : '\nЕСТЬ ПАДЕНИЯ (' + bad + ')');
