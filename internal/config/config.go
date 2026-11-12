@@ -401,6 +401,14 @@ func (c *Config) saveLocked(path string) error {
 	if path == "" {
 		return errors.New("не задан путь конфига")
 	}
+	// Проверка до любых операций с файлами: раньше запись делалась «временный
+	// файл + rename», и при ошибке на rename в каталоге оставался os.WriteFile-
+	// мусор (.tmp). Теперь сначала убеждаемся, что каталог цели доступен для
+	// записи (на Windows проверка пишется в сам файл — там delete/replace
+	// разрешён даже в read-only каталоге), и только потом пишем. (C11)
+	if err := checkDirWritable(filepath.Dir(path)); err != nil {
+		return err
+	}
 	// Маршалинг читает Auth.Token: держим authMu, чтобы ротация токена не
 	// пересекалась с записью конфига (data race на строке — два слова).
 	authMu.RLock()
@@ -415,6 +423,34 @@ func (c *Config) saveLocked(path string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// checkDirWritable убеждается, что в каталог dir можно писать, до того как
+// сохранение оставит после себя временный файл. Реализация: создаём в dir
+// служебный .probe-файл и удаляем его. На Windows rename поверх существующего
+// файла разрешён даже когда каталог защищён от изменения, поэтому проверка
+// каталога — единственный способ заранее узнать, что атомарная запись
+// завершится успехом целиком (ревью 2026-11-12, C11).
+func checkDirWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".orc-save-probe-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	return os.Remove(name)
+}
+
+// Snapshot возвращает глубокую копию конфига: слайсы и вложенные структуры
+// не разделяются с оригиналом. Нужен для «применить после успешной записи»:
+// изменения сначала готовятся в копии, на диск уходит только она, и runtime
+// остаётся нетронутым при любой ошибке (C11).
+func (c *Config) Snapshot() *Config {
+	out := *c
+	out.Files.Roots = append([]string(nil), c.Files.Roots...)
+	out.Files.ExcludeGlobs = append([]string(nil), c.Files.ExcludeGlobs...)
+	out.Files.Extensions = append([]string(nil), c.Files.Extensions...)
+	return &out
 }
 
 // Begin/End + SaveLocked — взять блокировку конфига на время «изменить поля →
