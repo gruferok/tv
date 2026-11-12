@@ -379,13 +379,51 @@ func topLevelKeys(cfg *Config) map[string]bool {
 	return known
 }
 
-// saveMu сериализует всё, что меняет конфиг и пишет его на диск.
+// saveMu сериализует транзакцию «изменить поля → проверить → записать на диск».
 //
 // Писателей несколько: веб-морда (смена настроек, ротация токена) и фоновый
-// колбэк токена паринга ТВ в cmd/orc. Без блокировки две параллельные записи
-// теряли бы чужие изменения, а маршалинг конфига во время присваивания полей —
-// это гонка данных (её покажет go test -race).
-var saveMu sync.Mutex
+// колбэк токена паринга ТВ в cmd/orc.
+//
+// cfgMu защищает чтение и публикацию всех полей *Config в памяти (включая Auth,
+// TV, Files, Playback, Log и Path). Строгий порядок блокировок везде:
+// сначала saveMu, затем cfgMu (никогда наоборот).
+var (
+	saveMu sync.Mutex
+	cfgMu  sync.RWMutex
+)
+
+func cloneStrings(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
+func cloneTorznab(src []TorznabIndexer) []TorznabIndexer {
+	if src == nil {
+		return nil
+	}
+	out := make([]TorznabIndexer, len(src))
+	copy(out, src)
+	return out
+}
+
+// cloneUnlocked возвращает глубокую копию структуры Config без взятия локов
+// (вызывающий сам держит cfgMu при чтении живого конфига).
+func cloneUnlocked(src *Config) Config {
+	cp := *src
+	cp.DNS.AllowCIDR = cloneStrings(src.DNS.AllowCIDR)
+	cp.DNS.Upstreams = cloneStrings(src.DNS.Upstreams)
+	cp.DNS.Blocklist = cloneStrings(src.DNS.Blocklist)
+	cp.Files.Roots = cloneStrings(src.Files.Roots)
+	cp.Files.ExcludeGlobs = cloneStrings(src.Files.ExcludeGlobs)
+	cp.Files.Extensions = cloneStrings(src.Files.Extensions)
+	cp.Search.Torznab = cloneTorznab(src.Search.Torznab)
+	cp.Browser.SniffPatterns = cloneStrings(src.Browser.SniffPatterns)
+	return cp
+}
 
 // Save записывает конфиг на диск (атомарно: временный файл + переименование).
 func (c *Config) Save(path string) error {
@@ -395,8 +433,17 @@ func (c *Config) Save(path string) error {
 }
 
 func (c *Config) saveLocked(path string) error {
+	if c == nil {
+		return errors.New("конфиг не инициализирован")
+	}
+	// Снимаем глубокую копию под коротким RLock и сразу отпускаем лок:
+	// дисковый I/O не блокирует конкурентных читателей.
+	cfgMu.RLock()
+	snap := cloneUnlocked(c)
+	cfgMu.RUnlock()
+
 	if path == "" {
-		path = c.Path
+		path = snap.Path
 	}
 	if path == "" {
 		return errors.New("не задан путь конфига")
@@ -409,11 +456,7 @@ func (c *Config) saveLocked(path string) error {
 	if err := checkDirWritable(filepath.Dir(path)); err != nil {
 		return err
 	}
-	// Маршалинг читает Auth.Token: держим authMu, чтобы ротация токена не
-	// пересекалась с записью конфига (data race на строке — два слова).
-	authMu.RLock()
-	b, err := json.MarshalIndent(c, "", "  ")
-	authMu.RUnlock()
+	b, err := json.MarshalIndent(&snap, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -441,16 +484,28 @@ func checkDirWritable(dir string) error {
 	return os.Remove(name)
 }
 
-// Snapshot возвращает глубокую копию конфига: слайсы и вложенные структуры
-// не разделяются с оригиналом. Нужен для «применить после успешной записи»:
-// изменения сначала готовятся в копии, на диск уходит только она, и runtime
-// остаётся нетронутым при любой ошибке (C11).
+// Snapshot потокобезопасно возвращает глубокую копию конфига: ни один слайс не
+// разделяется с живым экземпляром.
 func (c *Config) Snapshot() *Config {
-	out := *c
-	out.Files.Roots = append([]string(nil), c.Files.Roots...)
-	out.Files.ExcludeGlobs = append([]string(nil), c.Files.ExcludeGlobs...)
-	out.Files.Extensions = append([]string(nil), c.Files.Extensions...)
-	return &out
+	if c == nil {
+		return nil
+	}
+	cfgMu.RLock()
+	cp := cloneUnlocked(c)
+	cfgMu.RUnlock()
+	return &cp
+}
+
+// ApplyLocked публикует подготовленную копию next в живой конфиг под cfgMu.Lock().
+// Вызывать внутри транзакции Begin/End после успешных Validate() и SaveLocked().
+func (c *Config) ApplyLocked(next *Config) {
+	if c == nil || next == nil {
+		return
+	}
+	cp := cloneUnlocked(next)
+	cfgMu.Lock()
+	*c = cp
+	cfgMu.Unlock()
 }
 
 // Begin/End + SaveLocked — взять блокировку конфига на время «изменить поля →
@@ -464,38 +519,66 @@ func (c *Config) End() { saveMu.Unlock() }
 // SaveLocked — запись под уже взятой блокировкой (Begin/End).
 func (c *Config) SaveLocked(path string) error { return c.saveLocked(path) }
 
-// authMu сериализует доступ к Auth.Token.
-//
-// Зачем отдельный замок, если есть saveMu: saveMu защищает писателей конфига, а
-// токен ЧИТАЮТ middleware и HLS на каждом запросе/сегменте. Раньше ротация токена
-// присваивала поле без синхронизации с читателями, а обнуление перед генерацией
-// на короткое время делало пустой токен, который middleware трактовал как
-// «авторизация выключена» (ревью 2026-10-29, находки 1/M3, 4/#5, 6/#1, 7/R7-7,
-// 8/§3.2, 9/R9-03).
-var authMu sync.RWMutex
-
 // Token возвращает действующий токен (пустая строка — токена нет).
 func (c *Config) Token() string {
-	authMu.RLock()
-	defer authMu.RUnlock()
-	return c.Auth.Token
+	if c == nil {
+		return ""
+	}
+	cfgMu.RLock()
+	v := c.Auth.Token
+	cfgMu.RUnlock()
+	return v
 }
 
 // SetToken публикует новый токен. Вызывать под Begin/End, если вместе с токеном
 // меняются другие поля конфига.
 func (c *Config) SetToken(token string) {
-	authMu.Lock()
-	defer authMu.Unlock()
+	if c == nil {
+		return
+	}
+	cfgMu.Lock()
 	c.Auth.Token = token
+	cfgMu.Unlock()
 }
 
 // AuthRequired — включена ли проверка токена. Пустой токен при auth.disabled=false
 // означает «не настроено», а не «пускать всех»: middleware обязан отказать, иначе
-// окно ротации или потерянный токен открывали API (см. authMu).
+// окно ротации или потерянный токен открывали API.
 func (c *Config) AuthRequired() bool {
-	authMu.RLock()
-	defer authMu.RUnlock()
-	return !c.Auth.Disabled
+	if c == nil {
+		return false
+	}
+	cfgMu.RLock()
+	v := !c.Auth.Disabled
+	cfgMu.RUnlock()
+	return v
+}
+
+// AllowLanOnly сообщает, ограничен ли доступ локальной сетью.
+func (c *Config) AllowLanOnly() bool {
+	if c == nil {
+		return false
+	}
+	cfgMu.RLock()
+	v := c.Auth.AllowLanOnly
+	cfgMu.RUnlock()
+	return v
+}
+
+// SaveTVToken атомарно обновляет токен паринга WS-remote ТВ на диске и в памяти.
+func (c *Config) SaveTVToken(token string) error {
+	if c == nil {
+		return errors.New("конфиг не инициализирован")
+	}
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	next := c.Snapshot()
+	next.TV.Token = token
+	if err := next.saveLocked(next.Path); err != nil {
+		return err
+	}
+	c.ApplyLocked(next)
+	return nil
 }
 
 // NewToken генерирует новый токен (64 hex-символа), никуда его не записывая.
@@ -517,7 +600,7 @@ func (c *Config) EnsureToken() (string, error) {
 }
 
 func (c *Config) ensureTokenLocked() (string, error) {
-	if c.Auth.Disabled {
+	if !c.AuthRequired() {
 		return "", nil
 	}
 	if token := c.Token(); token != "" {
@@ -528,10 +611,13 @@ func (c *Config) ensureTokenLocked() (string, error) {
 		return "", err
 	}
 	c.SetToken(token)
-	if c.Path == "" {
+	cfgMu.RLock()
+	path := c.Path
+	cfgMu.RUnlock()
+	if path == "" {
 		return token, nil
 	}
-	return token, c.saveLocked(c.Path)
+	return token, c.saveLocked(path)
 }
 
 // BaseDir — корень установки: от него считаются относительные пути из конфига
@@ -542,10 +628,16 @@ func (c *Config) ensureTokenLocked() (string, error) {
 // Если конфиг положили в другой каталог (или прямо в корень установки) — корнем становится
 // сам этот каталог, поведение остаётся предсказуемым.
 func (c *Config) BaseDir() string {
-	if c.Path == "" {
+	var cfgPath string
+	if c != nil {
+		cfgMu.RLock()
+		cfgPath = c.Path
+		cfgMu.RUnlock()
+	}
+	if cfgPath == "" {
 		return "."
 	}
-	base := filepath.Dir(c.Path)
+	base := filepath.Dir(cfgPath)
 	if base == "" {
 		base = "."
 	}
@@ -569,13 +661,35 @@ func (c *Config) Resolve(p string) string {
 }
 
 // RulesPath — путь к файлу правил с учётом базового каталога.
-func (c *Config) RulesPath() string { return c.Resolve(c.Core.RulesPath) }
+func (c *Config) RulesPath() string {
+	if c == nil {
+		return ""
+	}
+	cfgMu.RLock()
+	p := c.Core.RulesPath
+	cfgMu.RUnlock()
+	return c.Resolve(p)
+}
 
 // CoreConfigPath — путь сгенерированного конфига ядра.
-func (c *Config) CoreConfigPath() string { return c.Resolve(c.Core.ConfigPath) }
+func (c *Config) CoreConfigPath() string {
+	if c == nil {
+		return ""
+	}
+	cfgMu.RLock()
+	p := c.Core.ConfigPath
+	cfgMu.RUnlock()
+	return c.Resolve(p)
+}
 
 // BudgetMbps — бюджет битрейта для канала ТВ: maxLinkMbps × linkBudgetPercent / 100.
 // Значение обязано совпадать с tv-profile.maxBitrateMbps (docs/06 §3, docs/04).
 func (c *Config) BudgetMbps() int {
-	return TVProfileBudget(LinkMbpsDefault, c.Playback.LinkBudgetPercent)
+	if c == nil {
+		return 0
+	}
+	cfgMu.RLock()
+	pct := c.Playback.LinkBudgetPercent
+	cfgMu.RUnlock()
+	return TVProfileBudget(LinkMbpsDefault, pct)
 }

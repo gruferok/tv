@@ -116,3 +116,50 @@ func TestNormalizeCodec(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotDeepCopiesAllSlicesAndSaveTVToken(t *testing.T) {
+	dir := t.TempDir()
+	c := Default()
+	c.Path = filepath.Join(dir, "config", "orc.config.json")
+	if err := os.MkdirAll(filepath.Dir(c.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.Files.Roots = []string{"/movies"}
+	c.Files.ExcludeGlobs = []string{"*.part"}
+	c.Search.Torznab = []TorznabIndexer{{Name: "idx1", URL: "http://127.0.0.1:9117", APIKey: "k"}}
+
+	snap := c.Snapshot()
+	snap.DNS.AllowCIDR[0] = "10.0.0.0/8"
+	snap.DNS.Upstreams[0] = "9.9.9.9"
+	snap.DNS.Blocklist[0] = "mutated"
+	snap.Files.Roots[0] = "/other"
+	snap.Files.ExcludeGlobs[0] = "*.tmp"
+	snap.Files.Extensions[0] = ".webm"
+	snap.Search.Torznab[0].Name = "mutated"
+	snap.Browser.SniffPatterns[0] = "mutated"
+
+	orig := c.Snapshot()
+	if orig.DNS.AllowCIDR[0] == "10.0.0.0/8" || orig.DNS.Upstreams[0] == "9.9.9.9" || orig.DNS.Blocklist[0] == "mutated" {
+		t.Fatal("Snapshot разделил слайсы DNS с оригиналом")
+	}
+	if orig.Files.Roots[0] != "/movies" || orig.Files.ExcludeGlobs[0] != "*.part" || orig.Files.Extensions[0] == ".webm" {
+		t.Fatal("Snapshot разделил слайсы Files с оригиналом")
+	}
+	if orig.Search.Torznab[0].Name != "idx1" || orig.Browser.SniffPatterns[0] == "mutated" {
+		t.Fatal("Snapshot разделил слайсы Search/Browser с оригиналом")
+	}
+
+	if err := c.SaveTVToken("paired-secret"); err != nil {
+		t.Fatalf("SaveTVToken: %v", err)
+	}
+	if got := c.Snapshot().TV.Token; got != "paired-secret" {
+		t.Fatalf("TV.Token в памяти = %q, ожидалось paired-secret", got)
+	}
+	loaded, _, err := Load(c.Path)
+	if err != nil {
+		t.Fatalf("Load после SaveTVToken: %v", err)
+	}
+	if loaded.TV.Token != "paired-secret" {
+		t.Fatalf("TV.Token на диске = %q, ожидалось paired-secret", loaded.TV.Token)
+	}
+}

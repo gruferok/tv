@@ -22,7 +22,12 @@ func (s *Server) handleArt(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("%v", err))
 		return
 	}
-	dir := s.d.Cfg.Resolve(s.d.Cfg.Catalog.CacheDir)
+	cfg := s.d.Cfg.Snapshot()
+	if cfg == nil {
+		s.writeError(w, r, errNotFound("постер "+name))
+		return
+	}
+	dir := cfg.Resolve(cfg.Catalog.CacheDir)
 	path := filepath.Join(dir, name)
 	st, err := os.Stat(path)
 	if err != nil || st.IsDir() {

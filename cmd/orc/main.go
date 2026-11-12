@@ -153,13 +153,13 @@ func main() {
 	link := tvlink.New(lg, time.Duration(cfg.TVLink.CommandTtlSec)*time.Second, 200)
 	// Токен паринга WS-remote приходит от ТВ один раз («Разрешить» на экране) —
 	// сразу пишем его в конфиг, иначе после перезапуска orc париться заново.
+	cfgPath := cfg.Path
 	tvClient := tvctl.New(cfg.TV, lg, func(token string) {
-		cfg.TV.Token = token
-		if err := cfg.Save(cfg.Path); err != nil {
+		if err := cfg.SaveTVToken(token); err != nil {
 			lg.Warn("не удалось сохранить токен ТВ в конфиг", "err", err.Error())
 			return
 		}
-		lg.Info("ТВ: токен паринга сохранён в конфиг", "config", cfg.Path)
+		lg.Info("ТВ: токен паринга сохранён в конфиг", "config", cfgPath)
 	})
 	defer tvClient.Close()
 

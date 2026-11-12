@@ -100,7 +100,7 @@ func isMediaPath(p string) bool {
 
 // clientAllowed проверяет, что клиент — из локальной сети (когда включён allowLanOnly).
 func (s *Server) clientAllowed(r *http.Request) bool {
-	if !s.d.Cfg.Auth.AllowLanOnly {
+	if !s.d.Cfg.AllowLanOnly() {
 		return true
 	}
 	host := remoteHost(r)

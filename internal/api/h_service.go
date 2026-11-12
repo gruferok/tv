@@ -25,12 +25,14 @@ var errNoTVLink = errors.New("канал управления ТВ не иниц
 // Значения: "ok" | "degraded" | "down". ТВ показывает по ним светофор на экране «Диагностика».
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	cfg := s.d.Cfg.Snapshot()
+	tv := s.tvProfile()
 	resp := HealthResponse{
 		ORC:       "ok",
 		Version:   version.String(),
 		UptimeSec: int64(time.Since(s.startedAt).Seconds()),
 		Net: HealthNet{
-			LinkMbps: s.d.TV.MaxLinkMbps,
+			LinkMbps: tv.MaxLinkMbps,
 			// Forwarding/kill-switch появятся вместе с сетевым контуром (Sprint 6):
 			// до тех пор честно сообщаем клиенту, что состояние неизвестно.
 			Forwarding: "unknown",
@@ -58,7 +60,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	// Ядро и DNS-сервис ещё не реализованы (Sprint 6) — сообщаем как unknown, а не ok.
 	resp.Core = "unknown"
 	resp.DNS = "unknown"
-	if !s.d.Cfg.DNS.Enabled {
+	if cfg != nil && !cfg.DNS.Enabled {
 		resp.DNS = "disabled"
 	}
 
@@ -71,11 +73,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // handleTVProfile — GET /api/v1/tv-profile.
 func (s *Server) handleTVProfile(w http.ResponseWriter, r *http.Request) {
-	p := s.d.TV
+	cfg := s.d.Cfg.Snapshot()
+	pct := 0
+	if cfg != nil {
+		pct = cfg.Playback.LinkBudgetPercent
+	}
+	p := s.tvProfile()
 	writeJSON(w, http.StatusOK, TVProfileResponse{
 		TVProfile: p,
 		BudgetHint: "maxBitrateMbps = maxLinkMbps × playback.linkBudgetPercent / 100 = " +
-			"90 × " + itoa(s.d.Cfg.Playback.LinkBudgetPercent) + " % (менять только вместе с конфигом)",
+			"90 × " + itoa(pct) + " % (менять только вместе с конфигом)",
 	})
 }
 
@@ -100,6 +107,11 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 
 // handleMetaSchema — GET /api/v1/meta/schema.
 func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
+	cfg := s.d.Cfg.Snapshot()
+	var apiPort, hlsPort, filesPort int
+	if cfg != nil {
+		apiPort, hlsPort, filesPort = cfg.HTTP.APIPort, cfg.HTTP.HLSPort, cfg.HTTP.FilesPort
+	}
 	writeJSON(w, http.StatusOK, MetaSchemaResponse{
 		APIVersion:   "v1",
 		ORCVersion:   version.String(),
@@ -112,9 +124,9 @@ func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 		Modes:  []string{"direct", "remux", "transcode"},
 		States: []string{"queued", "running", "done", "failed", "cancelled"},
 		Ports: map[string]int{
-			"api":   s.d.Cfg.HTTP.APIPort,
-			"hls":   s.d.Cfg.HTTP.HLSPort,
-			"files": s.d.Cfg.HTTP.FilesPort,
+			"api":   apiPort,
+			"hls":   hlsPort,
+			"files": filesPort,
 			"dns":   53,
 		},
 	})
@@ -207,10 +219,10 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	// Запись удалась — публикуем изменения в живой конфиг одним неделимым
-	// шагом (мы всё ещё под saveMu) и синхронизируем разделённые слайсы,
-	// чтобы читатели не увидели общий массив с копией.
-	*runtimeCfg = *cfg
+	// Запись удалась — публикуем изменения в живой конфиг под cfgMu.Lock()
+	// (мы всё ещё под saveMu): глубокая копия исключает разделяемые слайсы и
+	// гонку данных с конкурентными читателями.
+	runtimeCfg.ApplyLocked(cfg)
 	if changedFiles && s.d.Files != nil {
 		s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
 		// Уже открытые сессии могли читать файлы, которые новыми корнями
@@ -218,18 +230,20 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		// из папки, которой больше нет в настройках (ревью 2026-10-29, C03).
 		s.revokeSessionsOutsideRoots()
 	}
+	budgetMbps := s.tvProfile().Video.MaxBitrateMbps
 	if changedPlayback {
-		s.d.TV.Video.MaxBitrateMbps = config.TVProfileBudget(s.d.TV.MaxLinkMbps, cfg.Playback.LinkBudgetPercent)
+		tv := s.setTVBudget(cfg.Playback.LinkBudgetPercent)
+		budgetMbps = tv.Video.MaxBitrateMbps
 		/* Resolver держит свою копию профиля: без этого новый бюджет канала
 		   применялся к решениям о direct/remux/transcode только после перезапуска
 		   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
 		if s.d.Resolver != nil {
-			s.d.Resolver.SetProfile(s.d.TV)
+			s.d.Resolver.SetProfile(tv)
 		}
 	}
 	if s.d.Log != nil {
 		s.d.Log.Info("конфиг обновлён через API",
-			"files.roots", cfg.Files.Roots, "budgetMbps", s.d.TV.Video.MaxBitrateMbps)
+			"files.roots", cfg.Files.Roots, "budgetMbps", budgetMbps)
 	}
 	writeJSON(w, http.StatusOK, s.maskedConfig())
 }
@@ -248,6 +262,7 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 	if s.d.Registry != nil {
 		sessions = len(s.d.Registry.List())
 	}
+	tv := s.tvProfile()
 	writeJSON(w, http.StatusOK, DebugMetricsResponse{
 		UptimeSec:   int64(time.Since(s.startedAt).Seconds()),
 		Requests:    s.Requests(),
@@ -256,7 +271,7 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 		HeapAllocMb: float64(mem.HeapAlloc) / (1024 * 1024),
 		Jobs:        jobStates,
 		Sessions:    sessions,
-		BudgetMbps:  s.d.TV.Video.MaxBitrateMbps,
+		BudgetMbps:  tv.Video.MaxBitrateMbps,
 	})
 }
 
@@ -264,6 +279,11 @@ func (s *Server) handleDebugMetrics(w http.ResponseWriter, r *http.Request) {
 // В архив не попадают секреты: конфиг отдаётся через maskedConfig(), логи уже
 // прошли маскирование в логгере (docs/06 §13, docs/08 §8.1).
 func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
+	cfg := s.d.Cfg.Snapshot()
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	tv := s.tvProfile()
 	sessions := []SessionDTO{}
 	if s.d.Registry != nil {
 		for _, sess := range s.d.Registry.List() {
@@ -283,7 +303,7 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 	if s.d.Jobs != nil {
 		jobList = s.d.Jobs.List(20)
 	}
-	torr := map[string]any{"addr": s.d.Cfg.TorrServer.Addr, "fails": 0, "lastOK": ""}
+	torr := map[string]any{"addr": cfg.TorrServer.Addr, "fails": 0, "lastOK": ""}
 	if c, ok := s.d.Torrent.(*torrent.Client); ok {
 		torr["fails"] = c.Fails()
 		torr["lastOK"] = c.LastOK().Format(time.RFC3339)
@@ -302,8 +322,8 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 		"meta.json": map[string]any{
 			"generatedAt": time.Now().UTC().Format(time.RFC3339),
 			"orc":         version.String(),
-			"ports":       map[string]int{"api": s.d.Cfg.HTTP.APIPort, "hls": s.d.Cfg.HTTP.HLSPort, "files": s.d.Cfg.HTTP.FilesPort},
-			"tvProfile":   s.d.TV,
+			"ports":       map[string]int{"api": cfg.HTTP.APIPort, "hls": cfg.HTTP.HLSPort, "files": cfg.HTTP.FilesPort},
+			"tvProfile":   tv,
 		},
 	}
 
@@ -329,7 +349,10 @@ func (s *Server) handleDebugBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) maskedConfig() ConfigResponse {
-	cfg := s.d.Cfg
+	cfg := s.d.Cfg.Snapshot()
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
 	return ConfigResponse{
 		Version: cfg.Version,
 		HTTP:    cfg.HTTP,

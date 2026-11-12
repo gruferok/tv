@@ -75,7 +75,11 @@ func (s *Server) handleTVCommandsPoll(w http.ResponseWriter, r *http.Request) {
 	if !supplied {
 		since = 0
 	}
-	wait := time.Duration(s.d.Cfg.TVLink.LongPollSec) * time.Second
+	cfg := s.d.Cfg.Snapshot()
+	var wait time.Duration
+	if cfg != nil {
+		wait = time.Duration(cfg.TVLink.LongPollSec) * time.Second
+	}
 	if wait <= 0 {
 		wait = 30 * time.Second
 	}

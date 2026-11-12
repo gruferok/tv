@@ -65,9 +65,21 @@ func TVProfileBudget(linkMbps, percent int) int {
 	return linkMbps * percent / 100
 }
 
+// Clone возвращает глубокую копию профиля ТВ (слайсы не разделяются с оригиналом).
+func (p TVProfile) Clone() TVProfile {
+	cp := p
+	cp.Containers = cloneStrings(p.Containers)
+	cp.Audio.Transcode = cloneStrings(p.Audio.Transcode)
+	return cp
+}
+
 // DefaultTVProfile собирает профиль из конфига: значения из Sprint 0 подставляются сюда,
 // пока тестов нет — используются согласованные «ожидаемые» значения (docs/04).
 func DefaultTVProfile(cfg *Config) TVProfile {
+	snap := cfg.Snapshot()
+	if snap == nil {
+		snap = Default()
+	}
 	return TVProfile{
 		Model:       "Samsung UE49MU6100",
 		Tizen:       "3.0",
@@ -78,7 +90,7 @@ func DefaultTVProfile(cfg *Config) TVProfile {
 			HEVC: true,
 			// До теста T-6 HDR10 не подтверждён — не обещаем его клиенту.
 			HDR10:          "unknown",
-			MaxBitrateMbps: TVProfileBudget(LinkMbpsDefault, cfg.Playback.LinkBudgetPercent),
+			MaxBitrateMbps: TVProfileBudget(LinkMbpsDefault, snap.Playback.LinkBudgetPercent),
 		},
 		Audio: TVProfileAudio{
 			AAC: true, AC3: true, EAC3: true,
@@ -88,7 +100,7 @@ func DefaultTVProfile(cfg *Config) TVProfile {
 			Transcode: []string{"dts", "truehd", "flac"},
 		},
 		HLS: TVProfileHLS{
-			Preferred: "ts", SegmentSec: cfg.Playback.SegmentSec, KeyframeAligned: true,
+			Preferred: "ts", SegmentSec: snap.Playback.SegmentSec, KeyframeAligned: true,
 		},
 		Subtitles: TVProfileSubs{Mode: "overlay"},
 		Network:   TVProfileNetwork{GatewayMode: "pc", DNSMode: "pc"},

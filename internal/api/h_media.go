@@ -73,7 +73,8 @@ func (s *Server) handleFileByID(w http.ResponseWriter, r *http.Request) {
 // ходит только на наши адреса, а мотор качает куски по мере чтения.
 func (s *Server) serveTorrentFile(w http.ResponseWriter, r *http.Request, src store.MediaSource) {
 	started := time.Now()
-	connectionsLog := s.d.Cfg != nil && s.d.Cfg.Log.ConnectionsLog
+	cfg := s.d.Cfg.Snapshot()
+	connectionsLog := cfg != nil && cfg.Log.ConnectionsLog
 	if s.d.Log != nil && connectionsLog {
 		s.d.Log.Info("запрос Range к торрент-файлу",
 			"sourceId", src.ID, "hash", src.TorrentHash, "fileId", src.FileIndex,
@@ -395,7 +396,12 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			// разбор 25.10.2026).
 			// Поля сессии меняются только через Registry.Update: session здесь — снимок,
 			// и прямое присваивание ушло бы в никуда (а на живой записи дало бы гонку).
-			session = s.markPlaying(session, streamURLFile(host, s.d.Cfg.HTTP.FilesPort, sourceID, hls.AuthQuery(s.d.Cfg)))
+			cfg := s.d.Cfg.Snapshot()
+			filesPort := 0
+			if cfg != nil {
+				filesPort = cfg.HTTP.FilesPort
+			}
+			session = s.markPlaying(session, streamURLFile(host, filesPort, sourceID, hls.AuthQuery(s.d.Cfg)))
 			s.logPlaybackSession(r, session, plan, sourceID)
 			s.persistPlaybackStart(r, session, plan, sourceID)
 			writeJSON(w, http.StatusOK, PlayResponse{
@@ -456,7 +462,12 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		})
 		if plan.Mode == playback.ModeDirect {
 			// Прямая отдача файла: Range-сервер на :8002 — минимальная задержка старта.
-			session = s.markPlaying(session, streamURLFile(host, s.d.Cfg.HTTP.FilesPort, src.ID, hls.AuthQuery(s.d.Cfg)))
+			cfg := s.d.Cfg.Snapshot()
+			filesPort := 0
+			if cfg != nil {
+				filesPort = cfg.HTTP.FilesPort
+			}
+			session = s.markPlaying(session, streamURLFile(host, filesPort, src.ID, hls.AuthQuery(s.d.Cfg)))
 			s.logPlaybackSession(r, session, plan, src.ID)
 			s.persistPlaybackStart(r, session, plan, src.ID)
 			writeJSON(w, http.StatusOK, PlayResponse{

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -75,6 +76,9 @@ type Server struct {
 	requests  int64
 	errors    int64
 
+	tvMu sync.RWMutex
+	tv   config.TVProfile
+
 	// clientLog — кольцевой буфер сообщений клиента ТВ (POST /api/v1/client-log).
 	clientLog *clientLogStore
 }
@@ -84,9 +88,30 @@ func New(d *Deps) *Server {
 	if d.Started.IsZero() {
 		d.Started = time.Now().UTC()
 	}
-	s := &Server{d: d, mux: http.NewServeMux(), startedAt: d.Started, clientLog: newClientLogStore()}
+	s := &Server{
+		d:         d,
+		mux:       http.NewServeMux(),
+		startedAt: d.Started,
+		tv:        d.TV.Clone(),
+		clientLog: newClientLogStore(),
+	}
 	s.routes()
 	return s
+}
+
+func (s *Server) tvProfile() config.TVProfile {
+	s.tvMu.RLock()
+	cp := s.tv.Clone()
+	s.tvMu.RUnlock()
+	return cp
+}
+
+func (s *Server) setTVBudget(linkBudgetPercent int) config.TVProfile {
+	s.tvMu.Lock()
+	s.tv.Video.MaxBitrateMbps = config.TVProfileBudget(s.tv.MaxLinkMbps, linkBudgetPercent)
+	cp := s.tv.Clone()
+	s.tvMu.Unlock()
+	return cp
 }
 
 // routes — таблица маршрутов. Порядок и набор соответствуют docs/08.
@@ -195,24 +220,28 @@ func (s *Server) chain(h http.Handler) http.Handler {
 
 // Start поднимает три листенера.
 func (s *Server) Start() error {
-	apiAddr := net.JoinHostPort(s.d.Cfg.HTTP.Bind, strconv.Itoa(s.d.Cfg.HTTP.APIPort))
-	hlsAddr := net.JoinHostPort(s.d.Cfg.HTTP.Bind, strconv.Itoa(s.d.Cfg.HTTP.HLSPort))
-	filesAddr := net.JoinHostPort(s.d.Cfg.HTTP.Bind, strconv.Itoa(s.d.Cfg.HTTP.FilesPort))
+	cfg := s.d.Cfg.Snapshot()
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	apiAddr := net.JoinHostPort(cfg.HTTP.Bind, strconv.Itoa(cfg.HTTP.APIPort))
+	hlsAddr := net.JoinHostPort(cfg.HTTP.Bind, strconv.Itoa(cfg.HTTP.HLSPort))
+	filesAddr := net.JoinHostPort(cfg.HTTP.Bind, strconv.Itoa(cfg.HTTP.FilesPort))
 
 	apiLn, err := net.Listen("tcp", apiAddr)
 	if err != nil {
-		return fmt.Errorf("порт %d занят (%v) — проверьте: Get-NetTCPConnection -LocalPort %d", s.d.Cfg.HTTP.APIPort, err, s.d.Cfg.HTTP.APIPort)
+		return fmt.Errorf("порт %d занят (%v) — проверьте: Get-NetTCPConnection -LocalPort %d", cfg.HTTP.APIPort, err, cfg.HTTP.APIPort)
 	}
 	hlsLn, err := net.Listen("tcp", hlsAddr)
 	if err != nil {
 		_ = apiLn.Close()
-		return fmt.Errorf("порт %d занят: %w", s.d.Cfg.HTTP.HLSPort, err)
+		return fmt.Errorf("порт %d занят: %w", cfg.HTTP.HLSPort, err)
 	}
 	filesLn, err := net.Listen("tcp", filesAddr)
 	if err != nil {
 		_ = apiLn.Close()
 		_ = hlsLn.Close()
-		return fmt.Errorf("порт %d занят: %w", s.d.Cfg.HTTP.FilesPort, err)
+		return fmt.Errorf("порт %d занят: %w", cfg.HTTP.FilesPort, err)
 	}
 
 	s.apiSrv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}

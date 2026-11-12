@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"orc/internal/config"
@@ -41,11 +42,12 @@ func TestConfigPutPlaybackPartialMerge(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT: код %d (тело: %s)", rec.Code, rec.Body.String())
 	}
-	if cfg.Playback.LinkBudgetPercent != 60 {
-		t.Fatalf("linkBudgetPercent = %d", cfg.Playback.LinkBudgetPercent)
+	snap := cfg.Snapshot()
+	if snap.Playback.LinkBudgetPercent != 60 {
+		t.Fatalf("linkBudgetPercent = %d", snap.Playback.LinkBudgetPercent)
 	}
-	if cfg.Playback.PlayTimeoutSec != 20 || cfg.Playback.HLSCacheSegments != 12 || cfg.Playback.SegmentSec != 4 {
-		t.Fatalf("частичный PUT обнулил playback: %+v", cfg.Playback)
+	if snap.Playback.PlayTimeoutSec != 20 || snap.Playback.HLSCacheSegments != 12 || snap.Playback.SegmentSec != 4 {
+		t.Fatalf("частичный PUT обнулил playback: %+v", snap.Playback)
 	}
 	raw, err := os.ReadFile(cfg.Path)
 	if err != nil {
@@ -96,8 +98,9 @@ func TestConfigPutSaveErrorKeepsRuntime(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("ошибка записи: код %d, ожидался 500 (тело: %s)", rec.Code, rec.Body.String())
 	}
-	if len(cfg.Files.Roots) != 1 || cfg.Files.Roots[0] != oldRoot {
-		t.Fatalf("runtime-корни изменены, хотя запись не удалась: %v", cfg.Files.Roots)
+	snap := cfg.Snapshot()
+	if len(snap.Files.Roots) != 1 || snap.Files.Roots[0] != oldRoot {
+		t.Fatalf("runtime-корни изменены, хотя запись не удалась: %v", snap.Files.Roots)
 	}
 	if !srv.d.Files.Allowed(movie) {
 		t.Fatal("файловый сервер перестал видеть старый корень после неудачной записи")
@@ -118,7 +121,103 @@ func TestConfigPutValidatesBeforeSave(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("linkBudgetPercent=0: код %d, ожидался 400 (тело: %s)", rec.Code, rec.Body.String())
 	}
-	if cfg.Playback.LinkBudgetPercent != 70 {
-		t.Fatalf("после 400 в памяти осталось %d", cfg.Playback.LinkBudgetPercent)
+	if got := cfg.Snapshot().Playback.LinkBudgetPercent; got != 70 {
+		t.Fatalf("после 400 в памяти осталось %d", got)
 	}
+}
+
+// Конкурентные PUT /api/v1/config, SaveTVToken и чтения через полную цепочку
+// мидлварей не должны давать гонку данных на Config и TVProfile (C11, -race).
+func TestConfigPutConcurrentRace(t *testing.T) {
+	dir := t.TempDir()
+	rootA := filepath.Join(dir, "MoviesA")
+	rootB := filepath.Join(dir, "MoviesB")
+	for _, d := range []string{rootA, rootB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Default()
+	cfg.Path = filepath.Join(dir, "config", "orc.config.json")
+	if err := os.MkdirAll(filepath.Dir(cfg.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Files.Roots = []string{rootA}
+	token, err := cfg.EnsureToken()
+	if err != nil {
+		t.Fatalf("EnsureToken: %v", err)
+	}
+
+	srv := newConfigServer(t, cfg)
+	bodyABytes, _ := json.Marshal(map[string]any{
+		"files":    map[string]any{"roots": []string{rootA}},
+		"playback": map[string]any{"linkBudgetPercent": 60},
+		"log":      map[string]any{"level": "debug"},
+	})
+	bodyBBytes, _ := json.Marshal(map[string]any{
+		"files":    map[string]any{"roots": []string{rootB}},
+		"playback": map[string]any{"linkBudgetPercent": 75},
+		"log":      map[string]any{"level": "info"},
+	})
+	payloads := [2]string{string(bodyABytes), string(bodyBBytes)}
+
+	doReq := func(method, path, body string) int {
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+		} else {
+			r = httptest.NewRequest(method, path, nil)
+		}
+		r.RemoteAddr = "127.0.0.1:5000"
+		r.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.handler.ServeHTTP(rec, r)
+		return rec.Code
+	}
+
+	var wg sync.WaitGroup
+	// Писатель PUT /api/v1/config.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			if code := doReq(http.MethodPut, "/api/v1/config", payloads[i%2]); code != http.StatusOK {
+				t.Errorf("PUT /api/v1/config: код %d", code)
+				return
+			}
+		}
+	}()
+	// Фоновый писатель токена паринга ТВ.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if err := cfg.SaveTVToken("tv-token"); err != nil {
+				t.Errorf("SaveTVToken: %v", err)
+				return
+			}
+		}
+	}()
+	// Параллельные читатели конфига, профиля ТВ, метрик, схемы и health через authMW.
+	readPaths := []string{
+		"/api/v1/config",
+		"/api/v1/health",
+		"/api/v1/tv-profile",
+		"/api/v1/debug/metrics",
+		"/api/v1/meta/schema",
+	}
+	for _, p := range readPaths {
+		path := p
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				if code := doReq(http.MethodGet, path, ""); code != http.StatusOK {
+					t.Errorf("GET %s: код %d", path, code)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

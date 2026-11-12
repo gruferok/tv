@@ -111,9 +111,18 @@ func (p *Proxy) withAuth(uri string) string {
 	return uri + q
 }
 
+// cfgSnapshot потокобезопасно возвращает снимок конфига для чтения в прокси.
+func (p *Proxy) cfgSnapshot() *config.Config {
+	if p == nil || p.cfg == nil {
+		return &config.Config{}
+	}
+	return p.cfg.Snapshot()
+}
+
 // BaseURL собирает базовый адрес HLS для ТВ: http://<IP ПК>:8001/api/v1/hls/<session>/.
 func (p *Proxy) BaseURL(host string, session string) string {
-	return fmt.Sprintf("http://%s:%d/api/v1/hls/%s/", host, p.cfg.HTTP.HLSPort, url.PathEscape(session))
+	cfg := p.cfgSnapshot()
+	return fmt.Sprintf("http://%s:%d/api/v1/hls/%s/", host, cfg.HTTP.HLSPort, url.PathEscape(session))
 }
 
 // sessionDir — каталог кэша сессии. Отказывает всему, что не является одним
@@ -157,6 +166,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	if src.Path == "" {
 		return errors.New("hls: не задан файл для конвертации")
 	}
+	cfg := p.cfgSnapshot()
 	args := p.ffmpegArgs(s, src, dir)
 	if p.lg != nil {
 		p.lg.Info("запускаю ffmpeg для HLS", "session", s.ID, "mode", s.Mode)
@@ -170,7 +180,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 		p.mu.Unlock()
 		return ErrSessionRunning
 	}
-	if max := p.cfg.FFmpeg.MaxConcurrent; max > 0 && p.runningLocked() >= max {
+	if max := cfg.FFmpeg.MaxConcurrent; max > 0 && p.runningLocked() >= max {
 		p.mu.Unlock()
 		return ErrTooManyStreams
 	}
@@ -179,10 +189,10 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 
 	proc, err := p.sup.Start(ctx, execx.Cmd{
 		Name:    "ffmpeg-" + s.ID,
-		Path:    p.cfg.Resolve(p.cfg.FFmpeg.Path),
+		Path:    cfg.Resolve(cfg.FFmpeg.Path),
 		Args:    args,
-		Dir:     p.cfg.BaseDir(),
-		LogPath: filepath.Join(p.cfg.Resolve(p.cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
+		Dir:     cfg.BaseDir(),
+		LogPath: filepath.Join(cfg.Resolve(cfg.Log.Dir), "ffmpeg-"+s.ID+".log"),
 	})
 	if err != nil {
 		p.mu.Lock()
@@ -197,7 +207,7 @@ func (p *Proxy) Start(ctx context.Context, s *playback.Session, src LocalSource)
 	p.mu.Unlock()
 	go p.watchProc(s.ID, proc)
 	// Ждём первых двух сегментов: до этого сессия не «прогрета» (docs/06 §6, п. 6).
-	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
+	if err := p.waitSegments(ctx, s.ID, 2, time.Duration(cfg.Playback.PlayTimeoutSec)*time.Second); err != nil {
 		// Неуспешный старт не должен оставлять работающий процесс и запись в картах.
 		p.stopProc(s.ID, proc)
 		return err
@@ -302,8 +312,9 @@ func (p *Proxy) MasterPlaylist(ctx context.Context, s *playback.Session) ([]byte
 		return p.rewritePlaylist(ctx, raw, s, ""), nil
 	}
 	// Локальный файл: ffmpeg пишет master.m3u8 прямо в кэш сессии.
+	cfg := p.cfgSnapshot()
 	path := filepath.Join(p.cacheDir, s.ID, "master.m3u8")
-	b, err := p.waitFile(ctx, path, time.Duration(p.cfg.Playback.PlayTimeoutSec)*time.Second)
+	b, err := p.waitFile(ctx, path, time.Duration(cfg.Playback.PlayTimeoutSec)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -769,7 +780,8 @@ type LocalSource struct {
 // Важно: `-force_key_frames` имеет смысл ТОЛЬКО при перекодировании — при `-c copy`
 // флаги игнорируются, и границы сегментов берутся по существующим keyframe.
 func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []string {
-	seg := p.cfg.Playback.SegmentSec
+	cfg := p.cfgSnapshot()
+	seg := cfg.Playback.SegmentSec
 	args := []string{"-hide_banner", "-loglevel", "warning", "-y"}
 	if src.StartSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(src.StartSec, 'f', 3, 64))
@@ -813,7 +825,7 @@ func (p *Proxy) ffmpegArgs(s *playback.Session, src LocalSource, dir string) []s
 	// раньше параметр не использовался, жил EVENT-плейлист, и кэш рос без границы.
 	// Сегменты старше окна удаляет сам ffmpeg; плейлист скользящий (MEDIA-SEQUENCE
 	// растёт), поэтому ссылок на удалённые файлы в нём нет.
-	cacheSegments := p.cfg.Playback.HLSCacheSegments
+	cacheSegments := cfg.Playback.HLSCacheSegments
 	if cacheSegments <= 0 {
 		cacheSegments = 12
 	}
@@ -867,9 +879,10 @@ func (p *Proxy) qualityArgs() []string {
 }
 
 func (p *Proxy) videoCodec() string {
-	switch strings.ToLower(p.cfg.FFmpeg.H264Encoder) {
+	cfg := p.cfgSnapshot()
+	switch strings.ToLower(cfg.FFmpeg.H264Encoder) {
 	case "libx264", "h264_qsv", "h264_nvenc":
-		return p.cfg.FFmpeg.H264Encoder
+		return cfg.FFmpeg.H264Encoder
 	default:
 		// auto: аппаратный энкодер выбирается только когда он реально есть (Sprint 2, T-3).
 		return "libx264"
