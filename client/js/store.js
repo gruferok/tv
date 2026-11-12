@@ -197,7 +197,9 @@
       var nextUrl = typeof url === 'string' ? normalizeServer(url) : s.url;
       var nextToken = typeof token === 'string' ? token : s.token;
       var build = buildServer();
-      return writeJSON(KEYS.SERVER, { url: nextUrl, token: nextToken, buildHost: build.host });
+      var saved = writeJSON(KEYS.SERVER, { url: nextUrl, token: nextToken, buildHost: build.host });
+      if (ORC.api) { ORC.api.authFailed = false; }
+      return saved;
     },
 
     isConfigured: function () {

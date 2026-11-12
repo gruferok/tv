@@ -60,6 +60,7 @@ jobs:
           node client/tools/test-web-app.js
           node client/tools/test-view-lifecycle.js
           node client/tools/test-boot.js
+          node client/tools/test-ui-error-report.js
           node client/tools/test-focus-move.js
           node client/tools/test-player-diagnostics.js
           node client/tools/test-player-lifecycle.js

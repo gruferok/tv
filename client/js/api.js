@@ -45,6 +45,13 @@
     return status === 0;
   }
 
+  /* Публичные маршруты идут мимо проверки Bearer-токена в authMW (docs/08 §1.1):
+     их 2xx-ответ НЕ доказывает валидность токена и не должен сбрасывать authFailed. */
+  function isPublicAuthFreePath(path) {
+    var clean = String(path || '').split('?')[0];
+    return clean === '/api/v1/health' || clean === '/api/v1/client-log';
+  }
+
   function doRequest(opts, attempt) {
     return new Promise(function (resolve, reject) {
       /* settled: onreadystatechange(4, status 0) и onerror у одного сбоя сети
@@ -95,6 +102,9 @@
           return;
         }
         if (xhr.status >= 200 && xhr.status < 300) {
+          if (!isPublicAuthFreePath(opts.path)) {
+            ORC.api.authFailed = false;
+          }
           if (xhr.status === 204) { ok(null); return; }
           ok(parseBody(xhr));
           return;
@@ -336,6 +346,37 @@
     }
     return out;
   }
+
+  /* Смена адреса или токена сервера делает прежний отказ 401 неактуальным (C18),
+     даже если запрос с новым токеном ещё не ушёл или в пути. */
+  var authFailedFlag = false;
+  var authFailedCreds = '';
+
+  function currentCreds() {
+    try {
+      var s = (ORC.store && ORC.store.server) ? ORC.store.server() : null;
+      if (!s) { return ''; }
+      return String(s.url || '') + '|' + String(s.token || '');
+    } catch (e) {
+      return '';
+    }
+  }
+
+  Object.defineProperty(api, 'authFailed', {
+    enumerable: true,
+    configurable: true,
+    get: function () {
+      if (authFailedFlag && authFailedCreds && currentCreds() !== authFailedCreds) {
+        authFailedFlag = false;
+        authFailedCreds = '';
+      }
+      return authFailedFlag;
+    },
+    set: function (v) {
+      authFailedFlag = !!v;
+      authFailedCreds = authFailedFlag ? currentCreds() : '';
+    }
+  });
 
   ORC.api = api;
   /* Сокращение для экранов: ORC.err(e) — человеческий текст ошибки. */

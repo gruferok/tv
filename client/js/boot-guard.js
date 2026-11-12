@@ -29,10 +29,20 @@
   /* Сколько ждём ответа сервера на отчёт. Отчёт — best effort: он не имеет права
      задерживать показ экрана или висеть в очереди WebView. */
   var REPORT_MS = 5000;
-  var REPORT_LIMIT = 40;         /* всего отчётов за запуск */
-  var REPORT_STAGE_LIMIT = 5;    /* и не больше пяти на одну стадию */
+  var REPORT_LIMIT = 40;         /* всего загрузочных отчётов за запуск */
+  var REPORT_STAGE_LIMIT = 5;    /* и не больше пяти на одну загрузочную стадию */
+  /* Рантайм-стадии живут часами во время просмотра и навигации: пожизненный
+     потолок 5 ослеплял диагностику после шестой ошибки за вечер. Для них —
+     дедупликация одинаковых событий окном 60 с и скользящая квота 15/мин. */
+  var RUNTIME_STAGES = { view: true, keys: true, tvlink: true, player: true };
+  var DEDUP_WINDOW_MS = 60000;
+  var DEDUP_MAX_KEYS = 64;
+  var RUNTIME_WINDOW_LIMIT = 15;
   var reported = 0;
   var stageCounts = {};
+  var dedupEntries = {};
+  var dedupOrder = [];
+  var runtimeSentAt = [];
   var SERVER_KEY = 'orc.server';   /* тот же ключ, что в js/store.js */
   var log = [];
   var state = 'loading';      /* loading | ready | failed */
@@ -127,26 +137,144 @@
     return buildServerInfo();
   }
 
+  function nowMs() {
+    var D = (window && window.Date) ? window.Date : Date;
+    return D.now ? D.now() : new D().getTime();
+  }
+
+  function isRuntimeStage(key) {
+    return !!(RUNTIME_STAGES[key] || key.indexOf('player-') === 0);
+  }
+
+  function parseRuntimeArgs(stage, arg1, arg2, arg3, argCount) {
+    var code = '';
+    var where = '';
+    var msg = '';
+    var detailText = '';
+    var detailObj = null;
+    if (argCount >= 4) {
+      code = String(arg1 === undefined || arg1 === null ? '' : arg1);
+      msg = String(arg2 === undefined || arg2 === null ? '' : arg2);
+      if (arg3 && typeof arg3 === 'object') {
+        detailObj = arg3;
+        where = String(arg3.where || '');
+        try { detailText = JSON.stringify(arg3); } catch (e0) { detailText = String(arg3); }
+      } else {
+        detailText = String(arg3 === undefined || arg3 === null ? '' : arg3);
+        where = detailText.substring(0, 120);
+      }
+    } else {
+      msg = String(arg1 === undefined || arg1 === null ? '' : arg1);
+      if (arg2 && typeof arg2 === 'object') {
+        detailObj = arg2;
+        code = String(arg2.code || '');
+        where = String(arg2.where || '');
+        try { detailText = JSON.stringify(arg2); } catch (e1) { detailText = String(arg2); }
+      } else {
+        detailText = String(arg2 === undefined || arg2 === null ? '' : arg2);
+        if (detailText.charAt(0) === '{') {
+          try {
+            var parsed = JSON.parse(detailText);
+            if (parsed && typeof parsed === 'object') {
+              detailObj = parsed;
+              code = String(parsed.code || '');
+              where = String(parsed.where || '');
+            }
+          } catch (e2) { /* обычный текст */ }
+        }
+        if (!where && !detailObj) { where = detailText.substring(0, 120); }
+      }
+    }
+    return {
+      key: String(stage || '') + '|' + code + '|' + where + '|' + msg,
+      message: msg,
+      detailText: detailText,
+      detailObj: detailObj
+    };
+  }
+
+  function attachSuppressedCount(parsed, suppressed) {
+    if (!(suppressed > 0)) { return parsed.detailText; }
+    if (parsed.detailObj && typeof parsed.detailObj === 'object') {
+      var copy = {};
+      var k;
+      for (k in parsed.detailObj) {
+        if (Object.prototype.hasOwnProperty.call(parsed.detailObj, k)) {
+          copy[k] = parsed.detailObj[k];
+        }
+      }
+      copy.suppressedRepeats = suppressed;
+      try { return JSON.stringify(copy); } catch (e) { /* fallback ниже */ }
+    }
+    return parsed.detailText
+      ? (parsed.detailText + ' (подавлено повторов: ' + suppressed + ')')
+      : ('подавлено повторов: ' + suppressed);
+  }
+
   /* report() — отправить состояние клиента на ПК (POST /api/v1/client-log).
      Зачем: у телевизора нет консоли, и любая ошибка старта умирала на ТВ. Теперь
      причина приезжает в журнал orc и в панель, и её видно с ПК (docs/08 §8.2).
-     Отчёт одноразовый на стадию и никогда не бросает исключений. */
+     Загрузочные стадии ограничены жёсткими порогами (5 на стадию, 40 за запуск);
+     рантайм-стадии дедуплицируются окном 60 с со скользящей квотой 15/мин. */
   function report(stage, message, detail) {
-    if (reported >= REPORT_LIMIT) { return; }
     var key = String(stage || 'boot');
-    stageCounts[key] = (stageCounts[key] || 0) + 1;
-    if (stageCounts[key] > REPORT_STAGE_LIMIT) { return; }
+    var runtime = isRuntimeStage(key);
+    var parsed = parseRuntimeArgs(key, message, detail, arguments[3], arguments.length);
+    var suppressedRepeats = 0;
+    var now = nowMs();
+
+    if (!runtime) {
+      if (reported >= REPORT_LIMIT) { return; }
+      if ((stageCounts[key] || 0) >= REPORT_STAGE_LIMIT) { return; }
+    } else {
+      var entry = dedupEntries[parsed.key];
+      if (entry && (now - entry.lastSentAt) < DEDUP_WINDOW_MS) {
+        entry.suppressed += 1;
+        return;
+      }
+      while (runtimeSentAt.length && (now - runtimeSentAt[0]) >= DEDUP_WINDOW_MS) {
+        runtimeSentAt.shift();
+      }
+      if (runtimeSentAt.length >= RUNTIME_WINDOW_LIMIT) {
+        if (entry) { entry.suppressed += 1; }
+        return;
+      }
+    }
+
     var srv = serverInfo();
     if (!srv || !window.XMLHttpRequest) { return; }
-    var text = String(detail === undefined || detail === null ? '' : detail);
+
+    if (!runtime) {
+      stageCounts[key] = (stageCounts[key] || 0) + 1;
+    } else {
+      var existing = dedupEntries[parsed.key];
+      if (existing) {
+        suppressedRepeats = existing.suppressed;
+        existing.lastSentAt = now;
+        existing.suppressed = 0;
+      } else {
+        if (dedupOrder.length >= DEDUP_MAX_KEYS) {
+          var evicted = dedupOrder.shift();
+          delete dedupEntries[evicted];
+        }
+        dedupOrder.push(parsed.key);
+        dedupEntries[parsed.key] = { lastSentAt: now, suppressed: 0 };
+      }
+      runtimeSentAt.push(now);
+    }
+
+    var text = attachSuppressedCount(parsed, suppressedRepeats);
     var payload = {
       stage: String(stage || ''),
-      message: String(message || '').substring(0, 500),
-      detail: text.substring(0, 4000),
+      message: String(parsed.message || '').substring(0, 500),
+      detail: String(text || '').substring(0, 4000),
       version: String((window.ORC && window.ORC.clientVersion) || ''),
       state: state,
       env: env().substring(0, 600)
     };
+    if (suppressedRepeats > 0) {
+      payload.suppressedRepeats = suppressedRepeats;
+    }
     try {
       var xhr = new window.XMLHttpRequest();
       xhr.open('POST', srv.url + '/api/v1/client-log', true);
@@ -154,7 +282,7 @@
       if (srv.token) { xhr.setRequestHeader('Authorization', 'Bearer ' + srv.token); }
       xhr.timeout = REPORT_MS;
       xhr.send(JSON.stringify(payload));
-      reported += 1;
+      if (!runtime) { reported += 1; }
     } catch (e3) {
       /* Журнал не должен мешать показу причины на экране. */
     }
