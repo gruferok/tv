@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -175,21 +176,30 @@ func main() {
 	}
 
 	// 10. Домохозяйство: закрываем сессии без heartbeat, чистим кэш HLS.
-	go housekeeping(ctx, registry, hlsProxy, st, lg)
+	var bgWG sync.WaitGroup
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		housekeeping(ctx, registry, hlsProxy, st, lg)
+	}()
 
 	// 11. Ожидание сигнала и корректное выключение.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
+	signal.Stop(sig)
 	lg.Info("останавливаюсь по сигналу")
+
+	cancel()
+	bgWG.Wait()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 	srv.Shutdown(shutdownCtx)
+	finalizeSessions(shutdownCtx, registry.Drain(), hlsProxy, st, lg)
 	hlsProxy.StopAll()
 	sup.StopAll(3 * time.Second)
-	// Небольшая пауза, чтобы фоновые записи в БД успели завершиться.
-	time.Sleep(300 * time.Millisecond)
+	jobMgr.Stop()
 }
 
 // housekeeping — периодические фоновые действия orc.
@@ -204,16 +214,7 @@ func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Pro
 			return
 		case <-sessionTick.C:
 			// 30 с без heartbeat — сессия мертва (телевизор выключили, сеть пропала).
-			for _, id := range reg.Reap(30 * time.Second) {
-				hlsProxy.Stop(id)
-				// Запись прогресса должна быть закрыта: иначе она навсегда
-				// остаётся «идущей» и портит историю (ревью 2026-10-29, C10).
-				if st != nil {
-					if err := st.Playback.Finish(context.WithoutCancel(ctx), id, 0, 0); err != nil {
-						lg.Warn("не удалось закрыть сессию прогресса", "session", id, "err", err.Error())
-					}
-				}
-			}
+			reapExpiredSessions(context.WithoutCancel(ctx), 30*time.Second, reg, hlsProxy, st, lg)
 		case <-cleanTick.C:
 			if n, err := hlsProxy.CleanupCache(14 * 24 * time.Hour); err != nil {
 				lg.Warn("не удалось почистить кэш HLS", "err", err.Error())
@@ -228,6 +229,30 @@ func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Pro
 				} else if n > 0 {
 					lg.Info("удалены устаревшие записи прогресса", "removed", n)
 				}
+			}
+		}
+	}
+}
+
+func reapExpiredSessions(ctx context.Context, ttl time.Duration, reg *playback.Registry, hlsProxy *hls.Proxy, st *store.Store, lg *log.Logger) int {
+	if reg == nil {
+		return 0
+	}
+	expired := reg.ReapExpired(ttl)
+	finalizeSessions(ctx, expired, hlsProxy, st, lg)
+	return len(expired)
+}
+
+func finalizeSessions(ctx context.Context, sessions []playback.Session, hlsProxy *hls.Proxy, st *store.Store, lg *log.Logger) {
+	for _, s := range sessions {
+		if hlsProxy != nil {
+			hlsProxy.Stop(s.ID)
+		}
+		// Закрываем запись в БД с последней известной позицией и дропами из реестра:
+		// иначе ended_at остаётся пустым (или позиция теряется при отвале ТВ без /stop).
+		if st != nil {
+			if err := st.Playback.Finish(ctx, s.ID, s.PositionSec, s.Dropped); err != nil && lg != nil {
+				lg.Warn("не удалось закрыть сессию прогресса", "session", s.ID, "err", err.Error())
 			}
 		}
 	}

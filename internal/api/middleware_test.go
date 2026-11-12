@@ -2,7 +2,10 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"orc/internal/config"
 )
 
 // TestIsMediaPath — токен в query разрешён только там, где заголовок
@@ -73,7 +76,48 @@ func TestBearer(t *testing.T) {
 		t.Fatalf("заголовок не имеет приоритета: %q", got)
 	}
 	// Пустой заголовок без query.
-	if got := bearer(mk(http.MethodGet, "http://x/api/v1/art/x.jpg", "")); got != "" {
+	if got := bearer(mk(http.MethodGet, "http://127.0.0.1/api/v1/art/x.jpg", "")); got != "" {
 		t.Fatalf("ожидался пустой токен, получено %q", got)
+	}
+}
+
+func TestStatusRecorderUnwrapAndLoopbackXFF(t *testing.T) {
+	inner := httptest.NewRecorder()
+	rec := &statusRecorder{ResponseWriter: inner, status: http.StatusOK}
+	if rec.Unwrap() != inner {
+		t.Fatal("statusRecorder.Unwrap() должен возвращать исходный ResponseWriter")
+	}
+
+	cfg := config.Default()
+	cfg.Auth.AllowLanOnly = true
+	srv := New(&Deps{Cfg: cfg})
+
+	cases := []struct {
+		name   string
+		remote string
+		xff    string
+		xri    string
+		want   bool
+	}{
+		{"прямой loopback", "127.0.0.1:50000", "", "", true},
+		{"loopback прокси из LAN", "127.0.0.1:50000", "192.168.1.60, 127.0.0.1", "", true},
+		{"loopback прокси с внешним XFF", "127.0.0.1:50000", "203.0.113.7", "", false},
+		{"loopback прокси со смешанным XFF", "127.0.0.1:50000", "192.168.1.60, 203.0.113.7", "", false},
+		{"loopback прокси с внешним X-Real-IP", "[::1]:50000", "", "203.0.113.7", false},
+		{"внешний клиент с поддельным LAN XFF", "203.0.113.7:50000", "192.168.1.60", "", false},
+		{"LAN-клиент с произвольным XFF (не доверяем XFF вне loopback)", "192.168.1.60:50000", "203.0.113.7", "", true},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		req.RemoteAddr = tc.remote
+		if tc.xff != "" {
+			req.Header.Set("X-Forwarded-For", tc.xff)
+		}
+		if tc.xri != "" {
+			req.Header.Set("X-Real-IP", tc.xri)
+		}
+		if got := srv.clientAllowed(req); got != tc.want {
+			t.Errorf("%s: clientAllowed=%v, ожидалось %v", tc.name, got, tc.want)
+		}
 	}
 }

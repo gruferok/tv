@@ -172,7 +172,7 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	defer runtimeCfg.End()
 
 	cfg := runtimeCfg.Snapshot()
-	changedFiles, changedPlayback, changedTV := false, false, false
+	changedFiles, changedPlayback, changedTV, changedLog := false, false, false, false
 	if req.Files != nil {
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
 		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
@@ -214,6 +214,7 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 			merged.KeepDays = cfg.Log.KeepDays
 		}
 		cfg.Log = merged
+		changedLog = true
 	}
 	if req.TV != nil {
 		if req.TV.HDR10 != nil {
@@ -263,6 +264,9 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.d.Log != nil {
+		if changedLog {
+			s.d.Log.SetLevel(cfg.Log.Level)
+		}
 		s.d.Log.Info("конфиг обновлён через API",
 			"files.roots", cfg.Files.Roots, "budgetMbps", budgetMbps)
 	}

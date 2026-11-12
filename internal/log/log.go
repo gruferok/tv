@@ -47,6 +47,7 @@ type Logger struct {
 	// mu: Lock — смена файла/очистка/кольцо, RLock — запись в текущий sink.
 	// Так ротация не закроет файл под пишущей горутиной.
 	mu          sync.RWMutex
+	level       slog.LevelVar
 	ring        []Entry
 	file        *os.File
 	fileHandler slog.Handler
@@ -70,8 +71,9 @@ func New(opts Options) (*Logger, error) {
 		return nil, err
 	}
 	l := &Logger{ring: make([]Entry, 0, ringSize), dir: opts.Dir, keep: opts.KeepDays, opts: opts, now: time.Now}
+	l.level.Set(parseLevel(opts.Level))
 	if opts.ToStderr {
-		l.errHandler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: parseLevel(opts.Level)})
+		l.errHandler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: &l.level})
 	}
 	if err := l.rotate(l.now()); err != nil {
 		return nil, err
@@ -99,7 +101,7 @@ func (l *Logger) rotate(now time.Time) error {
 		_ = l.file.Close()
 	}
 	l.file, l.day = f, day
-	l.fileHandler = slog.NewJSONHandler(f, &slog.HandlerOptions{Level: parseLevel(l.opts.Level)})
+	l.fileHandler = slog.NewJSONHandler(f, &slog.HandlerOptions{Level: &l.level})
 	return nil
 }
 
@@ -136,6 +138,17 @@ func parseLevel(s string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// SetLevel потокобезопасно меняет уровень живого логгера (кольца, файла и stderr).
+func (l *Logger) SetLevel(level string) {
+	if l == nil {
+		return
+	}
+	l.level.Set(parseLevel(level))
+	l.mu.Lock()
+	l.opts.Level = level
+	l.mu.Unlock()
 }
 
 // Recent возвращает последние n записей (свежие — в конце).
@@ -212,7 +225,7 @@ type teeHandler struct {
 }
 
 func (h *teeHandler) Enabled(_ context.Context, lv slog.Level) bool {
-	return lv >= parseLevel(h.ring.opts.Level)
+	return lv >= h.ring.level.Level()
 }
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {

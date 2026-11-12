@@ -108,10 +108,36 @@ func (s *Server) clientAllowed(r *http.Request) bool {
 		return true // unix-сокет/тесты
 	}
 	ip := net.ParseIP(host)
-	if ip == nil {
+	if !isLANIP(ip) {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	// Если запрос пришёл через локальный reverse-proxy на самом ПК (127.0.0.1 / ::1)
+	// и несёт X-Forwarded-For / X-Real-IP, проверяем, что все адреса цепочки тоже
+	// принадлежат LAN/loopback — иначе прокси открывал бы allowLanOnly наружу.
+	// При не-loopback RemoteAddr заголовкам X-Forwarded-For не доверяем вовсе (C02).
+	if ip.IsLoopback() {
+		for _, xff := range r.Header.Values("X-Forwarded-For") {
+			for _, part := range strings.Split(xff, ",") {
+				cand := strings.TrimSpace(part)
+				if cand == "" {
+					continue
+				}
+				if !isLANIP(net.ParseIP(cand)) {
+					return false
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if !isLANIP(net.ParseIP(xri)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLANIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
 func remoteHost(r *http.Request) string {
@@ -183,6 +209,10 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 // recoverMW не даёт панике обработчика уронить orc (ТВ получит 500 INTERNAL, служба выживет).

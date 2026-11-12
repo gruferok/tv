@@ -29,6 +29,9 @@ const (
 	// clientLogPerMin — сколько сообщений принимаем с одного адреса в минуту.
 	// Защита от «клиент в цикле перезапускается» и от чужого спама в журнал.
 	clientLogPerMin = 30
+	// clientLogMaxIPs — верхний потолок уникальных адресов в карте лимитера,
+	// чтобы при переборе IP карта rates не росла бесконечно.
+	clientLogMaxIPs = 256
 	// clientLogDetail — сколько символов текста причины храним.
 	clientLogDetail = 4000
 )
@@ -65,8 +68,26 @@ func (s *clientLogStore) add(e ClientLogEntryDTO) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for ip, rt := range s.rates {
+		if rt == nil || now.Sub(rt.window) >= time.Minute {
+			delete(s.rates, ip)
+		}
+	}
 	rate := s.rates[e.Client]
-	if rate == nil || now.Sub(rate.window) >= time.Minute {
+	if rate == nil {
+		if len(s.rates) >= clientLogMaxIPs {
+			var oldestIP string
+			var oldestAt time.Time
+			for ip, rt := range s.rates {
+				if oldestIP == "" || rt.window.Before(oldestAt) {
+					oldestIP = ip
+					oldestAt = rt.window
+				}
+			}
+			if oldestIP != "" {
+				delete(s.rates, oldestIP)
+			}
+		}
 		rate = &clientLogRate{window: now}
 		s.rates[e.Client] = rate
 	}

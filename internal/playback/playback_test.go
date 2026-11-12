@@ -373,3 +373,30 @@ func TestRegistryNewReturnsSnapshot(t *testing.T) {
 		t.Fatalf("New вернул не снимок: %+v", got)
 	}
 }
+
+func TestRegistryReapExpiredPreservesPositionAndDrain(t *testing.T) {
+	reg := NewRegistry(nil)
+	sOld := reg.New(Session{ID: "s_1111aaaa", PositionSec: 742.5, Dropped: 9})
+	sLive := reg.New(Session{ID: "s_2222bbbb", PositionSec: 120.0, Dropped: 1})
+
+	// Состариваем только первую сессию.
+	reg.mu.Lock()
+	reg.sessions[sOld.ID].LastSeen = time.Now().UTC().Add(-2 * time.Minute)
+	reg.mu.Unlock()
+
+	expired := reg.ReapExpired(30 * time.Second)
+	if len(expired) != 1 || expired[0].ID != sOld.ID || expired[0].PositionSec != 742.5 || expired[0].Dropped != 9 {
+		t.Fatalf("ReapExpired вернул %+v, ожидалась %s с pos=742.5 dropped=9", expired, sOld.ID)
+	}
+	if _, ok := reg.Get(sOld.ID); ok {
+		t.Fatal("вычищенная сессия осталась в реестре")
+	}
+
+	drained := reg.Drain()
+	if len(drained) != 1 || drained[0].ID != sLive.ID || drained[0].PositionSec != 120.0 {
+		t.Fatalf("Drain вернул %+v, ожидалась живая сессия %s", drained, sLive.ID)
+	}
+	if len(reg.List()) != 0 {
+		t.Fatal("после Drain реестр должен быть пуст")
+	}
+}

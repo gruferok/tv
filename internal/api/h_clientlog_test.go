@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -67,5 +69,38 @@ func TestCutTextKeepsValidUTF8(t *testing.T) {
 		if got := cutText(long, n); !utf8.ValidString(got) {
 			t.Fatalf("cutText(n=%d) = % x — битый UTF-8", n, got)
 		}
+	}
+}
+
+func TestClientLogStoreEvictsExpiredAndCapsIPs(t *testing.T) {
+	st := newClientLogStore()
+	t0 := time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < clientLogMaxIPs+60; i++ {
+		st.add(ClientLogEntryDTO{
+			Time:    t0.Add(time.Duration(i) * time.Millisecond),
+			Stage:   "boot",
+			Message: "msg",
+			Client:  fmt.Sprintf("10.10.%d.%d", i/256, i%256),
+		})
+	}
+	st.mu.Lock()
+	capped := len(st.rates)
+	st.mu.Unlock()
+	if capped != clientLogMaxIPs {
+		t.Fatalf("размер карты rates = %d, ожидался потолок %d", capped, clientLogMaxIPs)
+	}
+
+	// Спустя 2 минуты все прежние окна протухли и должны очиститься при следующей записи.
+	st.add(ClientLogEntryDTO{
+		Time:    t0.Add(2 * time.Minute),
+		Stage:   "boot",
+		Message: "fresh",
+		Client:  "192.168.1.60",
+	})
+	st.mu.Lock()
+	afterPurge := len(st.rates)
+	st.mu.Unlock()
+	if afterPurge != 1 {
+		t.Fatalf("после истечения минутного окна в rates осталось %d записей вместо 1", afterPurge)
 	}
 }

@@ -77,7 +77,18 @@ func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
 			Message: "торрент-мотор не сконфигурирован"})
 		return
 	}
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
+	const maxTorrentBytes = 8 << 20
+	const maxMultipartOverhead = 64 << 10
+	// Жёстко ограничиваем всё тело запроса ДО ParseMultipartForm, чтобы многогигабайтный
+	// поток не проливался во временный файл на диск (#28).
+	r.Body = http.MaxBytesReader(w, r.Body, maxTorrentBytes+maxMultipartOverhead)
+	if err := r.ParseMultipartForm(maxTorrentBytes); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			s.writeError(w, r, &apiError{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest,
+				Message: "файл .torrent больше 8 МБ — такой торрент не поддерживается"})
+			return
+		}
 		s.writeError(w, r, errBadRequest("не удалось разобрать multipart: %v", err))
 		return
 	}
@@ -93,12 +104,18 @@ func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Читаем с запасом +1 байт: так видно, что файл больше лимита, и вместо
 	// молчаливого обрезания (битый .torrent) отдаём 413 (ревью 10, п.3.5).
-	data, err := io.ReadAll(io.LimitReader(file, (8<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(file, maxTorrentBytes+1))
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			s.writeError(w, r, &apiError{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest,
+				Message: "файл .torrent больше 8 МБ — такой торрент не поддерживается"})
+			return
+		}
 		s.writeError(w, r, errInternal(err))
 		return
 	}
-	if len(data) > 8<<20 {
+	if len(data) > maxTorrentBytes {
 		s.writeError(w, r, &apiError{Status: http.StatusRequestEntityTooLarge, Code: CodeBadRequest,
 			Message: "файл .torrent больше 8 МБ — такой торрент не поддерживается"})
 		return
@@ -122,7 +139,9 @@ func (s *Server) handleTorrentUpload(w http.ResponseWriter, r *http.Request) {
 
 // handleFavoritesGet — GET /api/v1/favorites: избранное (хранится в setting как JSON-массив).
 func (s *Server) handleFavoritesGet(w http.ResponseWriter, r *http.Request) {
+	s.favMu.Lock()
 	raw, ok, err := s.d.Store.Settings.Get(r.Context(), "favorites")
+	s.favMu.Unlock()
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -158,6 +177,8 @@ func (s *Server) handleFavoritesSet(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, errBadRequest("нужно поле mediaId"))
 		return
 	}
+	s.favMu.Lock()
+	defer s.favMu.Unlock()
 	list, err := s.favorites(r)
 	if err != nil {
 		s.writeError(w, r, err)

@@ -627,20 +627,45 @@ func (r *Registry) List() []Session {
 	return out
 }
 
-// Reap закрывает сессии без heartbeat дольше ttl (30 с, docs/06 §6).
-func (r *Registry) Reap(ttl time.Duration) []string {
+// ReapExpired закрывает сессии без heartbeat дольше ttl (30 с, docs/06 §6) и
+// возвращает снимки закрытых сессий с их последними PositionSec и Dropped,
+// чтобы вызывающий мог корректно финализировать записи в БД (#16).
+func (r *Registry) ReapExpired(ttl time.Duration) []Session {
 	cut := time.Now().UTC().Add(-ttl)
-	var closed []string
+	var closed []Session
 	r.mu.Lock()
 	for id, s := range r.sessions {
 		if s.LastSeen.Before(cut) {
-			closed = append(closed, id)
+			closed = append(closed, *s)
 			delete(r.sessions, id)
 		}
 	}
 	r.mu.Unlock()
 	if len(closed) > 0 && r.lg != nil {
 		r.lg.Info("сессии закрыты по таймауту heartbeat", "count", len(closed))
+	}
+	return closed
+}
+
+// Drain атомарно забирает и удаляет все оставшиеся активные сессии (используется
+// при штатной остановке сервера, чтобы закрыть их записи в таблице playback).
+func (r *Registry) Drain() []Session {
+	r.mu.Lock()
+	out := make([]Session, 0, len(r.sessions))
+	for id, s := range r.sessions {
+		out = append(out, *s)
+		delete(r.sessions, id)
+	}
+	r.mu.Unlock()
+	return out
+}
+
+// Reap закрывает сессии без heartbeat дольше ttl (30 с, docs/06 §6).
+func (r *Registry) Reap(ttl time.Duration) []string {
+	expired := r.ReapExpired(ttl)
+	closed := make([]string, len(expired))
+	for i := range expired {
+		closed[i] = expired[i].ID
 	}
 	return closed
 }

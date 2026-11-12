@@ -79,6 +79,10 @@ type Server struct {
 	tvMu sync.RWMutex
 	tv   config.TVProfile
 
+	// favMu сериализует цикл read → modify → Set("favorites"), чтобы параллельные
+	// POST /api/v1/favorites не затирали элементы друг друга (#27).
+	favMu sync.Mutex
+
 	// clientLog — кольцевой буфер сообщений клиента ТВ (POST /api/v1/client-log).
 	clientLog *clientLogStore
 }
