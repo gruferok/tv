@@ -112,7 +112,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	playReq := httptest.NewRequest(http.MethodPost, "/api/v1/play", bytes.NewReader(playBody))
 	playReq.Host = "127.0.0.1:8000"
 	playRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(playRec, playReq)
+	srv.handler.ServeHTTP(playRec, playReq)
 	if playRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/v1/play status=%d body=%s", playRec.Code, playRec.Body.String())
 	}
@@ -139,7 +139,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	// 2. GET /api/v1/subs/{session}/ru.vtt -> 200 text/vtt; charset=utf-8.
 	getVTT := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/ru.vtt", nil)
 	vttRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(vttRec, getVTT)
+	srv.handler.ServeHTTP(vttRec, getVTT)
 	if vttRec.Code != http.StatusOK {
 		t.Fatalf("GET ru.vtt status=%d body=%s", vttRec.Code, vttRec.Body.String())
 	}
@@ -154,7 +154,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	for _, alias := range []string{"ru", "rus"} {
 		reqAlias := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/"+alias, nil)
 		recAlias := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(recAlias, reqAlias)
+		srv.handler.ServeHTTP(recAlias, reqAlias)
 		if recAlias.Code != http.StatusOK {
 			t.Fatalf("GET /%s status=%d", alias, recAlias.Code)
 		}
@@ -164,7 +164,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	rangeReq := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/ru.vtt", nil)
 	rangeReq.Header.Set("Range", "bytes=0-5")
 	rangeRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rangeRec, rangeReq)
+	srv.handler.ServeHTTP(rangeRec, rangeReq)
 	if rangeRec.Code != http.StatusPartialContent {
 		t.Fatalf("Range GET status=%d, expected 206", rangeRec.Code)
 	}
@@ -175,7 +175,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	// 4. Оконная выборка ?from=600&to=1200 оставляет только вторую реплику (670.5 с).
 	winReq := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/ru.vtt?from=600&to=1200", nil)
 	winRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(winRec, winReq)
+	srv.handler.ServeHTTP(winRec, winReq)
 	if winRec.Code != http.StatusOK {
 		t.Fatalf("windowed GET status=%d", winRec.Code)
 	}
@@ -186,7 +186,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	// 5. Формат .json отдаёт массив {start, end, text}.
 	jsonReq := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/en.json", nil)
 	jsonRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(jsonRec, jsonReq)
+	srv.handler.ServeHTTP(jsonRec, jsonReq)
 	if jsonRec.Code != http.StatusOK {
 		t.Fatalf("GET en.json status=%d body=%s", jsonRec.Code, jsonRec.Body.String())
 	}
@@ -206,7 +206,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	} {
 		badReq := httptest.NewRequest(http.MethodGet, badPath, nil)
 		badRec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(badRec, badReq)
+		srv.handler.ServeHTTP(badRec, badReq)
 		if badRec.Code != http.StatusNotFound {
 			t.Fatalf("GET %s status=%d, expected 404 (%s)", badPath, badRec.Code, badRec.Body.String())
 		}
@@ -218,7 +218,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	// Некорректное окно -> 400 BAD_REQUEST.
 	badWinReq := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/ru.vtt?from=500&to=100", nil)
 	badWinRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(badWinRec, badWinReq)
+	srv.handler.ServeHTTP(badWinRec, badWinReq)
 	if badWinRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on inverted window, got %d", badWinRec.Code)
 	}
@@ -227,7 +227,7 @@ func TestSubsEndpointEndToEnd(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		embReq := httptest.NewRequest(http.MethodGet, "/api/v1/subs/"+playResp.Session+"/ru-2.vtt", nil)
 		embRec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(embRec, embReq)
+		srv.handler.ServeHTTP(embRec, embReq)
 		if embRec.Code != http.StatusOK {
 			t.Fatalf("GET embedded ru-2.vtt status=%d body=%s", embRec.Code, embRec.Body.String())
 		}
