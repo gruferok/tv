@@ -207,6 +207,7 @@ schema_version(version INT, applied_at TEXT);
 7. **Ошибки**: нет сегмента → держим запрос до 15 с → 503 `SOURCE_NOT_READY` (клиент показывает «буферизация», не роняет AVPlay); фатальная ошибка ffmpeg → 500 + событие в `net_event`/`playback.errors`. Повторный `/play` для работающей сессии → 409 `SESSION_RUNNING`; превышение `ffmpeg.maxConcurrent` → 503 `TOO_MANY_STREAMS`. Если ffmpeg не записал первые сегменты, процесс останавливается, а не остаётся жить до `/stop`.
 8. **Токен в URL** считается на каждый запрос плейлиста/сегмента, а не запоминается при старте прокси: иначе после `POST /api/v1/auth/token/rotate` ТВ продолжал ходить со старым токеном и получал 401 на сегменты (чёрный экран) до перезапуска orc.
 9. **«Пол» режима (mode lift)**: `Resolver` помнит для источника (`t:<hash>:<fileId>` или `f:<sourceId>`) режим, до которого его уже поднимали по `switch_mode`, и не опускается ниже 10 минут. Это делает цепочку `heartbeat → switch_mode → /play` сходящейся: повторный `/play` возвращает тот же (или более тяжёлый) режим, а не `direct`.
+10. **Базовое смещение (`baseOffsetSec`)**: при запуске локального `ffmpeg` с `-ss <startPositionSec>` (`StartSec > 0`) PTS сегментов начинается с нуля от точки старта, поэтому `PlayResponse.baseOffsetSec` возвращается равным `startPositionSec` (клиент не делает начальный `AVPlay.seekTo`, а считает позицию фильма как `baseOffsetSec + currentTimeMs/1000`). Для `direct` и для проксирования встроенного `/gst/` TorrServer без `-ss` возвращается `baseOffsetSec: 0`.
 
 ---
 

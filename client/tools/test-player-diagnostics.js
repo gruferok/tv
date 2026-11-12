@@ -27,7 +27,7 @@ var avplay = {
   pause: function () {},
   stop: function () { avState = 'IDLE'; },
   close: function () { avState = 'IDLE'; },
-  setCurrentTime: function () {},
+  seekTo: function (ms, okCb) { if (okCb) { okCb(); } },
   getState: function () { return avState; }
 };
 var playRequests = [];

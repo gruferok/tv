@@ -205,7 +205,8 @@ function makeApp(options) {
     avplay: {
       open: function () {}, setListener: function () {}, prepareAsync: function () {},
       play: function () {}, pause: function () {}, stop: function () {}, close: function () {},
-      setDisplayRect: function () {}, setCurrentTime: function () {},
+      setDisplayRect: function () {},
+      seekTo: function (ms, okCb) { if (okCb) { okCb(); } },
       getState: function () { return 'IDLE'; }
     }
   };

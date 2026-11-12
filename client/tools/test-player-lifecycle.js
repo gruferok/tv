@@ -48,6 +48,8 @@ var avState = 'IDLE';
 var listener = null;
 var calls = [];
 var pendingPrepare = null;      /* {success, error} — ответ приходит вручную */
+var pendingSeeks = [];          /* [{ms, okCb, errCb}] при seekMode === 'manual' */
+var seekMode = 'waiter';        /* waiter | autoOk | throw | errCb | manual */
 
 var avplay = {
   open: function (url) { calls.push('open'); avplay.url = url; avState = 'OPENING'; },
@@ -61,7 +63,26 @@ var avplay = {
   pause: function () { calls.push('pause'); avState = 'PAUSED'; },
   stop: function () { calls.push('stop'); avState = 'IDLE'; },
   close: function () { calls.push('close'); avState = 'IDLE'; },
-  setCurrentTime: function (ms) { calls.push('setCurrentTime ' + ms); },
+  seekTo: function (ms, okCb, errCb) {
+    calls.push('seekTo ' + ms);
+    if (seekMode === 'throw') {
+      throw new Error('INVALID_STATE');
+    }
+    if (seekMode === 'errCb') {
+      if (errCb) { errCb({ name: 'PLAYER_ERROR_INVALID_OPERATION', message: 'busy' }); }
+      return;
+    }
+    if (seekMode === 'autoOk') {
+      if (okCb) { okCb(); }
+      return;
+    }
+    if (seekMode === 'manual') {
+      pendingSeeks.push({ ms: ms, okCb: okCb, errCb: errCb });
+      return;
+    }
+    /* 'waiter' — ждёт oncurrentplaytime или ручного вызова okCb */
+    pendingSeeks.push({ ms: ms, okCb: okCb, errCb: errCb });
+  },
   getState: function () { return avState; }
 };
 
@@ -87,31 +108,49 @@ var api = {
   playError: function () { return Promise.resolve({ accepted: true }); }
 };
 
-function respondPlay(index, session) {
+function respondPlay(index, session, extra) {
   var r = playResponders[index];
-  r.resolve({
-    session: session, mode: 'direct', fileId: 1,
+  var res = {
+    session: session,
+    mode: (extra && extra.mode) || 'direct',
+    fileId: 1,
     stream: 'http://192.168.1.10:8002/api/v1/file/' + session,
-    durationSec: 120, startPositionSec: r.req.startPositionSec || 0
-  });
+    durationSec: (extra && typeof extra.durationSec === 'number') ? extra.durationSec : 120,
+    startPositionSec: (extra && typeof extra.startPositionSec === 'number')
+      ? extra.startPositionSec
+      : (r.req.startPositionSec || 0),
+    baseOffsetSec: (extra && typeof extra.baseOffsetSec === 'number') ? extra.baseOffsetSec : 0
+  };
+  r.resolve(res);
 }
+
+var savedResumes = [];
+var bootReports = [];
 
 var ORC = {
   api: api,
   store: {
     resume: function () { return null; },
     clearResume: function () {},
-    setResume: function () {},
+    setResume: function (key, pos, dur) { savedResumes.push({ key: key, pos: pos, dur: dur }); },
     settings: function () { return {}; }
   },
-  ui: { toast: function (text) { calls.push('toast ' + text); } },
+  ui: {
+    toast: function (text) { calls.push('toast ' + text); },
+    formatTime: function (sec) { return String(Math.floor(sec || 0)); }
+  },
   subs: { attach: function () {}, clear: function () {} },
-  boot: { report: function () {} },
+  boot: {
+    report: function (stage, msg, detail) {
+      bootReports.push({ stage: stage, message: msg, detail: detail });
+    }
+  },
   app: { onUiError: function () {} },
   err: function (e) { return e && e.message; }
 };
 
 var timers = [];
+var intervals = [];
 var timerId = 0;
 var videoLayerStub = { className: '', appendChild: function () {} };
 var playerObjectStub = { id: '', setAttribute: function () {}, appendChild: function () {} };
@@ -119,14 +158,22 @@ var windowStub = {
   ORC: ORC,
   webapis: { avplay: avplay },
   console: console,
-  setTimeout: function (fn) { var h = { id: ++timerId }; timers.push([h, fn]); return h; },
+  setTimeout: function (fn, delay) { var h = { id: ++timerId, delay: delay || 0 }; timers.push([h, fn]); return h; },
   clearTimeout: function (h) {
     for (var i = 0; i < timers.length; i += 1) {
       if (timers[i][0] === h) { timers.splice(i, 1); return; }
     }
   },
-  setInterval: function () { return { id: ++timerId }; },
-  clearInterval: function () {},
+  setInterval: function (fn, delay) {
+    var h = { id: ++timerId, delay: delay || 0 };
+    intervals.push([h, fn]);
+    return h;
+  },
+  clearInterval: function (h) {
+    for (var i = 0; i < intervals.length; i += 1) {
+      if (intervals[i][0] === h) { intervals.splice(i, 1); return; }
+    }
+  },
   document: {
     getElementById: function (id) {
       if (id === 'video') { return videoLayerStub; }
@@ -156,8 +203,13 @@ function reset() {
   calls.length = 0;
   playRequests.length = 0;
   stops.length = 0;
+  progressPosts.length = 0;
+  savedResumes.length = 0;
+  bootReports.length = 0;
   playResponders.length = 0;
+  pendingSeeks.length = 0;
   pendingPrepare = null;
+  seekMode = 'waiter';
   avState = 'IDLE';
   listener = null;
 }
@@ -310,6 +362,260 @@ function run() {
     oldListener.onbufferingcomplete();
     check('поздние buffering-события не воскрешают состояние',
       player.state() === 'idle', player.state());
+  }).then(function () {
+    /* 7. Resume в direct (67.847 с): avplay.seekTo(67847, ok, err) → play(),
+       без выдуманного метода WebAPI на стабе. */
+    reset();
+    seekMode = 'autoOk';
+    check('стаб AVPlay не определяет несуществующий метод сдвига времени',
+      typeof avplay['setCurrent' + 'Time'] === 'undefined');
+    var resumeStart = player.start(SRC_A, { startPositionSec: 67.847 });
+    return tick().then(function () {
+      respondPlay(0, 's_res_direct', { mode: 'direct', durationSec: 3600, startPositionSec: 67.847, baseOffsetSec: 0 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return resumeStart;
+    }).then(function () {
+      var seekIdx = calls.indexOf('seekTo 67847');
+      var playIdx = calls.indexOf('play');
+      check('Resume direct вызвал avplay.seekTo(67847) до play()',
+        seekIdx >= 0 && playIdx > seekIdx, calls.join(','));
+      check('Resume direct перевёл плеер в playing на позиции 67.847',
+        player.state() === 'playing' && Math.abs(player.position() - 67.847) < 0.001,
+        player.state() + '@' + player.position());
+      player.stop();
+    });
+  }).then(function () {
+    /* 8a. Сбой seekTo (синхронное исключение) на Resume НЕ роняет плеер в PLAYER_PLAY_FAILED. */
+    reset();
+    seekMode = 'throw';
+    var throwStart = player.start(SRC_A, { startPositionSec: 120 });
+    return tick().then(function () {
+      respondPlay(0, 's_res_throw', { mode: 'direct', durationSec: 3600, startPositionSec: 120, baseOffsetSec: 0 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return throwStart;
+    }).then(function () {
+      check('Resume throw: плеер играет с 0:00 вместо ошибки',
+        player.state() === 'playing' && calls.indexOf('play') >= 0, calls.join(','));
+      check('Resume throw: отправлен нефатальный отчёт SEEK_RESUME_FALLBACK',
+        bootReports.some(function (r) { return r.stage === 'player' && r.message.indexOf('SEEK_RESUME_FALLBACK') === 0; }),
+        JSON.stringify(bootReports));
+      /* На первом oncurrentplaytime выполняется 1 аккуратная отложенная попытка seekTo. */
+      seekMode = 'autoOk';
+      calls.length = 0;
+      listener.oncurrentplaytime(500);
+      check('Resume throw: на onFirstPlaytime предпринята отложенная попытка seekTo(120000)',
+        calls.indexOf('seekTo 120000') >= 0 && player.position() === 120,
+        calls.join(',') + ' pos=' + player.position());
+      player.stop();
+    });
+  }).then(function () {
+    /* 8b. Сбой seekTo через errCb и через таймаут 1500 мс также запускают play(). */
+    reset();
+    seekMode = 'errCb';
+    var errCbStart = player.start(SRC_A, { startPositionSec: 90 });
+    return tick().then(function () {
+      respondPlay(0, 's_res_errcb', { mode: 'direct', durationSec: 3600, startPositionSec: 90, baseOffsetSec: 0 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return errCbStart;
+    }).then(function () {
+      check('Resume errCb: плеер запустил play() и находится в playing',
+        player.state() === 'playing' && calls.indexOf('play') >= 0, calls.join(','));
+      player.stop();
+
+      reset();
+      seekMode = 'manual';
+      var timeoutStart = player.start(SRC_A, { startPositionSec: 150 });
+      return tick().then(function () {
+        respondPlay(0, 's_res_timeout', { mode: 'direct', durationSec: 3600, startPositionSec: 150, baseOffsetSec: 0 });
+        return tick();
+      }).then(function () {
+        var beforeTimers = timers.length;
+        pendingPrepare.success();
+        check('Resume timeout: до срабатывания таймера play() ещё ждёт seekTo',
+          calls.indexOf('play') < 0 && pendingSeeks.length === 1, calls.join(','));
+        drainTimers(beforeTimers);
+        return timeoutStart;
+      }).then(function () {
+        check('Resume timeout (1500 мс): таймер страховки запускает play()',
+          player.state() === 'playing' && calls.indexOf('play') >= 0, calls.join(','));
+        player.stop();
+      });
+    });
+  }).then(function () {
+    /* 9. Resume в file + transcode (startPositionSec: 600, baseOffsetSec: 600):
+       НЕ зовёт avplay.seekTo, зовёт play(), а oncurrentplaytime(10000) даёт 610 с. */
+    reset();
+    seekMode = 'autoOk';
+    var trStart = player.start(SRC_A, { startPositionSec: 600 });
+    return tick().then(function () {
+      respondPlay(0, 's_tr_600', { mode: 'transcode', durationSec: 3600, startPositionSec: 600, baseOffsetSec: 600 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return trStart;
+    }).then(function () {
+      var hadSeek = calls.some(function (c) { return c.indexOf('seekTo') === 0; });
+      check('Resume transcode (baseOffsetSec=600) НЕ вызывает avplay.seekTo',
+        !hadSeek && calls.indexOf('play') >= 0, calls.join(','));
+      listener.oncurrentplaytime(10000);
+      check('oncurrentplaytime(10000) при baseOffsetSec=600 даёт position=610',
+        player.position() === 610, String(player.position()));
+      /* Прокручиваем интервал прогресса (30000 мс) и проверяем, что в /progress ушло 610, а не 10. */
+      intervals.forEach(function (entry) {
+        if (entry[0].delay === 30000) { entry[1](); }
+      });
+      return tick();
+    }).then(function () {
+      check('/api/v1/progress получил логическую позицию 610 с (прогресс 600 не затёрт 10)',
+        progressPosts.length === 1 && progressPosts[0][0].positionSec === 610,
+        JSON.stringify(progressPosts));
+      check('локальное хранилище тоже сохранило позицию 610 с',
+        savedResumes.length > 0 && savedResumes[savedResumes.length - 1].pos === 610,
+        JSON.stringify(savedResumes));
+      player.stop();
+    });
+  }).then(function () {
+    /* 10a. C13 seekSeq #1: исчерпавший попытки таймер старой перемотки не обнуляет ожидание новой. */
+    reset();
+    seekMode = 'waiter';
+    player.start(SRC_A, {}).catch(function () {});
+    return tick().then(function () {
+      respondPlay(0, 's_seq_timer', { mode: 'direct', durationSec: 120 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return tick();
+    }).then(function () {
+      var firstVal = null;
+      var secondVal = null;
+      var first = player.seek(20);
+      first.then(function (v) { firstVal = v; });
+      return tick().then(function () {
+        /* Захватываем колбэк таймера первой перемотки даже до её вытеснения. */
+        var staleTimerFn = timers.length ? timers[timers.length - 1][1] : null;
+        var second = player.seek(10);
+        second.then(function (v) { secondVal = v; });
+        return tick().then(function () {
+          if (staleTimerFn) { staleTimerFn(); }
+          listener.oncurrentplaytime(10200);
+          return Promise.all([first, second]);
+        }).then(function () {
+          check('seekSeq #1: вытесненная первая перемотка завершилась false',
+            firstVal === false, String(firstVal));
+          check('seekSeq #1: вторая перемотка завершилась true по oncurrentplaytime',
+            secondVal === true && Math.abs(player.position() - 10.2) < 0.01,
+            secondVal + '@' + player.position());
+          player.stop();
+        });
+      });
+    });
+  }).then(function () {
+    /* 10b. C13 seekSeq #2: поздний okCb от первой avplay.seekTo не перетирает вторую перемотку. */
+    reset();
+    seekMode = 'manual';
+    player.start(SRC_A, {}).catch(function () {});
+    return tick().then(function () {
+      respondPlay(0, 's_seq_okcb', { mode: 'direct', durationSec: 120 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return tick();
+    }).then(function () {
+      pendingSeeks.length = 0;
+      var s1 = player.seek(20);
+      var s2 = player.seek(50);
+      return tick().then(function () {
+        check('обе перемотки дошли до avplay.seekTo', pendingSeeks.length === 2, String(pendingSeeks.length));
+        /* Поздний okCb от первой перемотки приходит уже при активной второй. */
+        pendingSeeks[0].okCb();
+        pendingSeeks[1].okCb();
+        return Promise.all([s1, s2]);
+      }).then(function (res) {
+        check('seekSeq #2: поздний okCb первой перемотки проигнорирован, победила вторая (50 с)',
+          res[0] === false && res[1] === true && player.position() === 50,
+          JSON.stringify(res) + ' pos=' + player.position());
+        player.stop();
+      });
+    });
+  }).then(function () {
+    /* 10c. C13 seekSeq #3: двойной быстрый seek с паузы сохраняет paused (хотя второй стартовал в buffering). */
+    reset();
+    seekMode = 'manual';
+    player.start(SRC_A, {}).catch(function () {});
+    return tick().then(function () {
+      respondPlay(0, 's_seq_pause', { mode: 'direct', durationSec: 120 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return tick();
+    }).then(function () {
+      player.pause();
+      pendingSeeks.length = 0;
+      var p1 = player.seek(20);
+      /* Сейчас state === 'buffering', пользователь жмёт → ещё раз! */
+      var p2 = player.seek(45);
+      return tick().then(function () {
+        pendingSeeks[pendingSeeks.length - 1].okCb();
+        return Promise.all([p1, p2]);
+      }).then(function (res) {
+        check('seekSeq #3: двойной быстрый seek с паузы оставил плеер на паузе на 45 с',
+          res[1] === true && player.state() === 'paused' && player.position() === 45,
+          player.state() + '@' + player.position());
+        player.stop();
+      });
+    });
+  }).then(function () {
+    /* 10d. C13 seekSeq #4: двойной быстрый seek в transcode (переоткрытие /api/v1/play)
+       гасит осиротевшую промежуточную сессию и обновляет baseOffsetSec от второй. */
+    reset();
+    seekMode = 'autoOk';
+    var initTr = player.start(SRC_A, {});
+    return tick().then(function () {
+      respondPlay(0, 's_tr_init', { mode: 'transcode', durationSec: 3600, startPositionSec: 0, baseOffsetSec: 0 });
+      return tick();
+    }).then(function () {
+      pendingPrepare.success();
+      return initTr;
+    }).then(function () {
+      playResponders.length = 0;
+      stops.length = 0;
+      calls.length = 0;
+      var trSeek1 = player.seek(300);
+      var trSeek2 = player.seek(900);
+      return tick().then(function () {
+        check('оба переоткрытия /play ушли на сервер (300 и 900)',
+          playResponders.length === 2 &&
+          playResponders[0].req.startPositionSec === 300 &&
+          playResponders[1].req.startPositionSec === 900,
+          JSON.stringify(playRequests.slice(-2)));
+        /* Первым опаздывает ответ от вытесненного seek(300) — его сессия обязана закрыться. */
+        respondPlay(0, 's_tr_300', { mode: 'transcode', durationSec: 3600, startPositionSec: 300, baseOffsetSec: 300 });
+        return tick();
+      }).then(function () {
+        check('осиротевшая сессия s_tr_300 закрыта через /stop',
+          stops.some(function (s) { return s.session === 's_tr_300'; }),
+          JSON.stringify(stops));
+        calls.length = 0;
+        respondPlay(1, 's_tr_900', { mode: 'transcode', durationSec: 3600, startPositionSec: 900, baseOffsetSec: 900 });
+        return tick();
+      }).then(function () {
+        pendingPrepare.success();
+        return Promise.all([trSeek1, trSeek2]);
+      }).then(function (res) {
+        var hadClientSeek = calls.some(function (c) { return c.indexOf('seekTo') === 0; });
+        listener.oncurrentplaytime(5000);
+        check('seekSeq #4 (transcode): первый seek=false, второй=true, без avplay.seekTo, позиция 905 с',
+          res[0] === false && res[1] === true && !hadClientSeek && player.position() === 905,
+          JSON.stringify(res) + ' calls=' + calls.join(',') + ' pos=' + player.position());
+        player.stop();
+      });
+    });
   }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
   });

@@ -484,9 +484,14 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		}
 		s.logPlaybackSession(r, session, plan, src.ID)
 		s.persistPlaybackStart(r, session, plan, src.ID)
+		baseOffsetSec := 0.0
+		if req.StartPositionSec > 0 {
+			baseOffsetSec = req.StartPositionSec
+		}
 		writeJSON(w, http.StatusOK, PlayResponse{
 			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
-			DurationSec: duration, StartPositionSec: plan.StartSec, Reason: plan.Reason,
+			DurationSec: duration, StartPositionSec: plan.StartSec, BaseOffsetSec: baseOffsetSec,
+			Reason: plan.Reason,
 		})
 	default:
 		s.writeError(w, r, errBadRequest("source.type должен быть torrent или file"))

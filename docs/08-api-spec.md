@@ -239,7 +239,7 @@ Authorization: Bearer <token>
 // ответ 200
 { "session":"s_7f3a", "mode":"remux", "fileId":2,
   "stream":"http://192.168.1.10:8001/api/v1/hls/s_7f3a/master.m3u8",
-  "durationSec":9300, "startPositionSec":1420, "reason":"audio dts→aac",
+  "durationSec":9300, "startPositionSec":1420, "baseOffsetSec":0, "reason":"audio dts→aac",
   "audio":[ {"idx":0,"lang":"rus","codec":"dts","channels":6,"chosen":false},
             {"idx":1,"lang":"eng","codec":"aac","channels":2,"chosen":true} ],
   "subs":[ {"lang":"ru","title":"Форсированные","url":"http://192.168.1.10:8001/api/v1/subs/s_7f3a/ru.vtt","default":true} ],
@@ -249,7 +249,7 @@ Authorization: Bearer <token>
 * В ответе на torrent `fileId` — фактически выбранный сервером файл (в том числе если клиент не указал файл и сервер выбрал самый крупный); при file-пути поле опускается.
 * `mode`: `direct` (прогрессивная отдача файла, `:8002`), `remux` (видео копия + аудио-транскод, HLS/TS), `transcode` (полный транскод HLS/TS). Для торрента `direct` — тот же адрес `:8002/api/v1/file/<sourceId>`: orc проксирует Range-запросы ТВ в `GET /play/<hash>/<id>` TorrServer, который докачивает куски по мере чтения — фильм смотрится, пока качается, GST для этого режима не нужен. `remux`/`transcode` торрента по-прежнему идут через HLS/GST (§7 док. 06); при запросе master-плейлиста orc передаёт `index=<fileId>` выбранного файла.
 * Если первых кусков ещё нет — сервер держит запрос до `playTimeoutSec` (по умолчанию 20 с), затем `424 SOURCE_NOT_READY` (клиент показывает «Подготавливаю поток…» и повторяет).
-* `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах).
+* `startPositionSec` учитывается для direct (Range) и для remux/transcode (смещение в ffmpeg/сегментах). Поле `baseOffsetSec` сообщает фактическое серверное смещение начала потока: `startPositionSec` при запуске локального `ffmpeg -ss`, и `0` для `direct` и проксирования TorrServer `/gst/`.
 
 ### `GET /api/v1/hls/{session}/master.m3u8`
 Плейлист, сгенерированный/переписанный orc; сегменты указывают на `seg-<n>.ts` на `:8001`. Заголовки: `Cache-Control: no-store`.

@@ -139,7 +139,7 @@ def run(docs, root):
     for term, why in (("setDisplayRect", "иначе видео может не занять экран"),
                       ("prepareAsync", "обязательный асинхронный шаг"),
                       ("setListener", "без него нет событий onprepared/onerror"),
-                      ("setCurrentTime", "позиция/seek")):
+                      ("seekTo", "позиция/seek")):
         if term not in client:
             out.append(finding("major", "docs/07-client-spec.md", 0, f"В спецификации клиента нет {term}()",
                                f"AVPlay-цикл без этого вызова некорректен ({why}).",

@@ -1,8 +1,8 @@
 /* js/player.js — обёртка над webapis.avplay (docs/07 §7).
    Жизненный цикл: POST /play → open → setListener → prepareAsync(success,error) →
-   setCurrentTime(start) → play; heartbeat каждые 10 с; seek только с ожиданием
-   oncurrentplaytime; смена режима — это stop() → новый /play → open() (AVPlay
-   не меняет кодек/поток на лету). */
+   seekTo(ms, ok, err) при необходимости → play; heartbeat каждые 10 с; seek под
+   защитой seekSeq и oncurrentplaytime; смена режима — это stop() → новый /play →
+   open() (AVPlay не меняет кодек/поток на лету). */
 (function () {
   var ORC = (window.ORC = window.ORC || {});
 
@@ -13,7 +13,10 @@
      серверной сессии, но обычные локальные потоки оставляем с быстрым таймаутом. */
   var TORRENT_PREPARE_TIMEOUT_MS = 60000;
   var SEEK_RETRY_MS = 500;
+  var SEEK_CALLBACK_TIMEOUT_MS = 1500;
   var SEEK_TRIES = 3;
+  var RESUME_SEEK_MIN_SEC = 5;
+  var EXPLICIT_SEEK_MIN_SEC = 0.5;
   var READY_RETRY_MS = 4000;      /* повтор /play при 424 SOURCE_NOT_READY */
   var READY_MAX_MS = 40000;
   /* Защита от «карусели режимов»: сервер может советовать switch_mode, но AVPlay
@@ -42,7 +45,8 @@
   var state = 'idle';
   var session = null;
   var plan = null;            /* ответ /play целиком */
-  var position = 0;           /* последняя известная позиция, сек */
+  var position = 0;           /* последняя известная логическая позиция фильма, сек */
+  var baseOffset = 0;         /* серверное смещение начала потока (ffmpeg -ss), сек */
   var duration = 0;
   var buffered = 0;
   var dropped = 0;
@@ -51,6 +55,12 @@
   var progressTimer = null;
   var lastTimeTick = 0;
   var seekWaiter = null;
+  var seekTimer = null;
+  var seekAbort = null;
+  var seekSeq = 0;
+  var seekReopening = false;
+  var pausedBeforeSeek = null;
+  var deferredResume = null;
   var prepareTimer = null;
   var avplayAvailable = null;
   var currentSource = null;
@@ -74,6 +84,23 @@
 
   function generationCurrent(gen) {
     return gen === playGen;
+  }
+
+  /* nextSeekSeq() — новое поколение перемотки: сбрасывает старый seekWaiter и
+     таймер ретрая и завершает вытесненное ожидание без влияния на новую перемотку. */
+  function nextSeekSeq() {
+    seekSeq += 1;
+    if (seekTimer) {
+      window.clearTimeout(seekTimer);
+      seekTimer = null;
+    }
+    seekWaiter = null;
+    if (seekAbort) {
+      var abortFn = seekAbort;
+      seekAbort = null;
+      abortFn();
+    }
+    return seekSeq;
   }
 
   /* cancelledError — отличимая ошибка «запуск отменён», её не показываем. */
@@ -259,7 +286,7 @@
       },
       oncurrentplaytime: function (ms) {
         if (stale()) { return; }
-        position = (ms || 0) / 1000;
+        position = baseOffset + ((ms || 0) / 1000);
         if (onFirstPlaytime) { onFirstPlaytime(); }
         if (seekWaiter) { seekWaiter(position); }
         /* на экране обновляем прогресс не чаще 1 Гц — экономим CPU ТВ */
@@ -416,11 +443,14 @@
 
   /* ---- открытие/переоткрытие сессии ---- */
 
-  function openStream(streamUrl, startPositionSec, timeoutMs, gen) {
+  function openStream(streamUrl, clientSeekSec, timeoutMs, gen, isExplicitSeek, existingSeekSeq) {
     if (gen === undefined) { gen = playGen; }
+    var targetClientSeek = Math.max(0, Number(clientSeekSec) || 0);
+    var seekThreshold = isExplicitSeek ? EXPLICIT_SEEK_MIN_SEC : RESUME_SEEK_MIN_SEC;
+    deferredResume = null;
     if (!avplay()) {
       setState('error', 'AVPlay недоступен (запустите приложение на телевизоре)');
-      emit('error', { code: 'NO_AVPLAY', message: 'AVPlay недоступен', position: startPositionSec || 0 });
+      emit('error', { code: 'NO_AVPLAY', message: 'AVPlay недоступен', position: baseOffset + targetClientSeek });
       return Promise.reject(new ORC.api.ApiError(0, 'NO_AVPLAY', 'AVPlay недоступен'));
     }
     buffering = false;
@@ -430,6 +460,15 @@
       var firstPlaytimeReported = false;
       var startedAt = nowMs();
       var timeout = timeoutMs || PREPARE_TIMEOUT_MS;
+      var resumeGuardTimer = null;
+
+      function clearResumeGuardTimer() {
+        if (resumeGuardTimer) {
+          window.clearTimeout(resumeGuardTimer);
+          resumeGuardTimer = null;
+        }
+      }
+
       /* Запуск отменён (stop/новый старт/перестроение): не трогаем ни AVPlay,
          ни сервер — ими уже владеет следующее поколение. */
       function cancelled() {
@@ -437,6 +476,7 @@
       }
       function fail(message, code) {
         if (finished) { return; }
+        clearResumeGuardTimer();
         if (cancelled()) {
           finished = true;
           if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
@@ -487,26 +527,103 @@
           reject(cancelledError());
           return;
         }
+        prepared = true;
+        if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
         playbackDiagnostic('player-prepared', 'AVPlay подготовил поток', {
           elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
         });
-        try {
-          prepared = true;
-          if (startPositionSec > 0) {
-            webapis.avplay.setCurrentTime(Math.floor(startPositionSec * 1000));
+
+        var playStarted = false;
+        function startAvplay() {
+          if (playStarted || finished) { return; }
+          playStarted = true;
+          if (cancelled()) {
+            finished = true;
+            reject(cancelledError());
+            return;
           }
-          webapis.avplay.play();
-          setState('playing');
-          playbackDiagnostic('player-play', 'Вызван AVPlay play()', {
-            elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
-          });
-        } catch (e) {
-          fail('AVPlay play: ' + e.message, 'PLAYER_PLAY_FAILED');
+          try {
+            webapis.avplay.play();
+            setState('playing');
+            playbackDiagnostic('player-play', 'Вызван AVPlay play()', {
+              elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState(),
+              positionSec: position, baseOffsetSec: baseOffset
+            });
+          } catch (e) {
+            fail('AVPlay play: ' + e.message, 'PLAYER_PLAY_FAILED');
+            return;
+          }
+          finished = true;
+          resolve(true);
+        }
+
+        if (targetClientSeek <= seekThreshold) {
+          startAvplay();
           return;
         }
-        finished = true;
-        if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
-        resolve(true);
+
+        var mySeekSeq = (typeof existingSeekSeq === 'number') ? existingSeekSeq : nextSeekSeq();
+        var seekSettled = false;
+
+        function reportResumeFallback(reason) {
+          if (ORC.boot && ORC.boot.report) {
+            ORC.boot.report('player', 'SEEK_RESUME_FALLBACK: ' + safeDiagnosticText(reason), JSON.stringify({
+              code: 'SEEK_RESUME_FALLBACK',
+              where: 'onPrepared',
+              reason: safeDiagnosticText(reason),
+              clientSeekSec: targetClientSeek,
+              baseOffsetSec: baseOffset
+            }));
+          }
+        }
+
+        function onResumeFallback(reason) {
+          if (seekSettled) { return; }
+          seekSettled = true;
+          clearResumeGuardTimer();
+          if (cancelled()) {
+            startAvplay();
+            return;
+          }
+          if (mySeekSeq === seekSeq) {
+            position = baseOffset;
+            deferredResume = { sec: targetClientSeek, seq: mySeekSeq, gen: gen };
+            reportResumeFallback(reason);
+          }
+          /* Нефатальный откат: если seekTo отказал или повис, обязательно запускаем
+             воспроизведение с 0:00 вместо аварийного PLAYER_PLAY_FAILED. */
+          startAvplay();
+        }
+
+        if (typeof webapis.avplay.seekTo !== 'function') {
+          onResumeFallback('seekTo unavailable');
+          return;
+        }
+
+        resumeGuardTimer = window.setTimeout(function () {
+          onResumeFallback('timeout');
+        }, SEEK_CALLBACK_TIMEOUT_MS);
+
+        try {
+          webapis.avplay.seekTo(
+            Math.floor(targetClientSeek * 1000),
+            function () {
+              if (seekSettled) { return; }
+              seekSettled = true;
+              clearResumeGuardTimer();
+              if (!cancelled() && mySeekSeq === seekSeq) {
+                position = baseOffset + targetClientSeek;
+              }
+              startAvplay();
+            },
+            function (err) {
+              var msg = err && err.message ? err.message : (err && err.name ? err.name : String(err || 'error'));
+              onResumeFallback('errorCallback: ' + msg);
+            }
+          );
+        } catch (seekErr) {
+          onResumeFallback('throw: ' + (seekErr && seekErr.message ? seekErr.message : String(seekErr)));
+        }
       }
 
       function onFirstPlaytime() {
@@ -515,10 +632,30 @@
         playbackDiagnostic('player-first-playtime', 'AVPlay передал время воспроизведения', {
           elapsedMs: nowMs() - startedAt, avplayState: currentAvplayState()
         });
+        /* Одна аккуратная попытка догнать сохранённую позицию, если seekTo в READY
+           отказал или повис по таймауту. Ошибка здесь полностью игнорируется. */
+        if (deferredResume && deferredResume.gen === gen && deferredResume.seq === seekSeq &&
+            typeof webapis.avplay.seekTo === 'function') {
+          var retrySec = deferredResume.sec;
+          var retrySeq = deferredResume.seq;
+          deferredResume = null;
+          try {
+            webapis.avplay.seekTo(
+              Math.floor(retrySec * 1000),
+              function () {
+                if (generationCurrent(gen) && seekSeq === retrySeq) {
+                  position = baseOffset + retrySec;
+                }
+              },
+              function () {}
+            );
+          } catch (eRetry) { /* best effort */ }
+        }
       }
 
       function onPrepareError(error) {
         if (finished) { return; }
+        clearResumeGuardTimer();
         if (cancelled()) {
           finished = true;
           if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
@@ -532,6 +669,7 @@
 
       function onAvplayFailed(error) {
         if (finished) { return; }
+        clearResumeGuardTimer();
         finished = true;
         if (cancelled()) {
           if (prepareTimer) { window.clearTimeout(prepareTimer); prepareTimer = null; }
@@ -599,6 +737,10 @@
   function startSession(source, opts) {
     opts = opts || {};
     var gen = newGeneration();
+    nextSeekSeq();
+    seekReopening = false;
+    pausedBeforeSeek = null;
+    baseOffset = 0;
     currentSource = source;
     resolvedFileID = source && source.fileId ? source.fileId : 0;
     /* Новый запрос пользователя — начинаем счётчик перестроек заново. */
@@ -636,11 +778,14 @@
       session = res.session;
       resolvedFileID = res.fileId || (source && source.fileId) || 0;
       duration = res.durationSec || 0;
+      baseOffset = Number(res.baseOffsetSec) || 0;
       position = (typeof res.startPositionSec === 'number') ? res.startPositionSec : resumeFrom;
+      var clientSeekSec = Math.max(0, position - baseOffset);
       if (ORC.subs && res.subs) { ORC.subs.attach(res.session, res.subs); }
       setState('preparing', res.mode === 'direct' ? 'Готовлю поток…' : 'Подготавливаю поток (' + res.mode + ')…');
       playbackDiagnostic('player-plan', 'Сервер вернул план воспроизведения', {
         mode: res.mode || '', reason: res.reason || '', durationSec: duration,
+        baseOffsetSec: baseOffset, clientSeekSec: clientSeekSec,
         fileId: res.fileId || (source && source.fileId) || 0,
         audio: res.audio || [], stream: safeStreamUrl(res.stream)
       });
@@ -648,7 +793,7 @@
          редкий Range-кусок, оставляет сессию без heartbeat и сервер удаляет её
          через 30 секунд ещё до нашего таймаута. */
       startHeartbeat();
-      return openStream(res.stream, position, prepareTimeoutFor(source, res), gen).then(function () {
+      return openStream(res.stream, clientSeekSec, prepareTimeoutFor(source, res), gen, false).then(function () {
         if (!generationCurrent(gen)) { throw cancelledError(); }
         startProgress();
         return plan;
@@ -692,14 +837,17 @@
       session = res.session;
       resolvedFileID = res.fileId || (src && src.fileId) || 0;
       duration = res.durationSec || 0;
-      position = res.startPositionSec || at;
+      baseOffset = Number(res.baseOffsetSec) || 0;
+      position = (typeof res.startPositionSec === 'number') ? res.startPositionSec : at;
+      var clientSeekSec = Math.max(0, position - baseOffset);
       playbackDiagnostic('player-plan', 'Сервер вернул план после перестроения', {
         mode: res.mode || '', reason: res.reason || '', durationSec: duration,
+        baseOffsetSec: baseOffset, clientSeekSec: clientSeekSec,
         fileId: res.fileId || (src && src.fileId) || 0,
         stream: safeStreamUrl(res.stream)
       });
       startHeartbeat();
-      return openStream(res.stream, position, prepareTimeoutFor(src, res), gen); /* новый поток на той же позиции */
+      return openStream(res.stream, clientSeekSec, prepareTimeoutFor(src, res), gen, true); /* новый поток на той же позиции */
     }).then(function () {
       if (!generationCurrent(gen)) { throw cancelledError(); }
       startProgress();
@@ -715,61 +863,197 @@
   }
 
   function seekTo(targetSec) {
-    if (!avplay() || !session) { return Promise.resolve(false); }
+    if (!avplay() || (!session && !seekReopening)) { return Promise.resolve(false); }
+    var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
+    /* Пауза запоминается ДО setState('buffering'), и сохраняется при серии
+       быстрых перемоток подряд, когда второй seek приходит уже при state='buffering'. */
+    if (pausedBeforeSeek === null) {
+      pausedBeforeSeek = (state === 'paused');
+    }
+    var mySeekSeq = nextSeekSeq();
+
+    /* Для не-direct потоков (скользящее окно ffmpeg HLS или GST) переоткрываем
+       сессию на сервере с новой позицией под защитой playGen и seekSeq. */
+    if (plan && plan.mode && plan.mode !== 'direct' && currentSource) {
+      var src = currentSource;
+      var reopenGen = newGeneration();
+      seekReopening = true;
+      stopHeartbeat();
+      stopProgress();
+      stopAvplay();
+      var prev = session;
+      session = null;
+      if (prev) {
+        ORC.api.stop(prev, position).catch(function () { /* best effort */ });
+      }
+      setState('buffering', 'Перематываю…');
+      return requestPlay(src, target, playOpts || {}).then(function (newPlan) {
+        if (!generationCurrent(reopenGen) || mySeekSeq !== seekSeq) {
+          if (newPlan && newPlan.session) {
+            ORC.api.stop(newPlan.session, target).catch(function () {});
+          }
+          return false;
+        }
+        if (!newPlan || !newPlan.stream) {
+          throw new ORC.api.ApiError(500, 'BAD_PLAY_RESPONSE', 'Сервер не вернул поток');
+        }
+        plan = newPlan;
+        session = newPlan.session;
+        resolvedFileID = newPlan.fileId || (src && src.fileId) || 0;
+        if (newPlan.durationSec) { duration = newPlan.durationSec; }
+        baseOffset = Number(newPlan.baseOffsetSec) || 0;
+        position = target;
+        if (ORC.subs && newPlan.subs) { ORC.subs.attach(newPlan.session, newPlan.subs); }
+        startHeartbeat();
+        var streamSeek = Math.max(0, target - baseOffset);
+        return openStream(newPlan.stream, streamSeek, prepareTimeoutFor(src, newPlan), reopenGen, true, mySeekSeq).then(function () {
+          if (!generationCurrent(reopenGen) || mySeekSeq !== seekSeq) { return false; }
+          seekReopening = false;
+          var restorePause = pausedBeforeSeek === true;
+          pausedBeforeSeek = null;
+          setState(restorePause ? 'paused' : 'playing');
+          if (restorePause) {
+            try { webapis.avplay.pause(); } catch (e) { /* уже на паузе */ }
+          }
+          startProgress();
+          emit('time', { position: position, duration: duration });
+          return true;
+        });
+      }).catch(function (err) {
+        if (!generationCurrent(reopenGen) || mySeekSeq !== seekSeq) { return false; }
+        seekReopening = false;
+        pausedBeforeSeek = null;
+        if (err && err.code === 'PLAYER_CANCELLED') { return false; }
+        if (state !== 'error') {
+          setState('error', ORC.err(err));
+        }
+        return false;
+      });
+    }
+
     /* Поколение запоминается ДО любых ожиданий: если за время seek плеер
        закроют или перестроят (close/новый start), позднее завершение перемотки
        не должно воскрешать состояние мёртвой сессии (ревью C13, 2026-10-31). */
     var gen = playGen;
-    var target = Math.max(0, Math.min(targetSec, duration > 0 ? duration - 1 : targetSec));
     var tries = 0;
-    /* Пауза запоминается ДО setState('buffering'): иначе в финальном .then
-       state уже 'buffering', условие «было паузе» не срабатывало, и seek на
-       паузе запускал воспроизведение (ревью 2026-10-29, C13). */
-    var wasPaused = state === 'paused';
 
     function attempt() {
+      if (!generationCurrent(gen) || mySeekSeq !== seekSeq) {
+        return Promise.resolve(false);
+      }
       tries += 1;
       return new Promise(function (resolve) {
         var done = false;
-        seekWaiter = function (pos) {
-          if (done) { return; }
-          if (Math.abs(pos - target) <= 2) {
-            done = true;
-            seekWaiter = null;
-            position = pos;
-            resolve(true);
+        var attemptTimer = null;
+
+        function clearAttemptTimer() {
+          if (attemptTimer) {
+            window.clearTimeout(attemptTimer);
+            if (seekTimer === attemptTimer) { seekTimer = null; }
+            attemptTimer = null;
           }
-        };
-        try {
-          webapis.avplay.setCurrentTime(Math.floor(target * 1000));
-        } catch (e) {
-          seekWaiter = null;
-          resolve(false);
-          return;
         }
-        window.setTimeout(function () {
+
+        function finishAttempt(ok, newPos) {
           if (done) { return; }
           done = true;
-          seekWaiter = null;
-          if (tries < SEEK_TRIES && generationCurrent(gen)) {
+          clearAttemptTimer();
+          if (seekWaiter === waiter) { seekWaiter = null; }
+          if (seekAbort === abortAttempt) { seekAbort = null; }
+          if (!generationCurrent(gen) || mySeekSeq !== seekSeq) {
+            resolve(false);
+            return;
+          }
+          if (ok && typeof newPos === 'number') {
+            position = newPos;
+          }
+          resolve(ok);
+        }
+
+        function abortAttempt() {
+          finishAttempt(false);
+        }
+
+        function retryAfterDelay() {
+          if (done) { return; }
+          done = true;
+          clearAttemptTimer();
+          if (seekWaiter === waiter) { seekWaiter = null; }
+          if (seekAbort === abortAttempt) { seekAbort = null; }
+          if (tries < SEEK_TRIES && generationCurrent(gen) && mySeekSeq === seekSeq) {
+            var retryAbort = function () { resolve(false); };
+            seekAbort = retryAbort;
+            var retryHandle = window.setTimeout(function () {
+              if (seekTimer === retryHandle) { seekTimer = null; }
+              if (seekAbort === retryAbort) { seekAbort = null; }
+              if (!generationCurrent(gen) || mySeekSeq !== seekSeq) {
+                resolve(false);
+                return;
+              }
+              resolve(attempt());
+            }, SEEK_RETRY_MS);
+            seekTimer = retryHandle;
+          } else {
+            resolve(false);
+          }
+        }
+
+        var waiter = function (pos) {
+          if (done) { return; }
+          if (Math.abs(pos - target) <= 2) {
+            finishAttempt(true, pos);
+          }
+        };
+        seekWaiter = waiter;
+        seekAbort = abortAttempt;
+
+        if (typeof webapis.avplay.seekTo !== 'function') {
+          finishAttempt(false);
+          return;
+        }
+
+        attemptTimer = window.setTimeout(function () {
+          if (done) { return; }
+          done = true;
+          if (attemptTimer && seekTimer === attemptTimer) { seekTimer = null; }
+          attemptTimer = null;
+          if (seekWaiter === waiter) { seekWaiter = null; }
+          if (seekAbort === abortAttempt) { seekAbort = null; }
+          if (tries < SEEK_TRIES && generationCurrent(gen) && mySeekSeq === seekSeq) {
             resolve(attempt());
           } else {
             resolve(false);
           }
-        }, SEEK_RETRY_MS);
+        }, SEEK_CALLBACK_TIMEOUT_MS);
+        seekTimer = attemptTimer;
+
+        try {
+          webapis.avplay.seekTo(
+            Math.floor(Math.max(0, target - baseOffset) * 1000),
+            function () {
+              finishAttempt(true, target);
+            },
+            function () {
+              retryAfterDelay();
+            }
+          );
+        } catch (e) {
+          finishAttempt(false);
+        }
       });
     }
 
     setState('buffering', 'Перематываю…');
     return attempt().then(function (ok) {
-      if (!generationCurrent(gen)) {
-        /* Плеер закрыт/перестроен, пока шла перемотка: состояние не трогаем —
-           иначе экран «playing» с session=null (ревью C13, 2026-10-31). */
+      if (!generationCurrent(gen) || mySeekSeq !== seekSeq) {
+        /* Плеер закрыт, перестроен или вытеснен новой перемоткой: состояние не трогаем. */
         return false;
       }
-      setState(wasPaused ? 'paused' : 'playing');
-      if (wasPaused) {
-        /* AVPlay после setCurrentTime может сам перейти в PLAYING — возвращаем паузу. */
+      var restorePause = pausedBeforeSeek === true;
+      pausedBeforeSeek = null;
+      setState(restorePause ? 'paused' : 'playing');
+      if (restorePause) {
+        /* AVPlay после seekTo может сам перейти в PLAYING — возвращаем паузу. */
         try { webapis.avplay.pause(); } catch (e) { /* уже на паузе */ }
       }
       if (ok) { emit('time', { position: position, duration: duration }); }
@@ -784,13 +1068,17 @@
     newGeneration();
     /* Ожидающий seek принадлежит закрытой сессии: снимаем его здесь, иначе
        поздний oncurrentplaytime/таймер может вернуть state в playing/paused. */
-    seekWaiter = null;
+    nextSeekSeq();
+    seekReopening = false;
+    pausedBeforeSeek = null;
+    deferredResume = null;
     stopHeartbeat();
     stopProgress();
     saveLocalPosition();
     var at = position;
     var prev = session;
     session = null;
+    baseOffset = 0;
     stopAvplay();
     setState('idle', reason || '');
     /* stop отправляем и на нулевой позиции: иначе сессия и ffmpeg живут до
@@ -830,6 +1118,7 @@
       if (!avplay()) { return false; }
       try {
         webapis.avplay.pause();
+        pausedBeforeSeek = null;
         setState('paused');
         return true;
       } catch (e) {
@@ -841,6 +1130,7 @@
       if (!avplay()) { return false; }
       try {
         webapis.avplay.play();
+        pausedBeforeSeek = null;
         setState('playing');
         return true;
       } catch (e) {

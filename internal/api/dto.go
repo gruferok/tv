@@ -137,6 +137,7 @@ type PlayResponse struct {
 	Stream           string        `json:"stream"`
 	DurationSec      float64       `json:"durationSec"`
 	StartPositionSec float64       `json:"startPositionSec"`
+	BaseOffsetSec    float64       `json:"baseOffsetSec"`
 	Reason           string        `json:"reason,omitempty"`
 	Audio            []TrackDTO    `json:"audio,omitempty"`
 	Subs             []SubtitleDTO `json:"subs,omitempty"`

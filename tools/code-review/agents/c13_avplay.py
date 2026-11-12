@@ -15,7 +15,7 @@ def run(root):
     if player_rel not in js_files(root):
         out.append(finding("info", player_rel, 0, "Клиентский player.js ещё не написан",
                            "Проверка AVPlay-цикла включится вместе с клиентом (docs/07 §7).",
-                           "Реализовать обёртку над webapis.avplay: open/prepareAsync/setCurrentTime/stop."))
+                           "Реализовать обёртку над webapis.avplay: open/prepareAsync/seekTo/stop."))
         return out
     text = read(root, player_rel)
     checks = [
@@ -43,7 +43,7 @@ def run(root):
         out.append(finding("major", player_rel, 0, "Видео через <video>", "Tizen 3.0 не умеет HLS/4K/HDR в <video>.",
                            "Только AVPlay (docs/07 §2)."))
     # seek должен ждать oncurrentplaytime, а не «стрелять и забывать».
-    if re.search(r"setCurrentTime", text) and "oncurrentplaytime" not in text:
+    if re.search(r"avplay\.seekTo", text) and "oncurrentplaytime" not in text:
         out.append(finding("minor", player_rel, 0, "seek без ожидания oncurrentplaytime",
                            "Без подтверждения позиции seek на Tizen 3.0 может «промахнуться» (только keyframe).",
                            "Ждать oncurrentplaytime с повторами (docs/07 §7 п.6)."))

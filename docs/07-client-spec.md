@@ -216,12 +216,12 @@ tools/check-orc-api.py    # сверка вызовов ORC.<модуль>.<ме
 ## 7. Плеер (AVPlay) — жизненный цикл
 
 ```
-1. POST /api/v1/play → {session, stream, mode, fileId? (для torrent), durationSec, startPositionSec, audio[], subs[]}
+1. POST /api/v1/play → {session, stream, mode, fileId? (для torrent), durationSec, startPositionSec, baseOffsetSec, audio[], subs[]}
 2. Если mode != direct: показать «Подготавливаю поток…» с прогрессом (индикатор от orc — /jobs/{id} или heartbeat)
 3. webapis.avplay.open(stream); setDisplayRect(0,0,w,h); setListener({...})
-4. prepareAsync(onSuccess, onError) → setCurrentTime(startPositionSec*1000) → play(); готовность обрабатываем success-callback, не событием setListener `onprepared`
-5. Каждые 10 с: heartbeat (позиция/буфер/дропы) → возможен action: switch_mode
-6. seek: setCurrentTime() с ожиданием oncurrentplaytime; при ошибке — повтор через 500 мс (до 3 раз)
+4. prepareAsync(onSuccess, onError) → если (startPositionSec - baseOffsetSec) > порога, seekTo(ms, onOk, onErr) с таймаутом 1.5 с и нефатальным откатом к 0:00 → play(); готовность обрабатываем success-callback, не событием setListener `onprepared` (выдуманный метод WebAPI для сдвига времени в Tizen 3.0 отсутствует — используется только `webapis.avplay.seekTo`)
+5. Каждые 10 с: heartbeat (позиция/буфер/дропы) → возможен action: switch_mode; логическая позиция = baseOffsetSec + ms/1000
+6. seek: для direct — seekTo(ms, onOk, onErr) под защитой seekSeq и ожидания oncurrentplaytime (до 3 попыток); для HLS со скользящим окном — переоткрытие /play на целевой позиции с обновлением baseOffsetSec
 7. switch_mode: stop() → POST /play (та же позиция) → open(...) → оверлей «Перестраиваю поток…» → play()
 8. stop: POST /play/{session}/stop с позицией; exit: запомнить позицию локально
 ```

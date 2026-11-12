@@ -16,7 +16,7 @@
       ORC.app.go('player', {
         source: source,
         title: opts.title || '',
-        startPositionSec: opts.startPositionSec || 0,
+        startPositionSec: (typeof opts.startPositionSec === 'number') ? opts.startPositionSec : undefined,
         audioTrack: opts.audioTrack,
         subsTrack: opts.subsTrack
       });
@@ -224,7 +224,7 @@
 
         ORC.player.start(source, {
           title: (params && params.title) || '',
-          startPositionSec: (params && params.startPositionSec) || 0,
+          startPositionSec: (params && typeof params.startPositionSec === 'number') ? params.startPositionSec : undefined,
           audioTrack: params && params.audioTrack,
           subsTrack: params && params.subsTrack
         }).then(function () {
