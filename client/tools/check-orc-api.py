@@ -151,6 +151,16 @@ def check_bodies():
 
 
 def main():
+    # Неизвестный ключ — ошибка, а не молчаливое «зелено»: иначе опечатка
+    # в флаге гейта выглядит как успешная проверка.
+    unknown = [a for a in sys.argv[1:] if a not in ('--help', '-h')]
+    if unknown:
+        print('client/tools/check-orc-api.py: неизвестный ключ ' + ' '.join(unknown))
+        print('известные ключи: --help')
+        return 2
+    if len(sys.argv) > 1:
+        print('прогон: python3 client/tools/check-orc-api.py')
+        return 0
     modules = {}
     calls = {}
     files = [os.path.join(CLIENT, fn) for fn in sorted(os.listdir(CLIENT)) if fn.endswith('.js')]
