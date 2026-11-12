@@ -737,7 +737,7 @@ func TestPreloadSemaphoreCapsConcurrencyAndExecLimitsBody(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.TorrServer.Addr = strings.TrimPrefix(srv.URL, "http://")
-	c, err := New(cfg, nil)
+	c, err := New(cfg.TorrServer, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

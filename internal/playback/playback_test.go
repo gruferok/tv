@@ -403,6 +403,11 @@ func TestRegistryReapExpiredPreservesPositionAndDrain(t *testing.T) {
 	}
 }
 
+func newTestResolver() *Resolver {
+	cfg := config.Default()
+	return NewResolver(cfg, config.DefaultTVProfile(cfg), nil, nil)
+}
+
 func TestQualityPresets(t *testing.T) {
 	r := newTestResolver()
 	src4K := store.MediaSource{
