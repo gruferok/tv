@@ -312,7 +312,9 @@ func FinalizeTracks(tracks []Track, preferredLang string) []Track {
 			}
 		}
 		used[norm]++
-		used[code]++
+		if code != norm {
+			used[code]++
+		}
 		tr.Lang = code
 		tr.Title = LangTitle(tr.Lang, tr.Title, tr.Format, tr.Source == "file", tr.Forced)
 	}

@@ -485,7 +485,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			duration = float64(item.DurationSec)
 		}
 		srcReq := sourceFromRequest(req)
-		probedSubs := s.enrichLocalFileIfNeeded(ctx, &src, &item, hasItem, &duration, &srcReq)
+		probedSubs, didProbe := s.enrichLocalFileIfNeeded(ctx, &src, &item, hasItem, &duration, &srcReq)
 		plan, err := s.d.Resolver.PlanFile(ctx, src, duration, srcReq)
 		if err != nil {
 			s.writeError(w, r, err)
@@ -501,7 +501,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 				"videoCodec", plan.VCodec, "audioCodec", plan.ACodec, "audioIdx", plan.AudioIdx,
 				"bitrateKbps", src.BitrateKbps, "durationSec", duration)
 		}
-		subTracks := s.prepareFileSubtitles(ctx, src, probedSubs, req.SubsTrack)
+		subTracks := s.prepareFileSubtitles(ctx, src, probedSubs, didProbe, req.SubsTrack)
 		session := s.d.Registry.New(playback.Session{
 			Mode: plan.Mode, SourceType: "file", MediaID: src.MediaItemID, SourceID: src.ID,
 			StartSec: req.StartPositionSec, PositionSec: req.StartPositionSec,
@@ -892,13 +892,13 @@ func (s *Server) enrichLocalFileIfNeeded(
 	hasItem bool,
 	duration *float64,
 	srcReq *playback.Source,
-) []torrent.SubtitleStreamInfo {
+) ([]torrent.SubtitleStreamInfo, bool) {
 	if src == nil || src.Path == "" || (src.VCodec != "" && *duration > 0) {
-		return nil
+		return nil, false
 	}
 	probeBin := resolveFFprobeBinary(s.d.Cfg.Snapshot())
 	if probeBin == "" {
-		return nil
+		return nil, false
 	}
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -911,11 +911,11 @@ func (s *Server) enrichLocalFileIfNeeded(
 		src.Path,
 	).Output()
 	if err != nil || len(out) == 0 {
-		return nil
+		return nil, false
 	}
 	fi, ok := torrent.ParseFFprobeJSON(out)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	if srcReq != nil {
 		srcReq.VProfile = fi.Profile
@@ -960,7 +960,7 @@ func (s *Server) enrichLocalFileIfNeeded(
 			_ = s.d.Store.Media.UpsertItem(ctx, *item)
 		}
 	}
-	return fi.Subtitles
+	return fi.Subtitles, true
 }
 
 func resolveFFprobeBinary(cfg *config.Config) string {

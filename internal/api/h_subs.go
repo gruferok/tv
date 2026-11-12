@@ -221,6 +221,7 @@ func (s *Server) prepareFileSubtitles(
 	ctx context.Context,
 	src store.MediaSource,
 	probed []torrent.SubtitleStreamInfo,
+	didProbe bool,
 	preferredLang string,
 ) []subtitles.Track {
 	if s.subs == nil || src.Path == "" {
@@ -252,7 +253,7 @@ func (s *Server) prepareFileSubtitles(
 
 	// Если enrichLocalFileIfNeeded пропустил ffprobe (видеокодек и длительность уже были в БД),
 	// а встроенные субтитры для этого файла ещё не индексировались — проверяем потоки разово.
-	if len(probed) == 0 && !hasStoredEmbedded {
+	if !didProbe && len(probed) == 0 && !hasStoredEmbedded {
 		probed = s.probeLocalSubtitles(ctx, src.Path)
 	}
 
