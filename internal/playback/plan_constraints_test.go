@@ -7,6 +7,7 @@ import (
 
 	"orc/internal/config"
 	"orc/internal/store"
+	"orc/internal/torrent"
 )
 
 // planFor собирает resolver с профилем UE49MU6100 и заданным бюджетом канала
@@ -146,6 +147,119 @@ func TestLiftedTranscodeGetsLimits(t *testing.T) {
 	}
 	if plan.MaxHeight != 1080 {
 		t.Fatalf("MaxHeight=%d у поднятого транскода, ожидалось 1080", plan.MaxHeight)
+	}
+}
+
+type stubProbeEngine struct {
+	torrent.Engine
+	probed torrent.FileInfo
+}
+
+func (s stubProbeEngine) ProbeFile(context.Context, string, int) (torrent.FileInfo, error) {
+	return s.probed, nil
+}
+
+func TestPlanTorrentHardwareDecoderMatrix(t *testing.T) {
+	info := torrent.Info{
+		Hash:  "0123456789abcdef0123456789abcdef01234567",
+		Files: []torrent.FileInfo{{ID: 1, Path: "movie.mkv", Size: 4_000_000_000}},
+	}
+	cases := []struct {
+		name     string
+		hdr10    string
+		probed   torrent.FileInfo
+		wantMode string
+		wantHDR  bool
+	}{
+		{
+			name:  "штатный 1080p H.264 8-bit 4:2:0 идёт direct",
+			hdr10: "unknown",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "h264", ACodec: "aac", Profile: "High", PixFmt: "yuv420p",
+				Level: 41, Width: 1920, Height: 1080, BitrateKbps: 10_000, DurationSec: 3600,
+			},
+			wantMode: ModeDirect,
+		},
+		{
+			name:  "штатный 4K HEVC Main 10 (Level 5.1 = 153) при подтверждённом HDR10 идёт direct",
+			hdr10: "true",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "hevc", ACodec: "eac3", Profile: "Main 10", PixFmt: "yuv420p10le",
+				Level: 153, Width: 3840, Height: 2160, BitrateKbps: 28_000, DurationSec: 5400, HDR: "hdr10",
+			},
+			wantMode: ModeDirect,
+		},
+		{
+			name:  "H.264 High 10 (yuv420p10le) уходит в transcode с ограничениями",
+			hdr10: "true",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "h264", ACodec: "aac", Profile: "High 10", PixFmt: "yuv420p10le",
+				Level: 41, Width: 1920, Height: 1080, BitrateKbps: 8_000, DurationSec: 1500,
+			},
+			wantMode: ModeTranscode,
+		},
+		{
+			name:  "HEVC Dolby Vision Profile 5 (dvh1 без базового слоя) уходит в transcode",
+			hdr10: "true",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "hevc", ACodec: "eac3", CodecTag: "dvh1", Profile: "Main 10", PixFmt: "yuv420p10le",
+				Level: 150, Width: 3840, Height: 2160, BitrateKbps: 20_000, DurationSec: 3600,
+				DVProfile: 5, DVBLSignalCompatID: 0,
+			},
+			wantMode: ModeTranscode,
+		},
+		{
+			name:  "HEVC Dolby Vision Profile 8.1 (совместимый HDR10 BL) идёт direct на HDR10-панели",
+			hdr10: "true",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "hevc", ACodec: "eac3", CodecTag: "hev1", Profile: "Main 10", PixFmt: "yuv420p10le",
+				Level: 153, Width: 3840, Height: 2160, BitrateKbps: 25_000, DurationSec: 3600,
+				HDR: "hdr10", DVProfile: 8, DVBLSignalCompatID: 1,
+			},
+			wantMode: ModeDirect,
+		},
+		{
+			name:  "HEVC Dolby Vision Profile 8.1 на неподтверждённой панели уходит в transcode + HDRToSDR",
+			hdr10: "unknown",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "hevc", ACodec: "eac3", CodecTag: "hev1", Profile: "Main 10", PixFmt: "yuv420p10le",
+				Level: 153, Width: 3840, Height: 2160, BitrateKbps: 25_000, DurationSec: 3600,
+				HDR: "hdr10", DVProfile: 8, DVBLSignalCompatID: 1,
+			},
+			wantMode: ModeTranscode,
+			wantHDR:  true,
+		},
+		{
+			name:  "HEVC 4:2:2 (yuv422p10le) уходит в transcode",
+			hdr10: "true",
+			probed: torrent.FileInfo{
+				ID: 1, VCodec: "hevc", ACodec: "aac", Profile: "Format Range Extensions", PixFmt: "yuv422p10le",
+				Level: 150, Width: 1920, Height: 1080, BitrateKbps: 15_000, DurationSec: 3600,
+			},
+			wantMode: ModeTranscode,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			prof := config.DefaultTVProfile(cfg)
+			prof.Video.HDR10 = tc.hdr10
+			r := NewResolver(cfg, prof, stubProbeEngine{probed: tc.probed}, nil)
+			plan, err := r.PlanTorrent(context.Background(), info, 1, Source{Type: "torrent", Hash: info.Hash, FileID: 1})
+			if err != nil {
+				t.Fatalf("PlanTorrent: %v", err)
+			}
+			if plan.Mode != tc.wantMode {
+				t.Fatalf("Mode=%q (reason=%q), ожидалось %q", plan.Mode, plan.Reason, tc.wantMode)
+			}
+			if plan.HDRToSDR != tc.wantHDR {
+				t.Fatalf("HDRToSDR=%v, ожидалось %v (reason=%q)", plan.HDRToSDR, tc.wantHDR, plan.Reason)
+			}
+			if tc.wantMode == ModeTranscode && (plan.MaxBitrateKbps <= 0 || plan.MaxHeight != 1080) {
+				t.Fatalf("транскод обязан навесить лимиты: MaxBitrateKbps=%d MaxHeight=%d", plan.MaxBitrateKbps, plan.MaxHeight)
+			}
+		})
 	}
 }
 

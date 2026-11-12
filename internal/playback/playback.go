@@ -31,15 +31,21 @@ const (
 	ModeTranscode = "transcode"
 )
 
-// Source — то, что просит клиент.
+// Source — то, что просит клиент (плюс обогащение видеопотока из ffprobe на время расчёта плана).
 type Source struct {
-	Type     string  `json:"type"` // torrent | file
-	Hash     string  `json:"hash,omitempty"`
-	FileID   int     `json:"fileId,omitempty"`
-	MediaID  string  `json:"id,omitempty"`
-	AudioIdx int     `json:"audioIdx,omitempty"`
-	SubsLang string  `json:"subsLang,omitempty"`
-	StartSec float64 `json:"startPositionSec,omitempty"`
+	Type               string  `json:"type"` // torrent | file
+	Hash               string  `json:"hash,omitempty"`
+	FileID             int     `json:"fileId,omitempty"`
+	MediaID            string  `json:"id,omitempty"`
+	AudioIdx           int     `json:"audioIdx,omitempty"`
+	SubsLang           string  `json:"subsLang,omitempty"`
+	StartSec           float64 `json:"startPositionSec,omitempty"`
+	VProfile           string  `json:"-"`
+	PixFmt             string  `json:"-"`
+	VLevel             int     `json:"-"`
+	VCodecTag          string  `json:"-"`
+	DVProfile          int     `json:"-"`
+	DVBLSignalCompatID int     `json:"-"`
 }
 
 // Plan — решение resolver'а.
@@ -314,6 +320,17 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 	}
 
 	videoOK := profile.VideoSupported(vcodec, container)
+	streamOK, streamReason := profile.CheckVideoStream(config.VideoStreamInfo{
+		Codec:              vcodec,
+		Profile:            srcReq.VProfile,
+		PixFmt:             srcReq.PixFmt,
+		Level:              srcReq.VLevel,
+		Width:              src.Width,
+		Height:             src.Height,
+		CodecTag:           srcReq.VCodecTag,
+		DVProfile:          srcReq.DVProfile,
+		DVBLSignalCompatID: srcReq.DVBLSignalCompatID,
+	})
 	switch {
 	case vcodec == "":
 		// Кодек не подтверждён (локальный скан без ffprobe): нельзя утверждать,
@@ -324,17 +341,23 @@ func (r *Resolver) planFile(ctx context.Context, src store.MediaSource, duration
 		} else {
 			want(ModeDirect, "кодеки видео не подтверждены — direct по контейнеру "+container)
 		}
-	case !videoOK:
-		if profile.VideoCodecSupported(vcodec) {
-			// Кодек ТВ понимает, а контейнер — нет (HEVC в AVI, H.264 в MPG):
-			// лечится ремуксом, перекодирование не нужно.
-			want(ModeRemux, "контейнер "+container+" не поддержан — перепаковка в MKV/TS")
-		} else {
+	case !streamOK:
+		if !profile.VideoCodecSupported(vcodec) {
 			// Неподдерживаемый кодек (AV1, VP9, MPEG-4…) перекодируем в H.264:
 			// раньше такой файл отвергался как «формат не поддерживается», хотя
 			// транскод решает задачу (ревью 2026-10-29, C14).
 			want(ModeTranscode, "видео "+vcodec+"/"+container+" не поддержано — транскод в H.264")
+		} else {
+			// Профиль/глубина цвета/субдискретизация/уровень/Dolby Vision P5 не поддерживаются декодером ТВ.
+			if !profile.ContainerSupported(container) {
+				want(ModeRemux, "контейнер "+container+" не поддержан — перепаковка в MKV/TS")
+			}
+			want(ModeTranscode, streamReason)
 		}
+	case !videoOK:
+		// Кодек и параметры потока ТВ понимает, а контейнер — нет (HEVC в AVI, H.264 в MPG):
+		// лечится ремуксом, перекодирование не нужно.
+		want(ModeRemux, "контейнер "+container+" не поддержан — перепаковка в MKV/TS")
 	}
 
 	// Звук: если дорожка не поддержана — как минимум ремукс; если и это не
@@ -396,12 +419,21 @@ func (r *Resolver) PlanTorrent(ctx context.Context, info torrent.Info, fileID in
 	if fi.ID == 0 {
 		return Plan{}, torrent.ErrNotReady
 	}
-	if probed, err := r.engine.ProbeFile(ctx, info.Hash, fi.ID); err == nil {
-		fi.VCodec, fi.ACodec = probed.VCodec, probed.ACodec
-		fi.BitrateKbps, fi.DurationSec = probed.BitrateKbps, probed.DurationSec
-		/* HDR из ffprobe: без него resolver считал HDR10-раздачу обычной и
-		   отдавал её на неподтверждённую панель (ревью 2026-10-29, C14). */
-		fi.HDR = probed.HDR
+	if r.engine != nil {
+		if probed, err := r.engine.ProbeFile(ctx, info.Hash, fi.ID); err == nil {
+			fi.VCodec, fi.ACodec = probed.VCodec, probed.ACodec
+			fi.Width, fi.Height = probed.Width, probed.Height
+			fi.BitrateKbps, fi.DurationSec = probed.BitrateKbps, probed.DurationSec
+			/* HDR и профиль/глубина цвета/Dolby Vision из ffprobe: без них resolver
+			   отдавал H.264 Hi10P и DV Profile 5 как direct (звук есть, видео нет). */
+			fi.HDR = probed.HDR
+			srcReq.VProfile = probed.Profile
+			srcReq.PixFmt = probed.PixFmt
+			srcReq.VLevel = probed.Level
+			srcReq.VCodecTag = probed.CodecTag
+			srcReq.DVProfile = probed.DVProfile
+			srcReq.DVBLSignalCompatID = probed.DVBLSignalCompatID
+		}
 	}
 	src := store.MediaSource{
 		Type: "torrent", TorrentHash: info.Hash, FileIndex: fi.ID,

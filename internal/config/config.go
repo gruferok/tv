@@ -187,13 +187,17 @@ type Browser struct {
 // WS-remote Samsung: ws://<ТВ>:8001 (2016+) либо wss://<ТВ>:8002 с токеном (2018+).
 // Для 2017 M-серии пробуем оба порта (T-25). Pairing одноразовый: «Разрешить» на ТВ.
 type TV struct {
-	IP           string `json:"ip"`           // 192.168.1.60
-	Port         int    `json:"port"`         // 8001 | 8002 — из порта выводится схема: 8002 → wss
-	Token        string `json:"token"`        // токен паринга WS-remote
-	MAC          string `json:"mac"`          // для Wake-on-LAN (кнопка «Разбудить» в панели)
-	AppID        string `json:"appId"`        // наше приложение: OrcTv00.App
-	BrowserAppID string `json:"browserAppId"` // штатный браузер ТВ: org.tizen.browser
-	KeyDelayMs   int    `json:"keyDelayMs"`   // пауза между ключами (ТВ не любит очередь)
+	IP                     string `json:"ip"`                               // 192.168.1.60
+	Port                   int    `json:"port"`                             // 8001 | 8002 — из порта выводится схема: 8002 → wss
+	Token                  string `json:"token"`                            // токен паринга WS-remote
+	MAC                    string `json:"mac"`                              // для Wake-on-LAN (кнопка «Разбудить» в панели)
+	AppID                  string `json:"appId"`                            // наше приложение: OrcTv00.App
+	BrowserAppID           string `json:"browserAppId"`                     // штатный браузер ТВ: org.tizen.browser
+	KeyDelayMs             int    `json:"keyDelayMs"`                       // пауза между ключами (ТВ не любит очередь)
+	HDR10                  string `json:"hdr10,omitempty"`                  // оверрайд HDR10: supported | unsupported | unknown
+	DisableHEVC            bool   `json:"disableHevc,omitempty"`            // принудительно отключить аппаратный HEVC
+	DisableH264            bool   `json:"disableH264,omitempty"`            // принудительно отключить аппаратный H.264
+	MaxBitrateOverrideMbps int    `json:"maxBitrateOverrideMbps,omitempty"` // явный оверрайд потолка битрейта Мбит/с (0 — из linkBudgetPercent)
 }
 
 // TVLink — транспорт «панель ↔ приложение» (docs/12 §5.4, ADR-14).
@@ -330,6 +334,14 @@ func (c *Config) Validate() error {
 	}
 	if c.TV.IP != "" && c.TV.Port != 8001 && c.TV.Port != 8002 {
 		errs = append(errs, "tv.port: WS-remote Samsung отвечает на 8001 (ws) или 8002 (wss)")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.TV.HDR10)) {
+	case "", "unknown", "supported", "unsupported", "true", "false":
+	default:
+		errs = append(errs, "tv.hdr10: ожидается supported, unsupported или unknown")
+	}
+	if c.TV.MaxBitrateOverrideMbps < 0 {
+		errs = append(errs, "tv.maxBitrateOverrideMbps: не может быть отрицательным")
 	}
 	if c.TVLink.LongPollSec < 5 || c.TVLink.LongPollSec > 60 {
 		errs = append(errs, "tvlink.longPollSec: ожидается 5..60 (дольше — таймауты прокси)")

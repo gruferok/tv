@@ -114,6 +114,18 @@ func (s *Server) setTVBudget(linkBudgetPercent int) config.TVProfile {
 	return cp
 }
 
+func (s *Server) applyTVConfig(cfg *config.Config) config.TVProfile {
+	s.tvMu.Lock()
+	base := config.DefaultTVProfile(cfg)
+	if s.tv.MaxLinkMbps > 0 {
+		base.MaxLinkMbps = s.tv.MaxLinkMbps
+	}
+	s.tv = config.ApplyTVOverrides(base, cfg)
+	cp := s.tv.Clone()
+	s.tvMu.Unlock()
+	return cp
+}
+
 // routes — таблица маршрутов. Порядок и набор соответствуют docs/08.
 func (s *Server) routes() {
 	m := s.mux

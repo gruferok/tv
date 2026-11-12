@@ -163,3 +163,38 @@ func TestSnapshotDeepCopiesAllSlicesAndSaveTVToken(t *testing.T) {
 		t.Fatalf("TV.Token на диске = %q, ожидалось paired-secret", loaded.TV.Token)
 	}
 }
+
+func TestBuildTVProfileOverridesAndValidation(t *testing.T) {
+	cfg := Default()
+	base := BuildTVProfile(cfg)
+	if !base.Video.H264 || !base.Video.HEVC || base.Video.HDR10 != "unknown" || base.Video.MaxBitrateMbps != 63 {
+		t.Fatalf("базовый профиль без оверрайдов не совпал с ожидаемым: %+v", base.Video)
+	}
+
+	cfg.TV.HDR10 = "supported"
+	cfg.TV.DisableHEVC = true
+	cfg.TV.MaxBitrateOverrideMbps = 45
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("валидные оверрайды TV отклонены: %v", err)
+	}
+	over := BuildTVProfile(cfg)
+	if over.Video.HDR10 != "true" || over.Video.HEVC || !over.Video.H264 || over.Video.MaxBitrateMbps == 63 {
+		t.Fatalf("оверрайды BuildTVProfile применены неверно: %+v", over.Video)
+	}
+	if over.Video.MaxBitrateMbps != 45 {
+		t.Fatalf("ожидался оверрайд бюджета 45 Мбит/с, получено %d", over.Video.MaxBitrateMbps)
+	}
+
+	cfg.TV.HDR10 = "unsupported"
+	cfg.TV.DisableH264 = true
+	over2 := BuildTVProfile(cfg)
+	if over2.Video.HDR10 != "false" || over2.Video.H264 {
+		t.Fatalf("unsupported/DisableH264 применены неверно: %+v", over2.Video)
+	}
+
+	bad := Default()
+	bad.TV.HDR10 = "maybe"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("недопустимый tv.hdr10 должен отвергаться Validate()")
+	}
+}

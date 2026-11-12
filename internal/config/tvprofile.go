@@ -1,5 +1,10 @@
 package config
 
+import (
+	"fmt"
+	"strings"
+)
+
 // TVProfile — профиль телевизора (docs/08 §2, GET /api/v1/tv-profile).
 // Создаётся по итогам Sprint 0 (docs/specs/hardware-verification.md) и правится в веб-морде
 // без пересборки клиента. Профиль — единственный источник решений Playback Resolver'а.
@@ -107,6 +112,54 @@ func DefaultTVProfile(cfg *Config) TVProfile {
 	}
 }
 
+// ApplyTVOverrides накладывает оверрайды декодера из секции tv и бюджет канала поверх base.
+func ApplyTVOverrides(base TVProfile, cfg *Config) TVProfile {
+	p := base.Clone()
+	snap := cfg.Snapshot()
+	if snap == nil {
+		return p
+	}
+	if snap.TV.DisableH264 {
+		p.Video.H264 = false
+	}
+	if snap.TV.DisableHEVC {
+		p.Video.HEVC = false
+	}
+	switch strings.ToLower(strings.TrimSpace(snap.TV.HDR10)) {
+	case "supported", "true":
+		p.Video.HDR10 = "true"
+	case "unsupported", "false":
+		p.Video.HDR10 = "false"
+	case "unknown":
+		p.Video.HDR10 = "unknown"
+	}
+	if snap.TV.MaxBitrateOverrideMbps > 0 {
+		p.Video.MaxBitrateMbps = snap.TV.MaxBitrateOverrideMbps
+	} else {
+		p.Video.MaxBitrateMbps = TVProfileBudget(p.MaxLinkMbps, snap.Playback.LinkBudgetPercent)
+	}
+	return p
+}
+
+// BuildTVProfile собирает профиль ТВ из дефолтов модели и оверрайдов конфига (docs/06 §3, §5).
+func BuildTVProfile(cfg *Config) TVProfile {
+	return ApplyTVOverrides(DefaultTVProfile(cfg), cfg)
+}
+
+// VideoStreamInfo — расширенные параметры видеодорожки из ffprobe для проверки декодера ТВ.
+// Пустые/нулевые поля означают «неизвестно» (обратная совместимость со сканом без ffprobe).
+type VideoStreamInfo struct {
+	Codec              string
+	Profile            string
+	PixFmt             string
+	Level              int
+	Width              int
+	Height             int
+	CodecTag           string
+	DVProfile          int
+	DVBLSignalCompatID int
+}
+
 // AudioSupported сообщает, играет ли ТВ кодек напрямую (или нужен транскод).
 // Возвращает (поддержан, уверенность). Для DTS/T-7 уверенности нет до проверки на железе.
 func (p TVProfile) AudioSupported(codec string) (bool, bool) {
@@ -178,7 +231,7 @@ func (p TVProfile) VideoSupported(vcodec, container string) bool {
 // кодек» (транскод).
 func (p TVProfile) VideoCodecSupported(vcodec string) bool {
 	switch normalizeCodec(vcodec) {
-	case "hevc", "h265":
+	case "hevc", "h265", "hev1", "hvc1":
 		return p.Video.HEVC
 	case "h264", "avc1", "avc":
 		return p.Video.H264
@@ -187,9 +240,129 @@ func (p TVProfile) VideoCodecSupported(vcodec string) bool {
 	}
 }
 
+// CheckVideoStream проверяет аппаратные ограничения декодера UE49MU6100 (Tizen 3.0)
+// по кодеку, профилю, глубине цвета, субдискретизации, уровню, разрешению и Dolby Vision.
+// Пустые profile/pix_fmt/level не бракуют поток (обратная совместимость).
+func (p TVProfile) CheckVideoStream(v VideoStreamInfo) (bool, string) {
+	codec := normalizeCodec(v.Codec)
+	if codec == "" {
+		return true, ""
+	}
+	if !p.VideoCodecSupported(v.Codec) {
+		return false, "видео " + v.Codec + " не поддержано профилем ТВ — транскод в H.264"
+	}
+	prof := strings.ToLower(strings.TrimSpace(v.Profile))
+	pix := strings.ToLower(strings.TrimSpace(v.PixFmt))
+	tag := strings.ToLower(strings.TrimSpace(v.CodecTag))
+
+	if isH264(v.Codec) {
+		if strings.Contains(prof, "high 10") || strings.Contains(prof, "hi10") || strings.Contains(prof, "high 12") ||
+			strings.Contains(pix, "10le") || strings.Contains(pix, "10be") ||
+			strings.Contains(pix, "12le") || strings.Contains(pix, "12be") ||
+			strings.Contains(pix, "p10") || strings.Contains(pix, "p12") {
+			return false, fmt.Sprintf("H.264 10/12-bit (%s) не декодируется аппаратно на Tizen 3.0 — транскод в 8-bit H.264",
+				describeVideoStream(v.Profile, v.PixFmt))
+		}
+		if hasNon420Chroma(prof, pix) {
+			return false, fmt.Sprintf("субдискретизация H.264 (%s) не поддержана (нужен 4:2:0) — транскод в H.264",
+				describeVideoStream(v.Profile, v.PixFmt))
+		}
+		if v.Level > 51 {
+			return false, fmt.Sprintf("уровень H.264 Level %s выше потолка 5.1 — транскод в H.264",
+				formatVideoLevel(v.Level, false))
+		}
+		if v.Width > 3840 || v.Height > 2160 {
+			return false, fmt.Sprintf("разрешение H.264 %dx%d выше потолка 3840x2160 — транскод в H.264",
+				v.Width, v.Height)
+		}
+		return true, ""
+	}
+
+	if isHEVC(v.Codec) {
+		// Dolby Vision без базового слоя HDR10/SDR: Profile 5 (IPTPQc2),
+		// любой DV с dv_bl_signal_compatibility_id == 0, либо dvh1/dvhe без совместимого BL.
+		hasCompatBL := (v.DVProfile == 7 || v.DVProfile == 8) &&
+			(v.DVBLSignalCompatID == 1 || v.DVBLSignalCompatID == 2 || v.DVBLSignalCompatID == 4)
+		if v.DVProfile == 5 || (v.DVProfile > 0 && v.DVBLSignalCompatID == 0) ||
+			((tag == "dvh1" || tag == "dvhe") && !hasCompatBL) {
+			return false, fmt.Sprintf("Dolby Vision без базового слоя HDR10/SDR (профиль %d, тег %s) не декодируется на Tizen 3.0 — транскод в H.264",
+				v.DVProfile, v.CodecTag)
+		}
+		if strings.Contains(prof, "main 12") || strings.Contains(pix, "12le") ||
+			strings.Contains(pix, "12be") || strings.Contains(pix, "p12") {
+			return false, fmt.Sprintf("HEVC 12-bit (%s) не декодируется аппаратно на Tizen 3.0 — транскод в H.264",
+				describeVideoStream(v.Profile, v.PixFmt))
+		}
+		if hasNon420Chroma(prof, pix) {
+			return false, fmt.Sprintf("субдискретизация HEVC (%s) не поддержана (нужен 4:2:0) — транскод в H.264",
+				describeVideoStream(v.Profile, v.PixFmt))
+		}
+		if hevcLevelUnsupported(v.Level) {
+			return false, fmt.Sprintf("уровень HEVC Level %s выше потолка 5.1 — транскод в H.264",
+				formatVideoLevel(v.Level, true))
+		}
+		if v.Width > 3840 || v.Height > 2160 {
+			return false, fmt.Sprintf("разрешение HEVC %dx%d выше потолка 3840x2160 — транскод в H.264",
+				v.Width, v.Height)
+		}
+	}
+	return true, ""
+}
+
+func isH264(vcodec string) bool {
+	c := normalizeCodec(vcodec)
+	return c == "h264" || c == "avc1" || c == "avc"
+}
+
 func isHEVC(vcodec string) bool {
 	c := normalizeCodec(vcodec)
-	return c == "hevc" || c == "h265"
+	return c == "hevc" || c == "h265" || c == "hev1" || c == "hvc1"
+}
+
+func hasNon420Chroma(prof, pix string) bool {
+	return strings.Contains(pix, "422") || strings.Contains(pix, "444") ||
+		strings.Contains(prof, "4:2:2") || strings.Contains(prof, "4:4:4") ||
+		strings.Contains(prof, "high 422") || strings.Contains(prof, "high 444")
+}
+
+// hevcLevelUnsupported учитывает оба представления уровня HEVC:
+// в ffprobe general_level_idc кодируется как level*30 (L5.0=150, L5.1=153, L5.2=156),
+// а в сокращённой записи — как level*10 (L5.1=51, L5.2=52).
+func hevcLevelUnsupported(level int) bool {
+	if level <= 0 {
+		return false
+	}
+	if level >= 90 {
+		return level > 153
+	}
+	return level > 51
+}
+
+func formatVideoLevel(level int, hevc bool) string {
+	if hevc && level >= 90 {
+		major := level / 30
+		minor := (level % 30) / 3
+		return fmt.Sprintf("%d.%d", major, minor)
+	}
+	if level >= 10 {
+		return fmt.Sprintf("%d.%d", level/10, level%10)
+	}
+	return fmt.Sprintf("%d", level)
+}
+
+func describeVideoStream(profile, pixFmt string) string {
+	p := strings.TrimSpace(profile)
+	px := strings.TrimSpace(pixFmt)
+	switch {
+	case p != "" && px != "":
+		return p + "/" + px
+	case p != "":
+		return p
+	case px != "":
+		return px
+	default:
+		return "unknown"
+	}
 }
 
 func normalizeCodec(s string) string {

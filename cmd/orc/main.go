@@ -141,7 +141,7 @@ func main() {
 	}
 
 	// 7. Профиль ТВ, resolver, HLS-прокси, реестр сессий.
-	tvProfile := config.DefaultTVProfile(cfg)
+	tvProfile := config.BuildTVProfile(cfg)
 	resolver := playback.NewResolver(cfg, tvProfile, engineIface, lg)
 	registry := playback.NewRegistry(lg)
 	hlsProxy := hls.New(cfg, engineIface, registry, sup, lg, cfg.Resolve(filepath.Join("data", "cache", "hls")))

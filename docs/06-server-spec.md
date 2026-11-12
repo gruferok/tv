@@ -86,10 +86,12 @@ web/                       # веб-морда (статика, вшита че�
                "muteAudio": true, "hardwareAcceleration": true,
                "sniffPatterns": ["\\.m3u8", "\\.mpd", "\\.ism/Manifest", "\\.ts(\\?|$)", "\\.mp4(\\?|$)"],
                "recipesPath": "config/browser.recipes.json", "maxTabs": 2, "idleStopSec": 900 },
-  // ТВ как управляемое устройство (docs/12 §5.6): WS-remote 8001 (ws) / 8002 (wss+token),
-  // MAC — для Wake-on-LAN, appId — наше приложение (client/config.xml).
+  // ТВ как управляемое устройство (docs/12 §5.6) и оверрайды декодера:
+  // WS-remote 8001 (ws) / 8002 (wss+token), MAC — для Wake-on-LAN, appId — наше приложение;
+  // hdr10: "unknown"|"supported"|"unsupported", disableHevc/disableH264, maxBitrateOverrideMbps (0 — из linkBudgetPercent).
   "tv": { "ip": "192.168.1.60", "port": 8001, "token": "", "mac": "",
-          "appId": "Jellyfin01.App", "browserAppId": "org.tizen.browser", "keyDelayMs": 120 },
+          "appId": "Jellyfin01.App", "browserAppId": "org.tizen.browser", "keyDelayMs": 120,
+          "hdr10": "unknown", "disableHevc": false, "disableH264": false, "maxBitrateOverrideMbps": 0 },
   // канал «панель ↔ приложение» (docs/12 §5.4, ADR-14): long-poll команд и частота состояния
   // stateHz пока не читается кодом (клиент публикует 1 Гц, панель опрашивает 1 Гц) —
   // поле оставлено как зарезервированное, см. ревью 10 от 25.10.2026, п.9.2
@@ -175,6 +177,7 @@ schema_version(version INT, applied_at TEXT);
 | Ограничение | Решение | Что уходит в ffmpeg |
 |---|---|---|
 | кодек ТВ не понимает (AV1, VP9, MPEG-4) | `transcode` (раньше — ошибка `UNSUPPORTED_FORMAT`) | H.264 (`-c:v libx264`/hw), `-maxrate`/`-bufsize` из бюджета |
+| профиль/глубина цвета/DV вне декодера Tizen 3.0 (H.264 10/12-bit Hi10P, 4:2:2/4:4:4, Level > 5.1, > 4K, HEVC 12-bit, Dolby Vision Profile 5 / `dvh1` без HDR10/SDR BL) | `transcode` | 8-bit H.264 (`yuv420p`), `-maxrate`/`-bufsize`, `scale <= 1080p` |
 | контейнер не из профиля (`containers`), кодек понимает (HEVC в AVI, H.264 в MPG) | `remux` | `-c:v copy` |
 | звук не поддержан / `dts` без подтверждения (T-7) | не ниже `remux` | `-c:a aac -ac 2 -b:a 192k` |
 | `bitrate × 1.15 > бюджет` | `transcode` | `-maxrate <бюджет>k -bufsize 2×` |

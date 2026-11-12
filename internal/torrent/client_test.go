@@ -612,3 +612,54 @@ func TestHDRFromTransfer(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeFileSkipsAttachedPicAndExtractsStreamDetails(t *testing.T) {
+	// Вшитая обложка mjpeg (attached_pic=1) стоит ПЕРЕД реальной дорожкой HEVC DV Profile 8.1;
+	// вторая дорожка видео имеет default=1 и должна победить.
+	f := &fakeTorrServer{ffpBody: `{
+		"streams": [
+			{"codec_type":"video","codec_name":"mjpeg","width":600,"height":900,"disposition":{"attached_pic":1,"default":0}},
+			{"codec_type":"video","codec_name":"h264","profile":"Main","pix_fmt":"yuv420p","level":40,"width":1280,"height":720,"disposition":{"attached_pic":0,"default":0}},
+			{"codec_type":"video","codec_name":"hevc","codec_tag_string":"hev1","profile":"Main 10","pix_fmt":"yuv420p10le","level":153,"width":3840,"height":2160,"disposition":{"attached_pic":0,"default":1},
+			 "side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":1}]},
+			{"codec_type":"audio","codec_name":"eac3","disposition":{"default":1}}
+		],
+		"format":{"duration":"5400.0","bit_rate":"24000000"}
+	}`}
+	c := newFakeClient(t, f)
+	fi, err := c.ProbeFile(context.Background(), "abc", 2)
+	if err != nil {
+		t.Fatalf("ProbeFile: %v", err)
+	}
+	if fi.VCodec != "hevc" || fi.Width != 3840 || fi.Height != 2160 {
+		t.Fatalf("ожидалась дорожка hevc 3840x2160 (default=1, обложка mjpeg отсеяна), получено %+v", fi)
+	}
+	if fi.Profile != "Main 10" || fi.PixFmt != "yuv420p10le" || fi.Level != 153 || fi.CodecTag != "hev1" {
+		t.Fatalf("профиль/pix_fmt/level/tag разобраны неверно: %+v", fi)
+	}
+	if fi.DVProfile != 8 || fi.DVBLSignalCompatID != 1 || fi.HDR != "hdr10" {
+		t.Fatalf("Dolby Vision Profile 8.1 должен выставлять DVProfile=8, Compat=1 и HDR=hdr10: %+v", fi)
+	}
+}
+
+func TestProbeFileExtractsDolbyVisionProfile5WithoutHDR10(t *testing.T) {
+	f := &fakeTorrServer{ffpBody: `{
+		"streams": [
+			{"codec_type":"video","codec_name":"hevc","codec_tag_string":"dvh1","profile":"Main 10","pix_fmt":"yuv420p10le","level":150,"width":3840,"height":2160,
+			 "side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":5,"dv_bl_signal_compatibility_id":0}]},
+			{"codec_type":"audio","codec_name":"eac3"}
+		],
+		"format":{"duration":"3600","bit_rate":"18000000"}
+	}`}
+	c := newFakeClient(t, f)
+	fi, err := c.ProbeFile(context.Background(), "abc", 1)
+	if err != nil {
+		t.Fatalf("ProbeFile: %v", err)
+	}
+	if fi.DVProfile != 5 || fi.DVBLSignalCompatID != 0 || fi.CodecTag != "dvh1" {
+		t.Fatalf("DV Profile 5 разобран неверно: %+v", fi)
+	}
+	if fi.HDR != "" {
+		t.Fatalf("DV Profile 5 не имеет базового слоя HDR10, ожидался пустой HDR, получено %q", fi.HDR)
+	}
+}

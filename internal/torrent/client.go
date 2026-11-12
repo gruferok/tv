@@ -114,7 +114,13 @@ type FileInfo struct {
 	/* HDR — динамический диапазон из ffprobe (hdr10/hlg). Без него resolver
 	   не знает, что поток HDR, и отдаёт его на SDR-панель как есть
 	   (ревью 2026-10-29, C14). */
-	HDR string `json:"hdr,omitempty"`
+	HDR                string `json:"hdr,omitempty"`
+	Profile            string `json:"profile,omitempty"`
+	PixFmt             string `json:"pixFmt,omitempty"`
+	Level              int    `json:"level,omitempty"`
+	CodecTag           string `json:"codecTag,omitempty"`
+	DVProfile          int    `json:"dvProfile,omitempty"`
+	DVBLSignalCompatID int    `json:"dvBlSignalCompatId,omitempty"`
 }
 
 // Info — состояние раздачи.
@@ -598,15 +604,29 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 	if err != nil {
 		return FileInfo{}, err
 	}
+	type probeStream struct {
+		CodecType      string `json:"codec_type"`
+		CodecName      string `json:"codec_name"`
+		CodecTagString string `json:"codec_tag_string"`
+		Profile        string `json:"profile"`
+		PixFmt         string `json:"pix_fmt"`
+		Level          int    `json:"level"`
+		Width          int    `json:"width"`
+		Height         int    `json:"height"`
+		ColorTransfer  string `json:"color_transfer"`
+		Disposition    struct {
+			Default     int `json:"default"`
+			AttachedPic int `json:"attached_pic"`
+		} `json:"disposition"`
+		SideDataList []struct {
+			SideDataType            string `json:"side_data_type"`
+			DVProfile               int    `json:"dv_profile"`
+			DVBLSignalCompatibility int    `json:"dv_bl_signal_compatibility_id"`
+		} `json:"side_data_list"`
+	}
 	var probe struct {
-		Streams []struct {
-			CodecType     string `json:"codec_type"`
-			CodecName     string `json:"codec_name"`
-			Width         int    `json:"width"`
-			Height        int    `json:"height"`
-			ColorTransfer string `json:"color_transfer"`
-		} `json:"streams"`
-		Format struct {
+		Streams []probeStream `json:"streams"`
+		Format  struct {
 			Duration string `json:"duration"`
 			BitRate  string `json:"bit_rate"`
 		} `json:"format"`
@@ -615,18 +635,56 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 		return FileInfo{ID: fileID}, nil // ffprobe не ответил — не критично, обогащение «лучшее усилие»
 	}
 	out := FileInfo{ID: fileID}
-	for _, s := range probe.Streams {
+	var chosenVideo *probeStream
+	var chosenAudio *probeStream
+	for i := range probe.Streams {
+		s := &probe.Streams[i]
 		switch s.CodecType {
 		case "video":
-			if out.VCodec == "" {
-				out.VCodec, out.Width, out.Height = s.CodecName, s.Width, s.Height
-				out.HDR = hdrFromTransfer(s.ColorTransfer)
+			// Вшитые обложки (attached_pic=1 или mjpeg/png/bmp/gif/webp/tiff)
+			// идут в streams[] с codec_type="video": без отсева они маскировали
+			// реальную видеодорожку фильма или уводили кодек в mjpeg.
+			if s.Disposition.AttachedPic == 1 || isStillImageCodec(s.CodecName) {
+				continue
+			}
+			if chosenVideo == nil || (chosenVideo.Disposition.Default != 1 && s.Disposition.Default == 1) {
+				chosenVideo = s
 			}
 		case "audio":
-			if out.ACodec == "" {
-				out.ACodec = s.CodecName
+			if chosenAudio == nil || (chosenAudio.Disposition.Default != 1 && s.Disposition.Default == 1) {
+				chosenAudio = s
 			}
 		}
+	}
+	if chosenVideo != nil {
+		out.VCodec = chosenVideo.CodecName
+		out.Width = chosenVideo.Width
+		out.Height = chosenVideo.Height
+		out.Profile = chosenVideo.Profile
+		out.PixFmt = chosenVideo.PixFmt
+		out.Level = chosenVideo.Level
+		out.CodecTag = chosenVideo.CodecTagString
+		out.HDR = hdrFromTransfer(chosenVideo.ColorTransfer)
+		for _, sd := range chosenVideo.SideDataList {
+			isDovi := strings.Contains(strings.ToLower(sd.SideDataType), "dovi")
+			if isDovi || sd.DVProfile > 0 || sd.DVBLSignalCompatibility > 0 {
+				if sd.DVProfile > 0 {
+					out.DVProfile = sd.DVProfile
+				}
+				if sd.DVBLSignalCompatibility > 0 {
+					out.DVBLSignalCompatID = sd.DVBLSignalCompatibility
+				}
+			}
+		}
+		// Dolby Vision с базовой совместимостью HDR10 (Profile 7/8, BL compat 1 или 2):
+		// даже если color_transfer пуст в контейнере, базовый слой HDR10 требует той же политики.
+		if out.HDR == "" && (out.DVProfile == 7 || out.DVProfile == 8) &&
+			(out.DVBLSignalCompatID == 1 || out.DVBLSignalCompatID == 2) {
+			out.HDR = "hdr10"
+		}
+	}
+	if chosenAudio != nil {
+		out.ACodec = chosenAudio.CodecName
 	}
 	if d, err := strconv.ParseFloat(probe.Format.Duration, 64); err == nil {
 		out.DurationSec = int(d)
@@ -635,6 +693,14 @@ func (c *Client) ProbeFile(ctx context.Context, hash string, fileID int) (FileIn
 		out.BitrateKbps = int(br / 1000)
 	}
 	return out, nil
+}
+
+func isStillImageCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "mjpeg", "png", "bmp", "gif", "webp", "tiff":
+		return true
+	}
+	return false
 }
 
 // hdrFromTransfer переводит color_transfer ffprobe в метку HDR.

@@ -144,6 +144,12 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		Files    *config.Files    `json:"files,omitempty"`
 		Playback *config.Playback `json:"playback,omitempty"`
 		Log      *config.LogCfg   `json:"log,omitempty"`
+		TV       *struct {
+			HDR10                  *string `json:"hdr10,omitempty"`
+			DisableHEVC            *bool   `json:"disableHevc,omitempty"`
+			DisableH264            *bool   `json:"disableH264,omitempty"`
+			MaxBitrateOverrideMbps *int    `json:"maxBitrateOverrideMbps,omitempty"`
+		} `json:"tv,omitempty"`
 	}
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -166,7 +172,7 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	defer runtimeCfg.End()
 
 	cfg := runtimeCfg.Snapshot()
-	changedFiles, changedPlayback := false, false
+	changedFiles, changedPlayback, changedTV := false, false, false
 	if req.Files != nil {
 		// Частичное обновление: веб-морда присылает только roots, и раньше это
 		// стирало extensions/excludeGlobs в конфиге (пустой список расширений
@@ -209,6 +215,21 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.Log = merged
 	}
+	if req.TV != nil {
+		if req.TV.HDR10 != nil {
+			cfg.TV.HDR10 = *req.TV.HDR10
+		}
+		if req.TV.DisableHEVC != nil {
+			cfg.TV.DisableHEVC = *req.TV.DisableHEVC
+		}
+		if req.TV.DisableH264 != nil {
+			cfg.TV.DisableH264 = *req.TV.DisableH264
+		}
+		if req.TV.MaxBitrateOverrideMbps != nil {
+			cfg.TV.MaxBitrateOverrideMbps = *req.TV.MaxBitrateOverrideMbps
+		}
+		changedTV = true
+	}
 	// Полная проверка конфига до записи: точечные проверки выше не покрывали
 	// диапазоны портов и прочие инварианты (ревью 2026-10-29, C11).
 	if err := cfg.Validate(); err != nil {
@@ -231,12 +252,12 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		s.revokeSessionsOutsideRoots()
 	}
 	budgetMbps := s.tvProfile().Video.MaxBitrateMbps
-	if changedPlayback {
-		tv := s.setTVBudget(cfg.Playback.LinkBudgetPercent)
+	if changedPlayback || changedTV {
+		tv := s.applyTVConfig(cfg)
 		budgetMbps = tv.Video.MaxBitrateMbps
-		/* Resolver держит свою копию профиля: без этого новый бюджет канала
-		   применялся к решениям о direct/remux/transcode только после перезапуска
-		   orc, хотя панель уже показывала новое значение (ревью 25.10.2026, раунд 9). */
+		/* Resolver держит свою копию профиля: без этого новый бюджет канала и
+		   оверрайды декодера применялись бы к решениям о direct/remux/transcode
+		   только после перезапуска orc (ревью 25.10.2026, раунд 9). */
 		if s.d.Resolver != nil {
 			s.d.Resolver.SetProfile(tv)
 		}

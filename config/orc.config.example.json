@@ -92,5 +92,18 @@
     "dir": "logs",
     "keepDays": 14,
     "connectionsLog": true
+  },
+  "tv": {
+    "ip": "192.168.1.60",
+    "port": 8001,
+    "token": "",
+    "mac": "",
+    "appId": "Jellyfin01.App",
+    "browserAppId": "org.tizen.browser",
+    "keyDelayMs": 120,
+    "hdr10": "unknown",
+    "disableHevc": false,
+    "disableH264": false,
+    "maxBitrateOverrideMbps": 0
   }
 }
