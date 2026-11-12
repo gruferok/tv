@@ -1,0 +1,80 @@
+# Проверки orc на каждый push и PR.
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+      - name: Модули
+        run: go mod download
+      - name: Форматирование (gofmt)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Неотформатированные файлы:"
+            echo "$unformatted"
+            gofmt -d .
+            exit 1
+          fi
+      - name: Сборка и статический анализ (go build, go vet)
+        run: |
+          go build ./...
+          go vet ./...
+      - name: Тесты с детектором гонок (go test -race)
+        run: go test -race -count=1 ./...
+
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Зависимости инструментов проверки
+        run: pip install -r tools/requirements-dev.txt
+      - name: Ревью документации и кода (A01–A12, C01–C15)
+        run: |
+          python3 tools/review/runner.py
+          python3 tools/code-review/runner.py --jobs 4
+          git checkout -- docs/specs/
+      - name: Клиент ТВ и веб-панель (ES5 + VM-харнессы)
+        run: |
+          node client/tools/lint-es5.js
+          node client/tools/test-tvlink.js
+          node client/tools/test-tv-panel.js
+          node client/tools/test-web-app.js
+          node client/tools/test-view-lifecycle.js
+          node client/tools/test-boot.js
+          node client/tools/test-focus-move.js
+          node client/tools/test-player-diagnostics.js
+          node client/tools/test-player-lifecycle.js
+          node client/tools/test-subs-vtt.js
+      - name: Контракты и статические гейты
+        run: |
+          python3 client/tools/check-orc-api.py
+          python3 client/tools/check-tvlink-contract.py
+          python3 client/tools/check-sprint8-dod.py
+          python3 tools/check-no-network-mutation.py
+          python3 tools/check-ui.py
+          python3 tools/check-gotests.py
+          python3 tools/check-plan.py
+      - name: AgentHub и сводный раннер гейтов
+        run: |
+          mkdir -p .agenthub
+          printf '{"agent_id":"agent-ci","branch":"arena/ci","alias":"ci","role":"verifier","model":"ci"}\n' > .agenthub/identity.json
+          python3 tools/gates.py
