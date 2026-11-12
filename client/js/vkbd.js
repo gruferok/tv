@@ -87,7 +87,7 @@
       id: 'vkbd',
       nodes: nodes,
       trap: true,
-      onEnter: function (node) { applyKey(node.__char, node.__service); },
+      onEnter: function (node) { if (node) { applyKey(node.__char, node.__service); } },
       onKey: function (code) {
         if (code === ORC.keys.CODES.RETURN) { close(true); return true; }
         return false;

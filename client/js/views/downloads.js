@@ -236,7 +236,8 @@
 
     function currentTorrent() {
       var node = ORC.focus.current();
-      if (!node || node.__index === undefined) { return null; }
+      if (!node || typeof node.__index !== 'number') { return null; }
+      if (node.__index < 0 || node.__index >= torrents.length) { return null; }
       return torrents[node.__index] || null;
     }
 

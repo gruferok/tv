@@ -152,6 +152,7 @@
         id: 'modal',
         nodes: nodes,
         onEnter: function (node) {
+          if (!node) { return; }
           var act = node.__action;
           close();
           if (act && act.onSelect) { act.onSelect(); }
@@ -313,18 +314,24 @@
         id: 'list-' + opts.id,
         nodes: [],
         onEnter: function (node) {
+          if (!opts.onEnter || !node) { return; }
           var idx = node.__index;
-          if (opts.onEnter) { opts.onEnter(list.items[idx], idx); }
+          if (typeof idx !== 'number' || idx < 0 || idx >= list.items.length) { return; }
+          opts.onEnter(list.items[idx], idx);
         },
-        onKey: function (code, node) {
-          if (!opts.onKey) { return false; }
+        onKey: function (code, node, ev) {
+          if (!opts.onKey || !node) { return false; }
           var idx = node.__index;
-          return opts.onKey(code, list.items[idx], idx) === true;
+          if (typeof idx !== 'number' || idx < 0 || idx >= list.items.length) { return false; }
+          return opts.onKey(code, list.items[idx], idx, ev) === true;
         },
         onMove: function (dir) {
           /* После смены строки подтягиваем окно к текущему фокусу. */
           var node = ORC.focus.current();
-          if (node && node.__index !== undefined) { ensureVisible(node.__index); }
+          if (!node) { return dir; }
+          var idx = node.__index;
+          if (typeof idx !== 'number' || idx < 0 || idx >= list.items.length) { return dir; }
+          ensureVisible(idx);
           return dir;
         }
       };
@@ -372,7 +379,8 @@
 
       list.index = function () {
         var node = ORC.focus.current();
-        return node && node.__index !== undefined ? node.__index : -1;
+        if (!node || typeof node.__index !== 'number') { return -1; }
+        return (node.__index >= 0 && node.__index < list.items.length) ? node.__index : -1;
       };
 
       return list;
@@ -409,12 +417,22 @@
         id: 'car-' + opts.id,
         nodes: [],
         onEnter: function (node) {
-          if (opts.onEnter) { opts.onEnter(car.items[node.__index], node.__index); }
+          if (!opts.onEnter || !node) { return; }
+          var idx = node.__index;
+          if (typeof idx !== 'number' || idx < 0 || idx >= car.items.length) { return; }
+          opts.onEnter(car.items[idx], idx);
+        },
+        onKey: function (code, node, ev) {
+          if (!opts.onKey || !node) { return false; }
+          var idx = node.__index;
+          if (typeof idx !== 'number' || idx < 0 || idx >= car.items.length) { return false; }
+          return opts.onKey(code, car.items[idx], idx, ev) === true;
         },
         onMove: function () {
           var node = ORC.focus.current();
           if (!node) { return; }
           var idx = node.__index;
+          if (typeof idx !== 'number' || idx < 0 || idx >= car.items.length) { return; }
           if (idx < car.offset) { car.offset = idx; render(); }
           else if (idx > car.offset + visible) { car.offset = idx - visible; render(); }
         }

@@ -91,7 +91,7 @@
           for (k = 0; k < buttons.length; k += 1) { nodes.push(buttons[k].node); }
           return nodes;
         }()),
-        onEnter: function (node) { if (node.__action) { node.__action(); } },
+        onEnter: function (node) { if (node && node.__action) { node.__action(); } },
         onKey: function (code) {
           if (code === ORC.keys.CODES.RETURN) { ORC.app.back(); return true; }
           return false;

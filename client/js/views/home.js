@@ -151,8 +151,10 @@
         id: GROUP,
         nodes: car ? car.nodes : [],
         onEnter: function (node) {
-          if (!car) { return; }
-          open(car.items[node.__index]);
+          if (!node || !car || !car.items) { return; }
+          var idx = node.__index;
+          if (typeof idx !== 'number' || idx < 0 || idx >= car.items.length) { return; }
+          open(car.items[idx]);
         }
       });
       ORC.focus.focusFirst();

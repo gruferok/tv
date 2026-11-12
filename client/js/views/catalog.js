@@ -70,8 +70,9 @@
         id: 'catalog-grid',
         nodes: nodes,
         onEnter: function (node) {
+          if (!node) { return; }
           if (node.__more) { load(page + 1); return; }
-          ORC.app.go('card', { id: node.__item.id });
+          if (node.__item) { ORC.app.go('card', { id: node.__item.id }); }
         }
       };
       ORC.focus.push(group);

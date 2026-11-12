@@ -256,6 +256,7 @@
         id: 'menu',
         nodes: nodes,
         onEnter: function (node) {
+          if (!node) { return; }
           var target = node.__target;
           ORC.app.toggleMenu(false);
           if (target === 'exit') { ORC.app.exit(); return; }
