@@ -14,15 +14,14 @@ from lib import (  # noqa: E402
 DECLARED_PACKAGES = [
     "internal/config", "internal/log", "internal/api", "internal/store", "internal/catalog",
     "internal/search", "internal/scan", "internal/playback", "internal/hls", "internal/torrent",
-    "internal/fsmedia", "internal/subtitles", "internal/netwatch", "internal/corectl", "internal/dnssrv",
+    "internal/fsmedia", "internal/subtitles", "internal/net", "internal/dns",
     "internal/jobs", "internal/execx", "internal/version",
 ]
 
 # Пакеты, которые по плану (docs/03, спринты) появляются позже: их отсутствие — не дефект.
 PLANNED_LATER = {
     "internal/catalog": "Sprint 4", "internal/search": "Sprint 4", "internal/scan": "Sprint 4",
-    "internal/netwatch": "Sprint 6", "internal/corectl": "Sprint 6",
-    "internal/dnssrv": "Sprint 6",
+    "internal/dns": "Sprint 6",
     "internal/tvlink": "Sprint 8", "internal/tvctl": "Sprint 8",
     "internal/wsx": "Sprint 8", "internal/browser": "Sprint 9",
 }

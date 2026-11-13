@@ -596,9 +596,36 @@
   var filterEl = $('torrent-filter');
   if (filterEl) { filterEl.oninput = renderTorrents; }
 
+  function renderNetDeliveryHint(s) {
+    var hintEl = $('net-delivery-hint');
+    if (!hintEl) { return; }
+    var d = s && s.delivery ? s.delivery : null;
+    if (d && d.mode === 'pc-proxy') {
+      var addr = d.proxyAddr ? d.proxyAddr : '<IP-ПК>:2080';
+      var reach = d.reachable === true ? ' (порт отвечает)' : (d.reachable === false ? ' (порт не отвечает)' : '');
+      hintEl.textContent = d.hint
+        ? d.hint + reach
+        : ('Режим pc-proxy: пропишите HTTP-прокси ' + addr + reach + ' в настройках сети ТВ (см. docs/13 §6).');
+      hintEl.className = 'hint';
+    } else {
+      hintEl.textContent = '';
+      hintEl.className = 'hint hidden';
+    }
+  }
+
+  function loadNetHint() {
+    return api('/api/v1/net/status').then(function (s) {
+      renderNetDeliveryHint(s);
+      return s;
+    }, function () {
+      return null;
+    });
+  }
+
   on('net-status', 'click', function () {
     var btn = $('net-status');
     busy(btn, api('/api/v1/net/status')).then(function (s) {
+      renderNetDeliveryHint(s);
       $('net-out').textContent = JSON.stringify(s, null, 2);
     }, function (e) {
       $('net-out').textContent = 'недоступно: ' + e.message + (e.code ? ' (' + e.code + ')' : '');
@@ -658,6 +685,7 @@
     setInterval(function () { loadTorrents(true); }, 3000);
     loadRoots();
     loadFiles('');
+    loadNetHint();
     loadClientLog();
     setInterval(loadClientLog, 15000);
   } catch (e) {

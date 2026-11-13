@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -28,6 +29,7 @@ type Config struct {
 	HTTP       HTTP       `json:"http"`
 	DNS        DNS        `json:"dns"`
 	Core       Core       `json:"core"`
+	Delivery   Delivery   `json:"delivery"`
 	TorrServer TorrServer `json:"torrserver"`
 	FFmpeg     FFmpeg     `json:"ffmpeg"`
 	Files      Files      `json:"files"`
@@ -85,6 +87,12 @@ type Core struct {
 type KillSwitch struct {
 	Enabled bool   `json:"enabled"`
 	Action  string `json:"action"` // stop-services | block-all (НЕ disable-forwarding: параметры маршрутизации Windows не трогаем, см. docs/13)
+}
+
+// Delivery — режим доставки интернет-трафика для ТВ без форвардинга Windows (docs/13 §6).
+type Delivery struct {
+	Mode      string `json:"mode"`      // direct | pc-proxy
+	ProxyAddr string `json:"proxyAddr"` // справочный host:port прокси на ПК (например <IP-ПК>:2080)
 }
 
 // TorrServer — внешний торрент-мотор (docs/06 §7).
@@ -214,7 +222,7 @@ func Default() *Config {
 		Auth:    Auth{AllowLanOnly: true},
 		HTTP:    HTTP{APIPort: 8000, HLSPort: 8001, FilesPort: 8002, Bind: "0.0.0.0"},
 		DNS: DNS{
-			Enabled:   true,
+			Enabled:   false,
 			Listen:    "0.0.0.0:53",
 			AllowCIDR: []string{"192.168.1.0/24"},
 			Upstreams: []string{"192.168.1.1", "1.1.1.1"},
@@ -226,6 +234,10 @@ func Default() *Config {
 			ConfigPath: "config/core.generated.json", RulesPath: "config/rules.json",
 			ProfilesDir: "config/vpn-profiles", AutoStart: true,
 			KillSwitch: KillSwitch{Enabled: true, Action: "stop-services"},
+		},
+		Delivery: Delivery{
+			Mode:      "direct",
+			ProxyAddr: "",
 		},
 		TorrServer: TorrServer{
 			Binary: "bin/torrserver.exe", Addr: "127.0.0.1:8090",
@@ -308,6 +320,33 @@ func (c *Config) Validate() error {
 	}
 	if c.Core.Kind == "" {
 		errs = append(errs, "core.kind: не задан тип ядра")
+	}
+	if strings.TrimSpace(c.Core.KillSwitch.Action) == "" {
+		c.Core.KillSwitch.Action = "stop-services"
+	}
+	switch c.Core.KillSwitch.Action {
+	case "stop-services", "block-all":
+	case "disable-forwarding":
+		errs = append(errs, "core.killSwitch.action: значение disable-forwarding запрещено политикой проекта (docs/09, docs/13); укажите stop-services или block-all")
+	default:
+		errs = append(errs, "core.killSwitch.action: ожидается stop-services или block-all")
+	}
+	if strings.TrimSpace(c.Delivery.Mode) == "" {
+		c.Delivery.Mode = "direct"
+	}
+	switch c.Delivery.Mode {
+	case "direct", "pc-proxy":
+	default:
+		errs = append(errs, "delivery.mode: ожидается direct или pc-proxy")
+	}
+	if pa := strings.TrimSpace(c.Delivery.ProxyAddr); pa != "" {
+		host, portStr, err := net.SplitHostPort(pa)
+		port, perr := strconv.Atoi(portStr)
+		if err != nil || strings.TrimSpace(host) == "" || perr != nil || port < 1 || port > 65535 {
+			errs = append(errs, "delivery.proxyAddr: ожидается host:port (например <IP-ПК>:2080)")
+		} else {
+			c.Delivery.ProxyAddr = pa
+		}
 	}
 	if c.Playback.LinkBudgetPercent <= 0 || c.Playback.LinkBudgetPercent > 100 {
 		errs = append(errs, "playback.linkBudgetPercent: должен быть 1..100")

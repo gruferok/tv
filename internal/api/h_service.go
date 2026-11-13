@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"runtime"
+	"strings"
 	"time"
 
 	"orc/internal/config"
+	orcnet "orc/internal/net"
 	"orc/internal/torrent"
 	"orc/internal/version"
 )
@@ -32,12 +34,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:   version.String(),
 		UptimeSec: int64(time.Since(s.startedAt).Seconds()),
 		Net: HealthNet{
-			LinkMbps: tv.MaxLinkMbps,
-			// Forwarding/kill-switch появятся вместе с сетевым контуром (Sprint 6):
-			// до тех пор честно сообщаем клиенту, что состояние неизвестно.
+			LinkMbps:   tv.MaxLinkMbps,
 			Forwarding: "unknown",
 			LanIf:      "",
 		},
+	}
+	if cfg != nil && cfg.Delivery.Mode != "" {
+		resp.Net.Delivery = cfg.Delivery.Mode
 	}
 	resp.TorrServer = "down"
 	if s.d.Torrent != nil {
@@ -57,11 +60,33 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.TorrServer = "unknown"
 	}
-	// Ядро и DNS-сервис ещё не реализованы (Sprint 6) — сообщаем как unknown, а не ok.
 	resp.Core = "unknown"
 	resp.DNS = "unknown"
 	if cfg != nil && !cfg.DNS.Enabled {
 		resp.DNS = "disabled"
+	}
+	if s.net != nil {
+		resp.Net.Forwarding = s.net.ForwardingState()
+		resp.Net.LanIf = s.net.PrimaryLANIf()
+		resp.Core = s.net.CoreHealth(ctx)
+		ks := s.net.KillSwitch().Snapshot()
+		resp.KillSwitch = &ks
+		resp.Net.KillSwitch = ks.State
+		if ks.State == orcnet.KillSwitchTripped {
+			resp.ORC = "degraded"
+		}
+		dnsSnap := s.net.DNSSnapshot()
+		switch dnsSnap.State {
+		case "ok":
+			resp.DNS = "ok"
+		case "error":
+			resp.DNS = "down"
+			resp.DNSError = dnsSnap.LastError
+		case "disabled":
+			resp.DNS = "disabled"
+		case "down":
+			resp.DNS = "down"
+		}
 	}
 
 	status := http.StatusOK
@@ -120,6 +145,7 @@ func (s *Server) handleMetaSchema(w http.ResponseWriter, r *http.Request) {
 			CodeBadRequest, CodeAuthFailed, CodeNotFound, CodeConflict, CodeTVUnsupported,
 			CodeBitrateTooHigh, CodeSourceNotReady, CodeTorrentNoPieces, CodeInternal,
 			CodeNetRuleBlocked, CodeUpstreamDown, CodeNotImplemented,
+			CodeForwardingDisabled, CodeValidationError,
 		},
 		Modes:  []string{"direct", "remux", "transcode"},
 		States: []string{"queued", "running", "done", "failed", "cancelled"},
@@ -150,6 +176,10 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 			DisableH264            *bool   `json:"disableH264,omitempty"`
 			MaxBitrateOverrideMbps *int    `json:"maxBitrateOverrideMbps,omitempty"`
 		} `json:"tv,omitempty"`
+		Delivery *struct {
+			Mode      *string `json:"mode,omitempty"`
+			ProxyAddr *string `json:"proxyAddr,omitempty"`
+		} `json:"delivery,omitempty"`
 	}
 	if err := decodeBody(w, r, &req); err != nil {
 		s.writeError(w, r, err)
@@ -231,6 +261,14 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 		}
 		changedTV = true
 	}
+	if req.Delivery != nil {
+		if req.Delivery.Mode != nil {
+			cfg.Delivery.Mode = strings.TrimSpace(*req.Delivery.Mode)
+		}
+		if req.Delivery.ProxyAddr != nil {
+			cfg.Delivery.ProxyAddr = strings.TrimSpace(*req.Delivery.ProxyAddr)
+		}
+	}
 	// Полная проверка конфига до записи: точечные проверки выше не покрывали
 	// диапазоны портов и прочие инварианты (ревью 2026-10-29, C11).
 	if err := cfg.Validate(); err != nil {
@@ -245,6 +283,9 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 	// (мы всё ещё под saveMu): глубокая копия исключает разделяемые слайсы и
 	// гонку данных с конкурентными читателями.
 	runtimeCfg.ApplyLocked(cfg)
+	if s.net != nil {
+		s.net.SyncConfig(runtimeCfg)
+	}
 	if changedFiles && s.d.Files != nil {
 		s.d.Files.SetRoots(cfg.Files.Roots, cfg.Files.ExcludeGlobs, cfg.Files.Extensions)
 		// Уже открытые сессии могли читать файлы, которые новыми корнями
@@ -379,11 +420,12 @@ func (s *Server) maskedConfig() ConfigResponse {
 		cfg = &config.Config{}
 	}
 	return ConfigResponse{
-		Version: cfg.Version,
-		HTTP:    cfg.HTTP,
-		DNS:     cfg.DNS,
-		Core:    cfg.Core,
-		Files:   cfg.Files,
+		Version:  cfg.Version,
+		HTTP:     cfg.HTTP,
+		DNS:      cfg.DNS,
+		Core:     cfg.Core,
+		Delivery: cfg.Delivery,
+		Files:    cfg.Files,
 		Catalog: maskedCatalog{
 			Language: cfg.Catalog.Language, PosterWidth: cfg.Catalog.PosterWidth,
 			CacheDir: cfg.Catalog.CacheDir, HasTMDBKey: cfg.Catalog.TMDBKey != "",

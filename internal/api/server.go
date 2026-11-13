@@ -27,6 +27,7 @@ import (
 	"orc/internal/hls"
 	"orc/internal/jobs"
 	"orc/internal/log"
+	orcnet "orc/internal/net"
 	"orc/internal/playback"
 	"orc/internal/store"
 	"orc/internal/subtitles"
@@ -48,6 +49,7 @@ type Deps struct {
 	Resolver *playback.Resolver
 	HLS      *hls.Proxy
 	Subs     *subtitles.Manager
+	Net      *orcnet.Manager
 	TV       config.TVProfile
 	// Link — канал «панель ↔ приложение» (очередь команд и зеркало состояния, ADR-14).
 	Link *tvlink.Hub
@@ -70,6 +72,7 @@ type Server struct {
 	mux     *http.ServeMux
 	handler http.Handler
 	subs    *subtitles.Manager
+	net     *orcnet.Manager
 
 	apiSrv   *http.Server
 	hlsSrv   *http.Server
@@ -99,10 +102,15 @@ func New(d *Deps) *Server {
 	if subsMgr == nil {
 		subsMgr = subtitles.NewManager(d.Cfg, "", d.Log)
 	}
+	netMgr := d.Net
+	if netMgr == nil {
+		netMgr = orcnet.NewManager(d.Cfg, d.Store, d.Log, nil)
+	}
 	s := &Server{
 		d:         d,
 		mux:       http.NewServeMux(),
 		subs:      subsMgr,
+		net:       netMgr,
 		startedAt: d.Started,
 		tv:        d.TV.Clone(),
 		clientLog: newClientLogStore(),
@@ -176,15 +184,15 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/play/{session}/stop", s.handlePlayStop)
 	m.HandleFunc("POST /api/v1/play/{session}/error", s.handlePlayError)
 
-	// 7. Сеть и политика — реализуются вместе с сетевым контуром (Sprint 6, docs/09)
-	m.HandleFunc("GET /api/v1/net/status", s.notImplemented("сетевой контур (Sprint 6)"))
+	// 7. Сеть и политика (Sprint 6, docs/09, docs/13)
+	m.HandleFunc("GET /api/v1/net/status", s.handleNetStatus)
 	m.HandleFunc("GET /api/v1/net/rules", s.notImplemented("сетевой контур (Sprint 6)"))
 	m.HandleFunc("PUT /api/v1/net/rules", s.notImplemented("сетевой контур (Sprint 6)"))
 	m.HandleFunc("GET /api/v1/net/rules/presets", s.notImplemented("сетевой контур (Sprint 6)"))
-	m.HandleFunc("POST /api/v1/net/check", s.notImplemented("сетевой контур (Sprint 6)"))
-	m.HandleFunc("GET /api/v1/net/whoami", s.notImplemented("сетевой контур (Sprint 6)"))
-	m.HandleFunc("GET /api/v1/net/connections", s.notImplemented("сетевой контур (Sprint 6)"))
-	m.HandleFunc("POST /api/v1/net/forwarding", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("POST /api/v1/net/check", s.handleNetCheck)
+	m.HandleFunc("GET /api/v1/net/whoami", s.handleNetWhoAmI)
+	m.HandleFunc("GET /api/v1/net/connections", s.handleNetConnections)
+	m.HandleFunc("POST /api/v1/net/forwarding", s.handleNetForwarding)
 
 	// 12. Управление ТВ: панель ↔ приложение (ADR-14) — docs/08 §12
 	m.HandleFunc("GET /api/v1/tv/state", s.handleTVStateGet)

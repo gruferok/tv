@@ -198,3 +198,37 @@ func TestBuildTVProfileOverridesAndValidation(t *testing.T) {
 		t.Fatal("недопустимый tv.hdr10 должен отвергаться Validate()")
 	}
 }
+
+func TestValidateDeliveryAndKillSwitch(t *testing.T) {
+	cfg := Default()
+	if cfg.Delivery.Mode != "direct" || cfg.DNS.Enabled {
+		t.Fatalf("дефолты delivery/dns не совпали: delivery=%+v dns.enabled=%v", cfg.Delivery, cfg.DNS.Enabled)
+	}
+
+	cfg.Delivery.Mode = "pc-proxy"
+	cfg.Delivery.ProxyAddr = "127.0.0.1:2080"
+	cfg.Core.KillSwitch.Action = "block-all"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("валидные pc-proxy + block-all отклонены: %v", err)
+	}
+
+	forbid := Default()
+	forbid.Core.KillSwitch.Action = "disable-forwarding"
+	if err := forbid.Validate(); err == nil {
+		t.Fatal("disable-forwarding обязан отвергаться Validate() по политике docs/13")
+	}
+
+	badMode := Default()
+	badMode.Delivery.Mode = "gateway-nat"
+	if err := badMode.Validate(); err == nil {
+		t.Fatal("недопустимый delivery.mode должен отвергаться Validate()")
+	}
+
+	badProxy := Default()
+	badProxy.Delivery.Mode = "pc-proxy"
+	badProxy.Delivery.ProxyAddr = "not-a-host-port"
+	if err := badProxy.Validate(); err == nil {
+		t.Fatal("некорректный delivery.proxyAddr должен отвергаться Validate()")
+	}
+}
+

@@ -11,6 +11,7 @@ import (
 
 	"orc/internal/fsmedia"
 	"orc/internal/hls"
+	orcnet "orc/internal/net"
 	"orc/internal/playback"
 	"orc/internal/store"
 	"orc/internal/torrent"
@@ -34,6 +35,10 @@ const (
 	// больше ffmpeg.maxConcurrent одновременно (ревью 2026-10-29, C06).
 	CodeSessionRunning = "SESSION_RUNNING"
 	CodeTooManyStreams = "TOO_MANY_STREAMS"
+	// CodeForwardingDisabled — ответ 501 на попытку переключить системный форвардинг ОС (docs/13).
+	CodeForwardingDisabled = "FORWARDING_DISABLED_BY_POLICY"
+	// CodeValidationError — ошибка проверки правил маршрутизации (PUT /api/v1/net/rules).
+	CodeValidationError = "VALIDATION_ERROR"
 )
 
 // apiError — ошибка с кодом и HTTP-статусом.
@@ -155,6 +160,8 @@ func classify(err error) *apiError {
 	case errors.Is(err, hls.ErrPlaylistTooLarge), errors.Is(err, torrent.ErrResponseTooLarge):
 		return &apiError{Status: http.StatusBadGateway, Code: CodeUpstreamDown, Message: err.Error()}
 	case errors.Is(err, fsmedia.ErrOutsideRoots):
+		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
+	case errors.Is(err, orcnet.ErrInvalidTarget):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &apiError{Status: http.StatusFailedDependency, Code: CodeSourceNotReady, Message: "источник не успел подготовиться"}

@@ -61,6 +61,7 @@ Authorization: Bearer <token>
 | 424 | `SOURCE_NOT_READY` | нет пиров/первых секунд у торрента (UI: «подготовка…») |
 | 424 | `TORRENT_NO_PIECES` | куски недоступны (нет сидов) |
 | 500 | `INTERNAL` | ошибка сервера (см. логи). `message` — одна понятная фраза, техническая причина — в `details.reason` |
+| 501 | `FORWARDING_DISABLED_BY_POLICY` | изменение IP-форвардинга ОС отклонено политикой проекта (`docs/13`, ADR-19) |
 | 503 | `NET_RULE_BLOCKED` | правило сети заблокировало запрос |
 | 503 | `UPSTREAM_DOWN` | TorrServer/ядро/ffmpeg не запущены. `message` — «TorrServer не запущен на ПК…», `details.hint` — что нажать |
 | 503 | `TOO_MANY_STREAMS` | достигнут `ffmpeg.maxConcurrent` (по умолчанию 2); освободить слот — `/play/{session}/stop` |
@@ -391,8 +392,8 @@ JSON-массив реплик `[{ "start": 1.25, "end": 4.5, "text": "…" }]` 
 ### `GET /api/v1/net/connections?limit=100&filter=vpn|direct|block`
 Последние соединения из `logs/connections.jsonl` (для UI «что куда ходило»).
 
-### `POST /api/v1/net/forwarding { "state":"enabled"|"disabled" }`
-Ручное управление транзитом ПК (кнопка «Пауза маршрутизации»). При `disabled` ТВ теряет интернет — UI предупреждает.
+### `POST /api/v1/net/forwarding { "enabled":false }`
+Изменение системного IP-форвардинга ОС отклонено политикой проекта (ADR-19, `docs/13`): сервер читает тело с ограничением размера и отвечает `501 FORWARDING_DISABLED_BY_POLICY` с подсказкой использовать `delivery.mode = "pc-proxy"` или правила внутри прокси-клиента.
 
 ---
 

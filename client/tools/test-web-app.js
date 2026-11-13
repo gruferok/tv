@@ -45,7 +45,7 @@ var IDS = ['token', 'save-token', 'rotate-token', 'status', 'sys-state', 'sys-ve
   'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
   'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
   'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',
-  'browse', 'scan', 'files-list', 'net-status', 'net-out', 'toast', 'auth-panel',
+  'browse', 'scan', 'files-list', 'net-status', 'net-delivery-hint', 'net-out', 'toast', 'auth-panel',
   'clientlog-table', 'clientlog-age', 'clientlog-hint', 'clientlog-refresh'];
 
 var FILES = {
@@ -165,6 +165,9 @@ function makeEnv(handlers) {
       return jsonOk(CLIENT_LOG);
     }
     if (p.indexOf('/api/v1/files') === 0) { return jsonOk(FILES); }
+    if (p.indexOf('/api/v1/net/status') === 0 && handlers.netStatus) {
+      return jsonOk(handlers.netStatus);
+    }
     return jsonOk({});
   };
 
@@ -563,6 +566,29 @@ Promise.resolve()
             env.byId['scan'].disabled === false);
       check('и aria-busy снят после ответа',
             env.byId['scan'].getAttribute('aria-busy') === null);
+    });
+  })
+
+  /* --- подсказка pc-proxy в блоке сети (P-25, docs/13 §6) --- */
+  .then(function () {
+    var env = makeEnv({
+      netStatus: {
+        mode: 'pc-proxy',
+        delivery: {
+          mode: 'pc-proxy',
+          proxyAddr: '192.168.1.10:2080',
+          reachable: true,
+          hint: 'Режим pc-proxy: пропишите HTTP-прокси 192.168.1.10:2080 в настройках сети ТВ (docs/13 §6).'
+        }
+      }
+    });
+    return tick().then(function () {
+      var hint = env.byId['net-delivery-hint'];
+      check('подсказка pc-proxy видна в панели сети',
+            hint.className.indexOf('hidden') < 0, hint.className);
+      check('подсказка pc-proxy содержит адрес прокси и ссылку на docs/13',
+            hint.textContent.indexOf('192.168.1.10:2080') >= 0 &&
+            hint.textContent.indexOf('docs/13') >= 0, hint.textContent);
     });
   })
 

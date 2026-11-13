@@ -38,9 +38,8 @@ internal/hls/              # генератор/переписыватель п�
 internal/torrent/          # адаптер к TorrServer + preload/watchdog/статистика
 internal/fsmedia/          # Range-сервер, «полка», лимиты корней, выдача файлов
 internal/subtitles/        # детект/извлечение дорожек, конвертация srt/ass→vtt, сегментация
-internal/netwatch/         # Forwarding, статус ядра и DNS, kill-switch, диагностика
-internal/corectl/          # генерация конфига sing-box, запуск/стоп/перезапуск, логи
-internal/dnssrv/           # DNS-сервер для ТВ (UDP/TCP), политика, фильтр, кэш, журнал
+internal/net/              # статус сети/прокси, диагностика, kill-switch, правила маршрутизации
+internal/dns/              # DNS-сервер для ТВ (UDP/TCP), политика, фильтр, кэш, журнал
 internal/jobs/             # очередь фоновых задач (скан, постеры, прогрев, очистка)
 internal/execx/            # запуск и надзор дочерних процессов (ffmpeg, torrserver, sing-box)
 internal/version/          # версия, commit, дата сборки
@@ -67,6 +66,7 @@ web/                       # веб-морда (статика, вшита че�
   "core": { "kind": "singbox", "binary": "bin/sing-box.exe", "configPath": "config/core.generated.json",
             "rulesPath": "config/rules.json", "profilesDir": "config/vpn-profiles", "autoStart": true,
             "killSwitch": { "enabled": true, "action": "stop-services" } },
+  "delivery": { "mode": "direct", "proxyAddr": "" },
   "torrserver": { "binary": "bin/torrserver.exe", "addr": "127.0.0.1:8090", "user": "orc", "pass": "…",
                  "cacheSizeMb": 512, "diskCacheMb": 4096, "preloadPercent": 5, "disableUpload": true },
   "ffmpeg": { "path": "bin/ffmpeg.exe", "hwaccel": "auto", "h264Encoder": "auto", "maxConcurrent": 2 },
@@ -264,7 +264,7 @@ get ещё отвечает статусом из БД, настоящие чи�
 
 ---
 
-## 8. Управление ядром sing-box (`internal/corectl`) — ADR-11
+## 8. Правила маршрутизации и управление ядром (`internal/net`) — ADR-11
 
 1. **Вход:** `rules.json` (наш формат, док. 09 §6.3) + профили VPN из `config/vpn-profiles/`.
 2. **Генератор:** валидирует (дубликаты, перекрытия, синтаксис доменов/IP), строит `core.generated.json`:
@@ -279,7 +279,7 @@ get ещё отвечает статусом из БД, настоящие чи�
 
 ---
 
-## 9. DNS-сервис (`internal/dnssrv`)
+## 9. DNS-сервис (`internal/dns`)
 
 * UDP+TCP `:53`, только от `dns.allowCidr`; остальным — `REFUSED`.
 * Порядок обработки: локальные записи (`orc.local`, имена из конфига) → blocklist (реклама/телеметрия, по домену/регекспу) → группа `vpn` (резолв через апстрим VPN-профиля) → апстрим-обычный → кэш (TTL из ответа, min 30 с, max 600 с).

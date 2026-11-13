@@ -11,7 +11,7 @@
     "bind": "0.0.0.0"
   },
   "dns": {
-    "enabled": true,
+    "enabled": false,
     "listen": "0.0.0.0:53",
     "allowCidr": [
       "192.168.1.0/24"
@@ -38,6 +38,10 @@
       "enabled": true,
       "action": "stop-services"
     }
+  },
+  "delivery": {
+    "mode": "direct",
+    "proxyAddr": ""
   },
   "torrserver": {
     "binary": "bin/torrserver.exe",

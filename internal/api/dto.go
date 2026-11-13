@@ -5,6 +5,7 @@ import (
 
 	"orc/internal/config"
 	"orc/internal/jobs"
+	orcnet "orc/internal/net"
 	"orc/internal/torrent"
 	"orc/internal/tvlink"
 )
@@ -15,12 +16,14 @@ type HealthResponse struct {
 	TorrServer string `json:"torrserver"`
 	// TorrServerError — текст последней ошибки мотора (без секретов: клиент
 	// показывает его на экране «Диагностика»).
-	TorrServerError string    `json:"torrserverError,omitempty"`
-	Core            string    `json:"core"`
-	DNS             string    `json:"dns"`
-	Version         string    `json:"version"`
-	Net             HealthNet `json:"net"`
-	UptimeSec       int64     `json:"uptime_sec"`
+	TorrServerError string                   `json:"torrserverError,omitempty"`
+	Core            string                   `json:"core"`
+	DNS             string                   `json:"dns"`
+	DNSError        string                   `json:"dnsError,omitempty"`
+	Version         string                   `json:"version"`
+	Net             HealthNet                `json:"net"`
+	KillSwitch      *orcnet.KillSwitchStatus `json:"killSwitch,omitempty"`
+	UptimeSec       int64                    `json:"uptime_sec"`
 }
 
 // HealthNet — сетевая часть health: связь и режим шлюза.
@@ -28,6 +31,8 @@ type HealthNet struct {
 	LinkMbps   int    `json:"link_mbps"`
 	Forwarding string `json:"forwarding"`
 	LanIf      string `json:"lan_if"`
+	Delivery   string `json:"delivery,omitempty"`
+	KillSwitch string `json:"killSwitch,omitempty"`
 }
 
 // TVProfileResponse — GET /api/v1/tv-profile. Профиль описывает, что умеет ТВ.
@@ -226,6 +231,7 @@ type ConfigResponse struct {
 	HTTP       config.HTTP     `json:"http"`
 	DNS        config.DNS      `json:"dns"`
 	Core       config.Core     `json:"core"`
+	Delivery   config.Delivery `json:"delivery"`
 	Files      config.Files    `json:"files"`
 	Catalog    maskedCatalog   `json:"catalog"`
 	Search     maskSearch      `json:"search"`

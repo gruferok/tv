@@ -221,3 +221,32 @@ func TestConfigPutConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestConfigPutUpdatesDeliveryMode(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Path = filepath.Join(dir, "config", "orc.config.json")
+	cfg.Auth.Disabled = true
+	if err := os.MkdirAll(filepath.Dir(cfg.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv := newConfigServer(t, cfg)
+
+	rec := putConfig(t, srv, `{"delivery":{"mode":"pc-proxy","proxyAddr":"127.0.0.1:2080"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT delivery=pc-proxy: код %d, ожидался 200 (тело: %s)", rec.Code, rec.Body.String())
+	}
+	snap := cfg.Snapshot()
+	if snap.Delivery.Mode != "pc-proxy" || snap.Delivery.ProxyAddr != "127.0.0.1:2080" {
+		t.Fatalf("delivery не применился: %+v", snap.Delivery)
+	}
+
+	recBad := putConfig(t, srv, `{"delivery":{"mode":"invalid-mode"}}`)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("PUT невалидного delivery.mode: код %d, ожидался 400 (тело: %s)", recBad.Code, recBad.Body.String())
+	}
+	if cfg.Snapshot().Delivery.Mode != "pc-proxy" {
+		t.Fatal("после 400 сохранённый delivery.mode не должен измениться")
+	}
+}
+
