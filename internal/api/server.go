@@ -186,9 +186,9 @@ func (s *Server) routes() {
 
 	// 7. Сеть и политика (Sprint 6, docs/09, docs/13)
 	m.HandleFunc("GET /api/v1/net/status", s.handleNetStatus)
-	m.HandleFunc("GET /api/v1/net/rules", s.notImplemented("сетевой контур (Sprint 6)"))
-	m.HandleFunc("PUT /api/v1/net/rules", s.notImplemented("сетевой контур (Sprint 6)"))
-	m.HandleFunc("GET /api/v1/net/rules/presets", s.notImplemented("сетевой контур (Sprint 6)"))
+	m.HandleFunc("GET /api/v1/net/rules", s.handleNetRulesGet)
+	m.HandleFunc("PUT /api/v1/net/rules", s.handleNetRulesPut)
+	m.HandleFunc("GET /api/v1/net/rules/presets", s.handleNetRulesPresets)
 	m.HandleFunc("POST /api/v1/net/check", s.handleNetCheck)
 	m.HandleFunc("GET /api/v1/net/whoami", s.handleNetWhoAmI)
 	m.HandleFunc("GET /api/v1/net/connections", s.handleNetConnections)

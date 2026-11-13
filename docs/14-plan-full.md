@@ -223,6 +223,7 @@
 - **Запрещено:** любые команды `Set-NetIPInterface`/`Set-ItemProperty`/`netsh` в коде, скриптах и доках.
 - **Зависит от:** P-04
 - **Проверка:** headless
+- **Статус:** сделано: `POST /api/v1/net/forwarding` в `internal/api/h_net.go` читает тело через `http.MaxBytesReader` и отвечает `501 FORWARDING_DISABLED_BY_POLICY` со ссылкой на `docs/13`.
 
 ### P-21 · `internal/net`: статус, whoami, check, connections
 - **Цель:** диагностика сети без права менять систему.
@@ -231,6 +232,7 @@
 - **Приёмка:** `GET /api/v1/net/status` — интерфейсы, IP, маска, шлюз, канал (Мбит/с), выбранный LAN-интерфейс, `delivery.mode`; `GET /api/v1/net/whoami` — внешний адрес «напрямую» и «через прокси ПК» (настраиваемый URL проверки); `POST /api/v1/net/check` — проверка узла (TCP connect + таймаут); `GET /api/v1/net/connections` — активные соединения из состояния orc (HLS-сессии, браузер, торренты); всё только чтение, никаких изменений системы; каждый маршрут описан в `docs/08`; пакет внесён в `docs/06` §2 и `c01_structure.py`.
 - **Зависит от:** P-20
 - **Проверка:** headless + runtime
+- **Статус:** сделано: пакет `internal/net` (`status.go`, `check.go`, инъектируемый `Prober` для юнит-тестов без сокетов) и обработчики `GET /api/v1/net/status`, `GET /api/v1/net/whoami`, `POST /api/v1/net/check`, `GET /api/v1/net/connections`.
 
 ### P-22 · Правила сети и пресеты (без маршрутизации)
 - **Цель:** заказчик настраивает, что куда идёт, не трогая Windows.
@@ -239,6 +241,7 @@
 - **Приёмка:** `GET/PUT /api/v1/net/rules` читают и пишут `config/rules.json` (атомарная запись, валидация схемы, откат при битом файле); `GET /api/v1/net/rules/presets` — пресеты, ни один из которых не содержит действий над маршрутизацией Windows; правила описывают: куда идёт трафик ТВ (напрямую/через прокси ПК), какие домены блокировать, какой upstream DNS; изменение правил не требует прав администратора.
 - **Зависит от:** P-21
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `internal/net/rules.go`, `config/rules.json`, защита инварианта `lan-direct` (`400 VALIDATION_ERROR`), атомарная запись `.tmp` + `.bak` с автооткатом, пресеты и экспорт для Throne/sing-box и mihomo.
 
 ### P-23 · Kill-switch = остановка сервисов (не маршрутизация)
 - **Цель:** fail-closed без вмешательства в систему.
@@ -247,6 +250,7 @@
 - **Приёмка:** `core.killSwitch.action` ∈ `stop-services|block-all`; реализация `stop-services`: при падении ядра/сервиса orc останавливает свои службы (DNS, HLS) и пишет событие + красный статус в морду; `block-all` запрещает новые соединения илив on; параметры маршрутизации Windows не трогаются; в `docs/06` §3 и примере конфига значение по умолчанию `stop-services`.
 - **Зависит от:** P-22
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `internal/net/killswitch.go` (`stop-services` | `block-all`, запрет `disable-forwarding` в `Config.Validate`), остановка внутренних служб без мутации ОС и отражение в `/api/v1/health` и `/api/v1/net/status`.
 
 ### P-24 · DNS-сервис orc
 - **Цель:** ТВ резолвит `orc.local` и локальные имена, реклама режется, утечек нет.
@@ -255,6 +259,7 @@
 - **Приёмка:** слушает `dns.listen` (по умолчанию `0.0.0.0:53`), отвечает только клиентам из `dns.allowCidr`; локальные имена (`orc.local`, имена хостов ПК) отвечаются самим; внешние имена — через `dns.upstreams` с кэшем `dns.cacheSec`; `dns.blocklist` режет по суффиксам; UDP и TCP; пакет внесён в `docs/06` §2 и `c01_structure.py`; тесты: кэш, блок-лист, allowCidr, отказ от чужого клиента.
 - **Зависит от:** P-21
 - **Проверка:** headless + runtime
+- **Статус:** сделано: пакет `internal/dns` (RFC 1035 UDP+TCP, ACL `dns.allowCidr`, локальный `orc.local`, суффиксный блок-лист с журналом в SQLite, TTL-кэш, нефатальная ошибка привязки `:53`).
 
 ### P-25 · Режим доставки `delivery.mode` и связка с прокси-клиентом
 - **Цель:** оба способа доставки работают, выбор — в конфиге.
@@ -263,6 +268,7 @@
 - **Приёмка:** поле `delivery.mode` ∈ `direct|pc-proxy` (по умолчанию `direct`); режим виден в `net/status` и в морде; в `docs/13` §6 описаны шаги для `pc-proxy` (прокси ПК + настройка ТВ) и для `direct`; `tools/gen-proxy-rules.py` печатает правила под выбранный режим; ни один режим не требует изменений параметров маршрутизации Windows.
 - **Зависит от:** P-21, P-22
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `Config.Delivery` (`direct` | `pc-proxy`, `proxyAddr`), поддержка в `PUT /api/v1/config`, `net/status`, подсказка в морде (`web/app.js`) и учёт режима в `tools/gen-proxy-rules.py`.
 
 ---
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -129,3 +131,91 @@ func TestStatusWhoAmIAndCheckWithMockProber(t *testing.T) {
 		t.Fatalf("ожидалась ошибка ErrInvalidTarget, получено: %v", err)
 	}
 }
+
+func TestRulesValidationLANInvariantAndBackupRollback(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Path = filepath.Join(dir, "config", "orc.config.json")
+	if err := os.MkdirAll(filepath.Dir(cfg.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(cfg, nil, nil, mockProber())
+
+	// 1. Удаление lan-direct отклоняется.
+	missingLAN := DefaultRulesSet()
+	missingLAN.Rules = missingLAN.Rules[1:]
+	if _, err := mgr.SaveRules(missingLAN); !errors.Is(err, ErrRulesValidation) {
+		t.Fatalf("удаление lan-direct должно отклоняться ErrRulesValidation, получено: %v", err)
+	}
+
+	// 2. Выключение lan-direct отклоняется.
+	disabledLAN := DefaultRulesSet()
+	disabledLAN.Rules[0].Enabled = false
+	if _, err := mgr.SaveRules(disabledLAN); !errors.Is(err, ErrRulesValidation) {
+		t.Fatalf("выключение lan-direct должно отклоняться ErrRulesValidation, получено: %v", err)
+	}
+
+	// 3. Размещение proxy/block выше lan-direct отклоняется.
+	reordered := DefaultRulesSet()
+	reordered.Rules = []Rule{
+		{
+			ID:      "proxy-first",
+			Enabled: true,
+			Group:   "streaming",
+			Match:   RuleMatch{Type: "process_name", Value: "chrome.exe"},
+		},
+		reordered.Rules[0],
+	}
+	if _, err := mgr.SaveRules(reordered); !errors.Is(err, ErrRulesValidation) {
+		t.Fatalf("lan-direct ниже proxy должен отклоняться ErrRulesValidation, получено: %v", err)
+	}
+
+	// 4. Валидное сохранение + резервная копия .bak + автооткат при порче rules.json.
+	valid := DefaultRulesSet()
+	valid.Rules = append(valid.Rules, Rule{
+		ID:      "stream-example",
+		Enabled: true,
+		Group:   "streaming",
+		Match:   RuleMatch{Type: "domain_suffix", Value: "video.example"},
+	})
+	res, err := mgr.SaveRules(valid)
+	if err != nil || !res.Applied || res.Export == nil || !strings.Contains(res.Export.SingBox, "video.example") {
+		t.Fatalf("первое сохранение правил не удалось: err=%v res=%+v", err, res)
+	}
+
+	valid2 := valid
+	valid2.Defaults.Unknown = "proxy"
+	if _, err := mgr.SaveRules(valid2); err != nil {
+		t.Fatalf("второе сохранение правил (создание .bak): %v", err)
+	}
+	rulesPath := cfg.RulesPath()
+	if _, err := os.Stat(rulesPath + ".bak"); err != nil {
+		t.Fatalf("ожидался резервный файл .bak: %v", err)
+	}
+
+	// Портим основной файл и проверяем автоматическое восстановление из .bak.
+	if err := os.WriteFile(rulesPath, []byte("{corrupted json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := mgr.GetRules()
+	if err != nil {
+		t.Fatalf("GetRules после порчи основного файла: %v", err)
+	}
+	if len(restored.Rules) < 4 {
+		t.Fatalf("правила не восстановились из резервной копии: %+v", restored)
+	}
+
+	// 5. Все встроенные пресеты валидны.
+	presets := mgr.Presets()
+	if len(presets.Presets) < 3 {
+		t.Fatalf("ожидалось минимум 3 пресета, получено %d", len(presets.Presets))
+	}
+	for _, p := range presets.Presets {
+		cp := p.RulesSet
+		if _, err := ValidateRulesSet(&cp); err != nil {
+			t.Fatalf("встроенный пресет %s не прошёл валидацию: %v", p.ID, err)
+		}
+	}
+}
+

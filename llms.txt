@@ -37,6 +37,7 @@
 - [internal/wsx/wsx.go](internal/wsx/wsx.go): минимальный WebSocket-клиент RFC 6455 (нужен и для CDP браузера).
 - [internal/config/config.go](internal/config/config.go): конфиг, `Default()`, валидация, запись под мьютексом.
 - [internal/hls](internal/hls), [internal/playback](internal/playback), [internal/fsmedia](internal/fsmedia), [internal/subtitles](internal/subtitles): HLS-поток, сессии воспроизведения, раздача файлов с Range, субтитры (SRT/ASS→WebVTT, кэш, окна).
+- [internal/net](internal/net), [internal/dns](internal/dns), [internal/api/h_net.go](internal/api/h_net.go): диагностика сети без мутации ОС, внутренний kill-switch, правила/пресеты `config/rules.json`, встроенный DNS (`orc.local`, суффиксный блок-лист, кэш).
 - [internal/torrent](internal/torrent), [internal/store](internal/store), [internal/jobs](internal/jobs): торренты, библиотека, фоновые задачи.
 - [internal/execx](internal/execx), [internal/log](internal/log): запуск внешних процессов, логи.
 

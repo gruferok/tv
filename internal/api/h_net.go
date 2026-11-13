@@ -26,10 +26,20 @@ type NetConnectionDTO struct {
 	Bytes    int64     `json:"bytes,omitempty"`
 }
 
+// ActiveNetSessionDTO — активный поток/соединение внутри состояния orc.
+type ActiveNetSessionDTO struct {
+	Session  string `json:"session"`
+	Kind     string `json:"kind"` // hls | file | torrent | online
+	Mode     string `json:"mode"`
+	State    string `json:"state"`
+	SourceID string `json:"sourceId,omitempty"`
+}
+
 // NetConnectionsResponse — ответ GET /api/v1/net/connections.
 type NetConnectionsResponse struct {
-	Items []NetConnectionDTO `json:"items"`
-	Total int                `json:"total"`
+	Items  []NetConnectionDTO    `json:"items"`
+	Active []ActiveNetSessionDTO `json:"active"`
+	Total  int                   `json:"total"`
 }
 
 // handleNetForwarding — POST /api/v1/net/forwarding (P-20, docs/13, ADR-19).
@@ -141,8 +151,56 @@ func (s *Server) handleNetConnections(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	active := make([]ActiveNetSessionDTO, 0)
+	if s.d.Registry != nil {
+		for _, sess := range s.d.Registry.List() {
+			active = append(active, ActiveNetSessionDTO{
+				Session:  sess.ID,
+				Kind:     sess.SourceType,
+				Mode:     sess.Mode,
+				State:    sess.State,
+				SourceID: sess.SourceID,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, NetConnectionsResponse{
-		Items: items,
-		Total: len(items),
+		Items:  items,
+		Active: active,
+		Total:  len(items),
 	})
+}
+
+// handleNetRulesGet — GET /api/v1/net/rules (P-22).
+func (s *Server) handleNetRulesGet(w http.ResponseWriter, _ *http.Request) {
+	rs, err := s.net.GetRules()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{
+			Error: errorBody{Code: CodeInternal, Message: "не удалось прочитать файл правил маршрутизации"},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, rs)
+}
+
+// handleNetRulesPut — PUT /api/v1/net/rules (P-22).
+func (s *Server) handleNetRulesPut(w http.ResponseWriter, r *http.Request) {
+	var req orcnet.RulesSet
+	if err := decodeBody(w, r, &req); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	res, err := s.net.SaveRules(req)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if s.d.Store != nil && s.d.Store.Net != nil {
+		_ = s.d.Store.Net.Event(r.Context(), "rules_updated", "правила маршрутизации обновлены", "")
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleNetRulesPresets — GET /api/v1/net/rules/presets (P-22).
+func (s *Server) handleNetRulesPresets(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.net.Presets())
 }

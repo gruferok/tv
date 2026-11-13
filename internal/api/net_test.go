@@ -25,6 +25,7 @@ func newNetTestServer(t *testing.T) (*Server, *store.Store, *orcnet.Manager) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	cfg := config.Default()
+	cfg.Path = filepath.Join(dir, "config", "orc.config.json")
 	cfg.Auth.Disabled = true
 	cfg.TV.IP = "192.168.1.60"
 	cfg.Delivery.Mode = "pc-proxy"
@@ -159,3 +160,79 @@ func TestNetStatusWhoAmICheckAndConnections(t *testing.T) {
 		t.Fatalf("ожидалось состояние tripped в /api/v1/health: код=%d тело=%s", recHealth.Code, recHealth.Body.String())
 	}
 }
+
+func TestNetRulesGetPutAndPresetsEndpoints(t *testing.T) {
+	srv, _, _ := newNetTestServer(t)
+
+	// 1. GET /api/v1/net/rules
+	recGet := httptest.NewRecorder()
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/net/rules", nil)
+	reqGet.RemoteAddr = "192.168.1.60:46001"
+	srv.handler.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/net/rules: код %d (%s)", recGet.Code, recGet.Body.String())
+	}
+	var initial orcnet.RulesSet
+	if err := json.Unmarshal(recGet.Body.Bytes(), &initial); err != nil {
+		t.Fatalf("unmarshal RulesSet: %v", err)
+	}
+	if len(initial.Rules) == 0 || initial.Rules[0].ID != "lan-direct" || initial.Export == nil {
+		t.Fatalf("неожиданный дефолтный RulesSet: %+v", initial)
+	}
+
+	// 2. GET /api/v1/net/rules/presets
+	recPre := httptest.NewRecorder()
+	reqPre := httptest.NewRequest(http.MethodGet, "/api/v1/net/rules/presets", nil)
+	reqPre.RemoteAddr = "192.168.1.60:46002"
+	srv.handler.ServeHTTP(recPre, reqPre)
+	if recPre.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/net/rules/presets: код %d", recPre.Code)
+	}
+	var presets orcnet.PresetsResponse
+	if err := json.Unmarshal(recPre.Body.Bytes(), &presets); err != nil {
+		t.Fatalf("unmarshal PresetsResponse: %v", err)
+	}
+	if len(presets.Presets) < 3 {
+		t.Fatalf("ожидались пресеты правил, получено %d", len(presets.Presets))
+	}
+
+	// 3. PUT /api/v1/net/rules без обязательного lan-direct -> 400 VALIDATION_ERROR
+	badPayload := `{"version":1,"groups":[],"rules":[],"defaults":{"lan":"direct","unknown":"direct"}}`
+	recBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodPut, "/api/v1/net/rules", strings.NewReader(badPayload))
+	reqBad.RemoteAddr = "192.168.1.60:46003"
+	srv.handler.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("PUT без lan-direct должен вернуть 400, получено %d (%s)", recBad.Code, recBad.Body.String())
+	}
+	var badEnv errorResponse
+	if err := json.Unmarshal(recBad.Body.Bytes(), &badEnv); err != nil {
+		t.Fatal(err)
+	}
+	if badEnv.Error.Code != CodeValidationError {
+		t.Fatalf("ожидался код VALIDATION_ERROR, получено %+v", badEnv.Error)
+	}
+
+	// 4. PUT /api/v1/net/rules с валидным пресетом browser-via-proxy -> 200
+	chosen := presets.Presets[2].RulesSet
+	chosen.Export = nil
+	validBody, err := json.Marshal(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recPut := httptest.NewRecorder()
+	reqPut := httptest.NewRequest(http.MethodPut, "/api/v1/net/rules", strings.NewReader(string(validBody)))
+	reqPut.RemoteAddr = "192.168.1.60:46004"
+	srv.handler.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("PUT валидного набора правил: код %d (%s)", recPut.Code, recPut.Body.String())
+	}
+	var applyResp orcnet.RulesApplyResponse
+	if err := json.Unmarshal(recPut.Body.Bytes(), &applyResp); err != nil {
+		t.Fatal(err)
+	}
+	if !applyResp.Applied || applyResp.Export == nil || !strings.Contains(applyResp.Export.SingBox, "chrome.exe") {
+		t.Fatalf("неожиданный ответ PUT /api/v1/net/rules: %+v", applyResp)
+	}
+}
+

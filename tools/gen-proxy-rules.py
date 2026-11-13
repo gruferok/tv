@@ -36,6 +36,8 @@ DEF = {
     'dns.allowCidr': ['192.168.1.0/24'],
     'browser.binary': '',
     'core.binary': 'bin/sing-box.exe',
+    'delivery.mode': 'direct',
+    'delivery.proxyAddr': '',
 }
 
 
@@ -87,6 +89,8 @@ def main():
     ap.add_argument('--pc', help='IP компьютера (по умолчанию определяется '
                                  'из подсети ТВ — уточните, если неверно)')
     ap.add_argument('--browser', help='имя/путь процесса фонового браузера')
+    ap.add_argument('--mode', choices=['direct', 'pc-proxy'],
+                    help='режим доставки интернет-трафика ТВ (по умолчанию из delivery.mode)')
     a = ap.parse_args()
 
     cfg = load_cfg(a.config)
@@ -103,17 +107,20 @@ def main():
     pc_ip = a.pc or lan.rsplit('/', 1)[0].rsplit('.', 1)[0] + '.10'
     browser = a.browser or basename(get(cfg, 'browser.binary',
                                         DEF['browser.binary'])) or 'chrome.exe'
+    mode = a.mode or get(cfg, 'delivery.mode', DEF['delivery.mode']) or 'direct'
+    proxy_addr = get(cfg, 'delivery.proxyAddr', DEF['delivery.proxyAddr']) or ('%s:2080' % pc_ip)
 
     if a.format == 'singbox':
         print(_singbox(tv_ip, tv_port, api, hls, files, dns_port, lan,
-                       pc_ip, browser))
+                       pc_ip, browser, mode, proxy_addr))
     else:
         print(_mihomo(tv_ip, tv_port, api, hls, files, dns_port, lan,
-                      pc_ip, browser))
+                      pc_ip, browser, mode, proxy_addr))
     return 0
 
 
-def _singbox(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser):
+def _singbox(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser,
+             mode='direct', proxy_addr=''):
     # Порядок = приоритет: частные/LAN-адреса обязательно ВЫШЕ правил
     # «браузер через прокси», иначе доставка контента ТВ уйдёт в туннель.
     # В боксе Basic допустимы только строки ip:/domain:/suffix:/keyword:/
@@ -138,6 +145,10 @@ def _singbox(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser):
 
     out = []
     out.append('# ===== Правила для прокси-клиента (Throne / sing-box) =====')
+    out.append('# Режим доставки (delivery.mode): %s' % mode)
+    if mode == 'pc-proxy':
+        out.append('# Для pc-proxy: включите "Allow other devices to connect" в клиенте')
+        out.append('# и укажите прокси %s в настройках сети ТВ (docs/13 §6).' % (proxy_addr or ('%s:2080' % pc_ip)))
     out.append('# Профиль: Routing -> New -> Structured profile.')
     out.append('# Default outbound: %s (как у вас сейчас).' % 'proxy')
     out.append('#')
@@ -192,10 +203,15 @@ def _singbox(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser):
     return '\n'.join(out)
 
 
-def _mihomo(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser):
+def _mihomo(tv_ip, tv_port, api, hls, files, dns_port, lan, pc_ip, browser,
+            mode='direct', proxy_addr=''):
     ports = '%s,%s,%s,%s,%d' % (api, hls, files, dns_port, tv_port)
     out = []
     out.append('# ===== Правила для прокси-клиента на ядре mihomo/Clash =====')
+    out.append('# Режим доставки (delivery.mode): %s' % mode)
+    if mode == 'pc-proxy':
+        out.append('# Для pc-proxy включите allow-lan: true и пропишите %s на ТВ (docs/13 §6).'
+                   % (proxy_addr or ('%s:2080' % pc_ip)))
     out.append('# Вставить в начало sections rules: (порядок = приоритет).')
     out.append('rules:')
     out.append('  # --- LAN и сам orc: всегда напрямую (обязательно первыми) ---')

@@ -25,11 +25,13 @@ import (
 
 	"orc/internal/api"
 	"orc/internal/config"
+	"orc/internal/dns"
 	"orc/internal/execx"
 	"orc/internal/fsmedia"
 	"orc/internal/hls"
 	"orc/internal/jobs"
 	"orc/internal/log"
+	orcnet "orc/internal/net"
 	"orc/internal/playback"
 	"orc/internal/store"
 	"orc/internal/subtitles"
@@ -166,11 +168,37 @@ func main() {
 	})
 	defer tvClient.Close()
 
+	// 8.1 Сетевой контур (без мутации маршрутизации Windows) и встроенный DNS (Sprint 6).
+	netMgr := orcnet.NewManager(cfg, st, lg, nil)
+	netMgr.KillSwitch().SetCallbacks(func(action, reason string) {
+		lg.Warn("сработал внутренний kill-switch", "action", action, "reason", reason)
+		if action == orcnet.ActionStopServices {
+			hlsProxy.StopAll()
+		}
+		if st != nil && st.Net != nil {
+			_ = st.Net.Event(context.Background(), "killswitch_tripped", reason, action)
+		}
+	}, func() {
+		lg.Info("внутренний kill-switch возвращён в штатный режим")
+		if st != nil && st.Net != nil {
+			_ = st.Net.Event(context.Background(), "killswitch_reset", "штатный режим восстановлен", "")
+		}
+	})
+	dnsSrv := dns.NewServer(cfg, st, lg, netMgr.KillSwitch(), &dns.Options{
+		LANIPFunc: netMgr.PrimaryLANIP,
+	})
+	netMgr.SetDNSProvider(dnsSrv)
+	if err := dnsSrv.Start(ctx); err != nil {
+		// Ошибка порта 53 не должна ронять весь orc (docs/06 §9, P-24).
+		lg.Warn("встроенный DNS не запущен, orc продолжает работу", "err", err.Error())
+	}
+	defer dnsSrv.Stop()
+
 	// 9. HTTP.
 	srv := api.New(&api.Deps{
 		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Files: files,
 		Torrent: engineIface, Registry: registry, Resolver: resolver, HLS: hlsProxy,
-		Subs: subsMgr, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
+		Subs: subsMgr, Net: netMgr, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
 	})
 	if err := srv.Start(); err != nil {
 		lg.Error("не удалось поднять HTTP-серверы", "err", err.Error())
@@ -197,6 +225,7 @@ func main() {
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
+	dnsSrv.Stop()
 	srv.Shutdown(shutdownCtx)
 	finalizeSessions(shutdownCtx, registry.Drain(), hlsProxy, st, lg)
 	hlsProxy.StopAll()
@@ -230,6 +259,13 @@ func housekeeping(ctx context.Context, reg *playback.Registry, hlsProxy *hls.Pro
 					lg.Warn("не удалось почистить записи прогресса", "err", err.Error())
 				} else if n > 0 {
 					lg.Info("удалены устаревшие записи прогресса", "removed", n)
+				}
+				if st.Net != nil {
+					if n, err := st.Net.CleanupRuleLog(context.WithoutCancel(ctx), 14); err != nil {
+						lg.Warn("не удалось почистить журнал правил сети", "err", err.Error())
+					} else if n > 0 {
+						lg.Info("удалены устаревшие записи журнала сети", "removed", n)
+					}
 				}
 			}
 		}

@@ -163,6 +163,8 @@ func classify(err error) *apiError {
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
 	case errors.Is(err, orcnet.ErrInvalidTarget):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
+	case errors.Is(err, orcnet.ErrRulesValidation):
+		return &apiError{Status: http.StatusBadRequest, Code: CodeValidationError, Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &apiError{Status: http.StatusFailedDependency, Code: CodeSourceNotReady, Message: "источник не успел подготовиться"}
 	default:

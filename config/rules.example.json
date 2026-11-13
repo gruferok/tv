@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "lan",
+      "name": "Локальная сеть ПК и ТВ",
+      "mode": "direct"
+    },
+    {
+      "id": "streaming",
+      "name": "Онлайн-плееры и стриминг",
+      "mode": "proxy"
+    },
+    {
+      "id": "ads",
+      "name": "Реклама и телеметрия",
+      "mode": "block"
+    }
+  ],
+  "rules": [
+    {
+      "id": "lan-direct",
+      "enabled": true,
+      "group": "lan",
+      "outbound": "direct",
+      "locked": true,
+      "match": {
+        "type": "ip_is_private",
+        "value": "true"
+      },
+      "note": "Локальная сеть ПК ↔ ТВ всегда напрямую (docs/13)"
+    },
+    {
+      "id": "orc-local",
+      "enabled": true,
+      "group": "lan",
+      "outbound": "direct",
+      "match": {
+        "type": "domain_suffix",
+        "value": "orc.local"
+      },
+      "note": "Локальный домен orc.local всегда напрямую"
+    },
+    {
+      "id": "ads-telemetry",
+      "enabled": true,
+      "group": "ads",
+      "match": {
+        "type": "domain_keyword",
+        "value": "telemetry"
+      },
+      "note": "Блокировка телеметрии"
+    }
+  ],
+  "defaults": {
+    "lan": "direct",
+    "unknown": "direct",
+    "dns": {
+      "mode": "split",
+      "vpnDomainsFollowRules": true
+    }
+  }
+}

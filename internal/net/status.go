@@ -226,6 +226,14 @@ func NewManager(cfg *config.Config, st *store.Store, lg *log.Logger, prober *Pro
 		ks:         ks,
 		lastReload: time.Now().UTC(),
 	}
+	m.rulesHook = func() int {
+		rs, err := m.loadRulesDisk()
+		if err != nil {
+			return 1
+		}
+		return countEnabledRules(rs)
+	}
+	m.matchHook = m.matchHostByRules
 	return m
 }
 

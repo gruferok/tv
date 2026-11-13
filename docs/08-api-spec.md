@@ -597,9 +597,13 @@ DRM: сервисы с защитой (Netflix, ivi, Okko, Kinopoisk 4K) не д
 
 | Группа | Эндпоинты | Спринт |
 |---|---|---|
-| Каталог и поиск | `GET /api/v1/home`, `GET /api/v1/catalog/{kind}`, `GET /api/v1/search` | 4 |
-| Сетевой контур | `GET /api/v1/net/status`, `GET /api/v1/net/rules`, `PUT /api/v1/net/rules`, `GET /api/v1/net/rules/presets`, `POST /api/v1/net/check`, `GET /api/v1/net/whoami`, `GET /api/v1/net/connections`, `POST /api/v1/net/forwarding` | 6 |
+| Каталог и поиск | `GET /api/v1/catalog/{kind}`, `GET /api/v1/search` | 4 |
 | Фоновый браузер | все `/api/v1/browser/*` из §13 | 9 |
+
+Примечание по сетевому контуру (Спринт 6): `GET /api/v1/net/status`, `GET/PUT /api/v1/net/rules`,
+`GET /api/v1/net/rules/presets`, `POST /api/v1/net/check`, `GET /api/v1/net/whoami` и
+`GET /api/v1/net/connections` реализованы; `POST /api/v1/net/forwarding` осознанно возвращает
+`501 FORWARDING_DISABLED_BY_POLICY` по запрету ADR-19 (`docs/13`).
 
 Управление ТВ (§12) и клиентский канал реализованы в Спринте 8: `internal/tvlink` (очередь команд
 и зеркало состояния), `internal/tvctl` (WS-remote ТВ: ключи, запуск приложений, браузер, WOL),
