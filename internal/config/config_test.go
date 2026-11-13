@@ -231,3 +231,38 @@ func TestValidateDeliveryAndKillSwitch(t *testing.T) {
 		t.Fatal("некорректный delivery.proxyAddr должен отвергаться Validate()")
 	}
 }
+
+func TestValidateBrowserSection(t *testing.T) {
+	okCfg := Default()
+	okCfg.Browser.RemoteDebugPort = 9333
+	okCfg.Browser.LaunchMode = "headless"
+	okCfg.Browser.MaxTabs = 8
+	okCfg.Browser.IdleStopSec = 30
+	if err := okCfg.Validate(); err != nil {
+		t.Fatalf("допустимый конфиг браузера отклонён: %v", err)
+	}
+
+	badPort := Default()
+	badPort.Browser.RemoteDebugPort = 80
+	if err := badPort.Validate(); err == nil {
+		t.Fatal("порт < 1024 должен отвергаться Validate()")
+	}
+
+	badTabs := Default()
+	badTabs.Browser.MaxTabs = 9
+	if err := badTabs.Validate(); err == nil {
+		t.Fatal("maxTabs > 8 должен отвергаться Validate()")
+	}
+
+	badIdle := Default()
+	badIdle.Browser.IdleStopSec = 10
+	if err := badIdle.Validate(); err == nil {
+		t.Fatal("idleStopSec < 30 должен отвергаться Validate()")
+	}
+
+	badPat := Default()
+	badPat.Browser.SniffPatterns = []string{"[unclosed"}
+	if err := badPat.Validate(); err == nil {
+		t.Fatal("битое регулярное выражение в sniffPatterns должно отвергаться Validate()")
+	}
+}

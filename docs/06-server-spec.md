@@ -45,6 +45,7 @@ internal/execx/            # запуск и надзор дочерних пр�
 internal/version/          # версия, commit, дата сборки
 internal/tvlink/           # канал «панель ↔ приложение»: очередь команд, зеркало состояния (ADR-14)
 internal/tvctl/            # ТВ как устройство: WS-remote Samsung, WOL, запуск приложений (docs/12 §5.6)
+internal/browser/          # фоновый Chrome (CDP 127.0.0.1, окно за пределами экранов / headless, сниффинг потоков, MV3)
 internal/wsx/              # минимальный WebSocket-клиент (RFC 6455) на stdlib: ТВ и CDP Chrome
 web/                       # веб-морда (статика, вшита через embed.FS)
                            #   index.html, app.js (морда), tv.js (раздел «ТВ»: зеркало, пульт, ТВ-уровень)
@@ -85,7 +86,8 @@ web/                       # веб-морда (статика, вшита че�
                "windowX": -3000, "windowY": 0, "windowW": 1920, "windowH": 1080,
                "muteAudio": true, "hardwareAcceleration": true,
                "sniffPatterns": ["\\.m3u8", "\\.mpd", "\\.ism/Manifest", "\\.ts(\\?|$)", "\\.mp4(\\?|$)"],
-               "recipesPath": "config/browser.recipes.json", "maxTabs": 2, "idleStopSec": 900 },
+               "sniffTimeoutSec": 20, "recipesPath": "config/browser.recipes.json",
+               "maxTabs": 2, "idleStopSec": 900 },
   // ТВ как управляемое устройство (docs/12 §5.6) и оверрайды декодера:
   // WS-remote 8001 (ws) / 8002 (wss+token), MAC — для Wake-on-LAN, appId — наше приложение;
   // hdr10: "unknown"|"supported"|"unsupported", disableHevc/disableH264, maxBitrateOverrideMbps (0 — из linkBudgetPercent).

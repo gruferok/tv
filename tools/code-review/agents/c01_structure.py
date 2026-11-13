@@ -15,14 +15,14 @@ DECLARED_PACKAGES = [
     "internal/config", "internal/log", "internal/api", "internal/store", "internal/catalog",
     "internal/search", "internal/scan", "internal/playback", "internal/hls", "internal/torrent",
     "internal/fsmedia", "internal/subtitles", "internal/net", "internal/dns",
-    "internal/jobs", "internal/execx", "internal/version",
+    "internal/jobs", "internal/execx", "internal/version", "internal/browser",
 ]
 
 # Пакеты, которые по плану (docs/03, спринты) появляются позже: их отсутствие — не дефект.
 PLANNED_LATER = {
     "internal/catalog": "Sprint 4", "internal/search": "Sprint 4", "internal/scan": "Sprint 4",
     "internal/tvlink": "Sprint 8", "internal/tvctl": "Sprint 8",
-    "internal/wsx": "Sprint 8", "internal/browser": "Sprint 9",
+    "internal/wsx": "Sprint 8",
 }
 
 REQUIRED_ROOT = ["go.mod", "cmd/orc/main.go", "internal/version/version.go", "internal/config/config.go",

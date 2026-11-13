@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -167,7 +168,7 @@ type LogCfg struct {
 	ConnectionsLog bool   `json:"connectionsLog"`
 }
 
-// Browser — фоновый браузер на ПК: «контент с ПК» без захвата экрана (docs/12 §4, ADR-17).
+// Browser — фоновый браузер на ПК: доставка онлайн-потоков в фоне (docs/12 §4, ADR-17).
 //
 // Окно живёт за пределами экранов (offscreen) или в headless-режиме, звук страницы заглушен:
 // на ТВ идёт звук извлечённого потока, а не с ПК. CDP слушается только на 127.0.0.1 (ADR-16).
@@ -175,7 +176,7 @@ type Browser struct {
 	Binary          string   `json:"binary"`          // путь к chrome.exe; пусто — автопоиск
 	LaunchMode      string   `json:"launchMode"`      // user-session | headless
 	ProfileDir      string   `json:"profileDir"`      // куки/логины сайтов
-	RemoteDebugPort int      `json:"remoteDebugPort"` // 9222 — только 127.0.0.1
+	RemoteDebugPort int      `json:"remoteDebugPort"` // 1024..65535 (по умолчанию 9222) — только 127.0.0.1
 	ExtensionsDir   string   `json:"extensionsDir"`   // распакованные расширения (MV3)
 	Offscreen       bool     `json:"offscreen"`       // держать окно за пределами экранов
 	WindowX         int      `json:"windowX"`
@@ -184,10 +185,11 @@ type Browser struct {
 	WindowH         int      `json:"windowH"`
 	MuteAudio       bool     `json:"muteAudio"` // звук страницы не нужен: звук идёт с потока
 	HWAccel         bool     `json:"hardwareAcceleration"`
-	SniffPatterns   []string `json:"sniffPatterns"` // маски URL, по которым ищем поток
-	RecipesPath     string   `json:"recipesPath"`   // config/browser.recipes.json
-	MaxTabs         int      `json:"maxTabs"`       // сколько вкладок держим одновременно
-	IdleStopSec     int      `json:"idleStopSec"`   // гасим браузер после простоя
+	SniffPatterns   []string `json:"sniffPatterns"`   // маски URL, по которым ищем поток
+	SniffTimeoutSec int      `json:"sniffTimeoutSec"` // таймаут ожидания потока (по умолчанию 20 с)
+	RecipesPath     string   `json:"recipesPath"`     // config/browser.recipes.json
+	MaxTabs         int      `json:"maxTabs"`         // сколько вкладок держим одновременно (1..8)
+	IdleStopSec     int      `json:"idleStopSec"`     // гасим браузер после простоя (30..86400 с)
 }
 
 // TV — телевизор как управляемое устройство (docs/12 §5.6).
@@ -257,8 +259,9 @@ func Default() *Config {
 			RemoteDebugPort: 9222, ExtensionsDir: "config/extensions",
 			Offscreen: true, WindowX: -3000, WindowY: 0, WindowW: 1920, WindowH: 1080,
 			MuteAudio: true, HWAccel: true,
-			SniffPatterns: []string{`\.m3u8`, `\.mpd`, `\.ism/Manifest`, `\.ts(\?|$)`, `\.mp4(\?|$)`},
-			RecipesPath:   "config/browser.recipes.json", MaxTabs: 2, IdleStopSec: 900,
+			SniffPatterns:   []string{`\.m3u8`, `\.mpd`, `\.ism/Manifest`, `\.ts(\?|$)`, `\.mp4(\?|$)`},
+			SniffTimeoutSec: 20,
+			RecipesPath:     "config/browser.recipes.json", MaxTabs: 2, IdleStopSec: 900,
 		},
 		TV: TV{
 			Port: 8001, AppID: "Jellyfin01.App", BrowserAppID: "org.tizen.browser", KeyDelayMs: 120,
@@ -363,13 +366,44 @@ func (c *Config) Validate() error {
 	default:
 		errs = append(errs, "browser.launchMode: ожидается user-session или headless")
 	}
-	if c.Browser.RemoteDebugPort != 9222 {
-		// 9222 — канон CDP (docs/08 §0), и только на loopback: управление браузером
-		// не должно быть доступно из сети (ADR-16).
-		errs = append(errs, "browser.remoteDebugPort: поддерживается только 9222 (CDP, только 127.0.0.1)")
+	if c.Browser.RemoteDebugPort < 1024 || c.Browser.RemoteDebugPort > 65535 {
+		errs = append(errs, "browser.remoteDebugPort: должен быть в диапазоне 1024..65535 (биндится только на 127.0.0.1)")
+	} else if c.Browser.RemoteDebugPort == c.HTTP.APIPort || c.Browser.RemoteDebugPort == c.HTTP.HLSPort || c.Browser.RemoteDebugPort == c.HTTP.FilesPort {
+		errs = append(errs, "browser.remoteDebugPort: не должен совпадать с портами http")
 	}
-	if c.Browser.MaxTabs <= 0 {
-		errs = append(errs, "browser.maxTabs: должен быть больше нуля")
+	if strings.TrimSpace(c.Browser.ProfileDir) == "" {
+		errs = append(errs, "browser.profileDir: не задан каталог профиля")
+	}
+	if strings.TrimSpace(c.Browser.ExtensionsDir) == "" {
+		errs = append(errs, "browser.extensionsDir: не задан каталог расширений")
+	}
+	if c.Browser.WindowW <= 0 || c.Browser.WindowH <= 0 {
+		errs = append(errs, "browser.windowW/windowH: размеры окна должны быть больше нуля")
+	}
+	if len(c.Browser.SniffPatterns) == 0 {
+		errs = append(errs, "browser.sniffPatterns: список масок не может быть пустым")
+	} else {
+		for _, pat := range c.Browser.SniffPatterns {
+			if strings.TrimSpace(pat) == "" {
+				errs = append(errs, "browser.sniffPatterns: пустая маска недопустима")
+				continue
+			}
+			if _, err := regexp.Compile(pat); err != nil {
+				errs = append(errs, fmt.Sprintf("browser.sniffPatterns: некорректное выражение %q: %v", pat, err))
+			}
+		}
+	}
+	if c.Browser.SniffTimeoutSec == 0 {
+		c.Browser.SniffTimeoutSec = 20
+	}
+	if c.Browser.SniffTimeoutSec < 1 || c.Browser.SniffTimeoutSec > 120 {
+		errs = append(errs, "browser.sniffTimeoutSec: ожидается 1..120")
+	}
+	if c.Browser.MaxTabs < 1 || c.Browser.MaxTabs > 8 {
+		errs = append(errs, "browser.maxTabs: ожидается 1..8")
+	}
+	if c.Browser.IdleStopSec < 30 || c.Browser.IdleStopSec > 86400 {
+		errs = append(errs, "browser.idleStopSec: ожидается 30..86400")
 	}
 	if c.TV.IP != "" && c.TV.Port != 8001 && c.TV.Port != 8002 {
 		errs = append(errs, "tv.port: WS-remote Samsung отвечает на 8001 (ws) или 8002 (wss)")

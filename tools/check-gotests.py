@@ -33,14 +33,9 @@ INTERNAL = os.path.join(ROOT, 'internal')
 # Пакеты, которым тесты не нужны или невозможны здесь. Причина обязательна:
 # молчаливый пропуск — это способ обмануть харнесс.
 EXEMPT = {
-    'internal/browser': 'не реализован (Sprint 9)',
-    'internal/dnssrv': 'не реализован (Sprint 6)',
-    'internal/netwatch': 'не реализован (Sprint 6)',
-    'internal/corectl': 'не реализован (Sprint 6)',
     'internal/catalog': 'не реализован (Sprint 4)',
     'internal/search': 'не реализован (Sprint 4)',
     'internal/scan': 'не реализован (Sprint 4)',
-    'internal/subtitles': 'не реализован (Sprint 2)',
     # Реализованы, но тесты требуют живого окружения:
     'internal/execx': 'надзор за реальными процессами — тест на процессе ОС',
     'internal/wsx': 'настоящий WebSocket-сервер внутри теста (P-05, отдельная задача)',

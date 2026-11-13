@@ -1,0 +1,84 @@
+{
+  "pages": [
+    {
+      "id": "hls-direct",
+      "url": "https://cinema.example/watch/hls-direct",
+      "title": "Тестовый фильм (HLS Direct)",
+      "durationSec": 5400,
+      "drm": false,
+      "cookies": [
+        { "name": "sid", "value": "mock_hls_session_01", "domain": "cinema.example", "path": "/" },
+        { "name": "lang", "value": "ru", "domain": "cinema.example", "path": "/" }
+      ],
+      "responses": [
+        {
+          "urlTemplate": "http://127.0.0.1:{port}/media/direct/index.m3u8",
+          "mimeType": "application/vnd.apple.mpegurl",
+          "status": 200,
+          "referer": "https://cinema.example/watch/hls-direct"
+        }
+      ]
+    },
+    {
+      "id": "hls-master",
+      "url": "https://cinema.example/watch/hls-master",
+      "title": "Тестовый фильм 4K (Master HLS)",
+      "durationSec": 7200,
+      "drm": false,
+      "cookies": [
+        { "name": "cdn_auth", "value": "mock_master_token_4k", "domain": "cinema.example", "path": "/" }
+      ],
+      "responses": [
+        {
+          "urlTemplate": "http://127.0.0.1:{port}/media/master.m3u8",
+          "mimeType": "application/vnd.apple.mpegurl",
+          "status": 200,
+          "referer": "https://cinema.example/watch/hls-master"
+        }
+      ]
+    },
+    {
+      "id": "dash",
+      "url": "https://cinema.example/watch/dash",
+      "title": "Тестовый сериал (DASH MPD)",
+      "durationSec": 2700,
+      "drm": false,
+      "cookies": [
+        { "name": "dash_tok", "value": "mock_dash_01", "domain": "cinema.example", "path": "/" }
+      ],
+      "responses": [
+        {
+          "urlTemplate": "http://127.0.0.1:{port}/media/manifest.mpd",
+          "mimeType": "application/dash+xml",
+          "status": 200,
+          "referer": "https://cinema.example/watch/dash"
+        }
+      ]
+    },
+    {
+      "id": "drm",
+      "url": "https://drm.example/watch/movie",
+      "title": "Защищённый фильм (Widevine DRM)",
+      "durationSec": 6100,
+      "drm": true,
+      "cookies": [],
+      "responses": [
+        {
+          "urlTemplate": "http://127.0.0.1:{port}/media/drm/master.m3u8",
+          "mimeType": "application/vnd.apple.mpegurl",
+          "status": 200,
+          "referer": "https://drm.example/watch/movie"
+        }
+      ]
+    }
+  ],
+  "playlists": {
+    "/media/direct/index.m3u8": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg-000001.ts\n#EXTINF:4.0,\nseg-000002.ts\n#EXT-X-ENDLIST\n",
+    "/media/master.m3u8": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=854x480,CODECS=\"avc1.4d401f,mp4a.40.2\"\n480p/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6200000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"\n1080p/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=18500000,RESOLUTION=3840x2160,CODECS=\"hvc1.1.6.L150.90,mp4a.40.2\"\nhttp://127.0.0.1:{port}/media/2160p/index.m3u8\n",
+    "/media/480p/index.m3u8": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg-000001.ts\n#EXT-X-ENDLIST\n",
+    "/media/1080p/index.m3u8": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg-000001.ts\n#EXT-X-ENDLIST\n",
+    "/media/2160p/index.m3u8": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg-000001.ts\n#EXTINF:4.0,\nseg-000002.ts\n#EXT-X-ENDLIST\n",
+    "/media/manifest.mpd": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT45M\">\n  <Period><AdaptationSet mimeType=\"video/mp4\"><Representation id=\"1080p\" bandwidth=\"5800000\" width=\"1920\" height=\"1080\"/></AdaptationSet></Period>\n</MPD>\n",
+    "/media/drm/master.m3u8": "#EXTM3U\n#EXT-X-VERSION:5\n#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT=\"com.widevine.alpha\",URI=\"data:text/plain;base64,AAA=\"\n#EXTINF:4.0,\ndrm-seg-000001.ts\n#EXT-X-ENDLIST\n"
+  }
+}

@@ -97,6 +97,31 @@
     "keepDays": 14,
     "connectionsLog": true
   },
+  "browser": {
+    "binary": "",
+    "launchMode": "user-session",
+    "profileDir": "data/browser",
+    "remoteDebugPort": 9222,
+    "extensionsDir": "config/extensions",
+    "offscreen": true,
+    "windowX": -3000,
+    "windowY": 0,
+    "windowW": 1920,
+    "windowH": 1080,
+    "muteAudio": true,
+    "hardwareAcceleration": true,
+    "sniffPatterns": [
+      "\\.m3u8",
+      "\\.mpd",
+      "\\.ism/Manifest",
+      "\\.ts(\\?|$)",
+      "\\.mp4(\\?|$)"
+    ],
+    "sniffTimeoutSec": 20,
+    "recipesPath": "config/browser.recipes.json",
+    "maxTabs": 2,
+    "idleStopSec": 900
+  },
   "tv": {
     "ip": "192.168.1.60",
     "port": 8001,
