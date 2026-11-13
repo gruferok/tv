@@ -110,27 +110,34 @@ Authorization: Bearer <token>
 
 ## 3. Каталог и библиотека
 
-### `GET /api/v1/home` — «Главная» клиента (реализовано, без каталога TMDB)
+### `GET /api/v1/home?limit=20` — «Главная / Что посмотреть» клиента (реализовано)
 ```json
-{ "sections": [
-  { "id":"continue", "title":"Продолжить", "items":[
-      { "id":"m_3f2a1b0c9d8e","mediaItemId":"m_3f2a1b0c9d8e","title":"Дюна","year":2021,"kind":"file",
-        "sourceId":"f_77aa10cc3b21","path":"D:\\Movies\\Дюна.2021.mkv","progress":0.34,
-        "positionSec":3120,"durationSec":9180,"badge":"52:00" } ] },
-  { "id":"torrents", "title":"Раздачи", "items":[
-      { "id":"9f8a…","hash":"9f8a…","kind":"torrent","title":"Dune.2021.2160p","progress":0.12,"badge":"12 %" } ] },
-  { "id":"files",    "title":"Файлы на ПК", "items":[ … ] }
-], "status": {
-  "torrserver":"degraded", "fileRoots":[], "sources":0, "catalog":false,
-  "hints":["TorrServer не запущен на ПК — раздачи недоступны (запустите службу torrserver)",
-           "не заданы папки с фильмами: веб-морда → «Файлы» → папки (files.roots)"]
-} }
+{ "limit": 20,
+  "sections": [
+    { "id":"continue", "title":"Продолжить", "items":[
+        { "id":"m_3f2a1b0c9d8e","mediaItemId":"m_3f2a1b0c9d8e","title":"Дюна","poster":"dune.jpg","year":2021,
+          "kind":"file","sourceId":"f_77aa10cc3b21","playable":true,
+          "source":{"type":"file","id":"f_77aa10cc3b21"},
+          "path":"D:\\Movies\\Дюна.2021.mkv","progress":0.34,
+          "positionSec":3120,"durationSec":9180,"badge":"52:00" } ] },
+    { "id":"torrents", "title":"Раздачи", "items":[
+        { "id":"9f8a…","hash":"9f8a…","kind":"torrent","title":"Dune.2021.2160p","poster":"",
+          "source":{"type":"torrent","hash":"9f8a…","fileId":0},"progress":0.12,"badge":"12 %" } ] },
+    { "id":"files",    "title":"Файлы на ПК", "items":[ ] },
+    { "id":"online",   "title":"Онлайн", "items":[ ] }
+  ],
+  "continue":[ … ], "torrents":[ … ], "files":[], "online":[],
+  "status": {
+    "torrserver":"degraded", "fileRoots":[], "sources":0, "catalog":false,
+    "hints":["TorrServer не запущен на ПК — раздачи недоступны (запустите службу torrserver)",
+             "не заданы папки с фильмами: веб-морда → «Файлы» → папки (files.roots)"]
+  }
+}
 ```
-`kind` говорит клиенту, чем открывать карточку: `file` → `POST /api/v1/play {type:"file", id: sourceId}`;
-`torrent` → `POST /api/v1/play {type:"torrent", hash, fileId}` (если `fileId` известен), иначе экран «Загрузки»;
-`media` — карточка каталога (Sprint 4). `status.hints` — готовые фразы для экрана ТВ: причины пустоты
-считает сервер, чтобы в морде и в приложении не было двух разных списков.
-Каталог TMDB (`catalog`, `search`) пока отдаёт 501 — это Sprint 4.
+Параметр `limit` задаёт лимит элементов на каждую из четырёх канонических секций (`continue`, `torrents`, `files`, `online`; по умолчанию `20`, границы `1..100`). Пустые секции возвращаются пустым срезом `[]` и не ломают морду или ТВ-клиент. Каждый элемент несёт единую форму (`id`, `title`, `poster`, `progress`, `source`) и совместимые поля `kind`: `file` → `POST /api/v1/play {type:"file", id: sourceId}`;
+`torrent` → `POST /api/v1/play {type:"torrent", hash, fileId}` (если `playable:true`), иначе экран «Загрузки»;
+`online` → `POST /api/v1/play {type:"online", browserId, url}`;
+`media` — карточка каталога (Sprint 4). `status.hints` — готовые фразы для экрана ТВ: причины пустоты считает сервер, чтобы в морде и в приложении не было двух разных списков.
 
 ### `GET /api/v1/catalog/movie|tv?page=1&genre=…`
 Список карточек (пагинация по 20): `{id,title,year,poster,rating,overviewShort}`.

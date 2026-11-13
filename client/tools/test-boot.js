@@ -474,7 +474,7 @@ check('ни один модуль не потерялся', cold.failedSrc.lengt
 
 var ORC = cold.window.ORC || {};
 var views = ORC.app && ORC.app.views ? Object.keys(ORC.app.views()) : [];
-var expected = ['home', 'files', 'downloads', 'catalog', 'search', 'card', 'settings', 'net', 'player', 'torrent-files'];
+var expected = ['home', 'files', 'downloads', 'online', 'catalog', 'search', 'card', 'settings', 'net', 'player', 'torrent-files'];
 var notRegistered = expected.filter(function (name) { return views.indexOf(name) < 0; });
 check('все экраны зарегистрированы', notRegistered.length === 0,
   'нет: ' + notRegistered.join(', ') + ' (есть: ' + views.join(', ') + ')');

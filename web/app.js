@@ -309,7 +309,8 @@
         '<td class="num">' + mbps(t.upBps || 0) + '</td>' +
         '<td class="num">' + (t.seeds || 0) + '</td>' +
         '<td class="num">' + (t.peers || 0) + '</td>' +
-        '<td><button data-hash="' + hash + '" class="btn btn-sm btn-danger">удалить</button></td>' +
+        '<td><button data-hash="' + hash + '" class="btn btn-sm wizard-pick">файлы</button> ' +
+        '<button data-hash="' + hash + '" class="btn btn-sm btn-danger">удалить</button></td>' +
         '<td><button class="btn btn-sm tv-send" data-send=\'' + sendPayload + '\'>на ТВ</button></td>' +
         '</tr>';
     });
@@ -331,6 +332,13 @@
       txt('stat-torrents', String(state.torrents.length));
       txt('stat-down', mbps(down));
       buildTicker();
+    }
+    var picks = $('torrents-table').querySelectorAll('button.wizard-pick');
+    for (var k = 0; k < picks.length; k++) {
+      picks[k].onclick = function (ev) {
+        var h = ev.target.getAttribute('data-hash');
+        if (h) { openWizard(h, ''); }
+      };
     }
     var dels = $('torrents-table').querySelectorAll('button.btn-danger');
     for (var j = 0; j < dels.length; j++) {
@@ -478,16 +486,272 @@
       .catch(function (err) { toast('Не удалось сменить токен: ' + (err && err.message || err), 'err'); });
   });
 
+  /* ---- мастер раздачи (P-18): magnet → выбор файла → предзагрузка → смотреть здесь / на ТВ ---- */
+
+  var wizard = {
+    hash: '',
+    title: '',
+    files: [],
+    fileId: 0,
+    timer: null,
+    session: '',
+    preloading: false
+  };
+
+  function stopWizardTimer() {
+    if (wizard.timer) {
+      clearInterval(wizard.timer);
+      wizard.timer = null;
+    }
+  }
+
+  function stopWizardLocalSession() {
+    var sess = wizard.session;
+    wizard.session = '';
+    var vp = $('wizard-player');
+    if (vp) {
+      if (typeof vp.pause === 'function') { vp.pause(); }
+      vp.src = '';
+    }
+    var wrap = $('wizard-player-wrap');
+    if (wrap) { wrap.className = 'wizard-player-wrap hidden'; }
+    if (sess) {
+      api('/api/v1/play/' + encodeURIComponent(sess) + '/stop', { method: 'POST', retries: 0 })
+        .catch(function () {});
+    }
+  }
+
+  function closeWizard() {
+    stopWizardTimer();
+    stopWizardLocalSession();
+    wizard.hash = '';
+    wizard.title = '';
+    wizard.files = [];
+    wizard.fileId = 0;
+    wizard.preloading = false;
+    var box = $('torrent-wizard');
+    if (box) { box.className = 'wizard-box hidden'; }
+  }
+
+  function selectedWizardFileId() {
+    var sel = $('wizard-file');
+    if (!sel || sel.value === '' || sel.value === undefined) {
+      return wizard.fileId || 0;
+    }
+    var n = parseInt(sel.value, 10);
+    return isFinite(n) && n >= 0 ? n : 0;
+  }
+
+  function largestFileHint(files) {
+    var best = null;
+    var i;
+    for (i = 0; i < files.length; i += 1) {
+      var sz = files[i].size || files[i].length || 0;
+      if (!best || sz > (best.size || best.length || 0)) {
+        best = files[i];
+      }
+    }
+    return best ? (' · ' + humanSize(best.size || best.length || 0)) : '';
+  }
+
+  function renderWizardFiles(files) {
+    wizard.files = files || [];
+    var sel = $('wizard-file');
+    var ul = $('wizard-files');
+    var current = String(wizard.fileId || 0);
+    var opts = ['<option value="0"' + (current === '0' ? ' selected' : '') +
+      '>Авто: самый большой файл (fileId: 0' + escapeHtml(largestFileHint(wizard.files)) + ')</option>'];
+    var rows = [];
+    var i;
+    for (i = 0; i < wizard.files.length; i += 1) {
+      var f = wizard.files[i];
+      var fid = Number(f.id) || (i + 1);
+      var fname = String(f.path || ('файл #' + fid));
+      var fsize = humanSize(f.size || f.length || 0);
+      var isSel = String(fid) === current;
+      opts.push('<option value="' + fid + '"' + (isSel ? ' selected' : '') + '>#' + fid + ' · ' +
+        escapeHtml(fname) + ' (' + escapeHtml(fsize) + ')</option>');
+      rows.push('<li><a href="#" data-fileid="' + fid + '">#' + fid + ' · ' + escapeHtml(fname) +
+        ' <span class="muted">(' + escapeHtml(fsize) + ')</span></a></li>');
+    }
+    if (sel) {
+      sel.innerHTML = opts.join('');
+      sel.value = current;
+    }
+    if (ul) {
+      ul.innerHTML = rows.length ? rows.join('')
+        : '<li class="muted">метаданные раздачи собираются — ожидайте списка файлов…</li>';
+      var links = ul.querySelectorAll('a');
+      for (i = 0; i < links.length; i += 1) {
+        links[i].onclick = function (ev) {
+          ev.preventDefault();
+          var v = parseInt(ev.currentTarget ? ev.currentTarget.getAttribute('data-fileid') : ev.target.getAttribute('data-fileid'), 10);
+          if (isFinite(v) && v >= 0) {
+            wizard.fileId = v;
+            if ($('wizard-file')) { $('wizard-file').value = String(v); }
+          }
+        };
+      }
+    }
+  }
+
+  function refreshWizard() {
+    if (!wizard.hash) { return Promise.resolve(null); }
+    return api('/api/v1/torrents/' + encodeURIComponent(wizard.hash)).then(function (info) {
+      if (!wizard.hash) { return null; }
+      wizard.title = info.title || wizard.title || wizard.hash;
+      txt('wizard-title', 'Мастер раздачи: ' + wizard.title);
+      renderWizardFiles(info.files || []);
+      var pct = Math.round((info.progress || 0) * 100);
+      var statusEl = $('wizard-status');
+      if (statusEl) {
+        var ready = (info.files && info.files.length > 0);
+        statusEl.className = 'pill ' + (ready ? 'ok' : 'warn');
+        statusEl.textContent = (wizard.preloading ? 'предзагрузка ' : '') +
+          pct + '% · ↓ ' + mbps(info.downBps || 0) + ' · сидов ' + (info.seeds || 0);
+      }
+      return info;
+    }).catch(function (e) {
+      var statusEl = $('wizard-status');
+      if (statusEl) {
+        statusEl.className = 'pill bad';
+        statusEl.textContent = e && e.message ? e.message : 'ошибка опроса';
+      }
+      return null;
+    });
+  }
+
+  function openWizard(hash, title) {
+    if (!hash) { return Promise.resolve(null); }
+    stopWizardTimer();
+    stopWizardLocalSession();
+    wizard.hash = String(hash).toLowerCase();
+    wizard.title = title || wizard.hash;
+    wizard.fileId = 0;
+    wizard.preloading = false;
+    var box = $('torrent-wizard');
+    if (box) { box.className = 'wizard-box'; }
+    txt('wizard-title', 'Мастер раздачи: ' + wizard.title);
+    var statusEl = $('wizard-status');
+    if (statusEl) {
+      statusEl.className = 'pill warn';
+      statusEl.textContent = 'запрос метаданных…';
+    }
+    renderWizardFiles([]);
+    wizard.timer = setInterval(refreshWizard, 1500);
+    return refreshWizard();
+  }
+
+  function addOrOpenWizard(btn) {
+    var rawVal = ($('magnet') && $('magnet').value || '').trim();
+    if (!rawVal) {
+      if (state.torrents.length) {
+        return openWizard(state.torrents[0].hash, state.torrents[0].title);
+      }
+      toast('Вставьте magnet-ссылку или выберите раздачу в таблице', 'err');
+      return Promise.resolve(null);
+    }
+    if (rawVal.indexOf('magnet:') === 0) {
+      return busy(btn, api('/api/v1/torrents', { method: 'POST', body: { magnet: rawVal, saveToDb: true }, retries: 0 }))
+        .then(function (res) {
+          $('magnet').value = '';
+          toast('Раздача добавлена', 'ok');
+          loadTorrents(true);
+          if (res && res.hash) {
+            return openWizard(res.hash, res.title || '');
+          }
+          return null;
+        }, function (e) { fail('не удалось добавить', e); });
+    }
+    if (/^[0-9a-fA-F]{16,64}$/.test(rawVal)) {
+      $('magnet').value = '';
+      return openWizard(rawVal, '');
+    }
+    toast('Ожидается magnet-ссылка (magnet:?xt=urn:btih:…) или хеш раздачи', 'err');
+    return Promise.resolve(null);
+  }
+
   on('add-magnet', 'click', function () {
     var magnet = $('magnet').value.trim();
     if (!magnet) { toast('Вставьте magnet-ссылку', 'err'); return; }
     var btn = $('add-magnet');
-    busy(btn, api('/api/v1/torrents', { method: 'POST', body: { magnet: magnet, saveToDb: true } }))
-      .then(function () {
+    busy(btn, api('/api/v1/torrents', { method: 'POST', body: { magnet: magnet, saveToDb: true }, retries: 0 }))
+      .then(function (res) {
         $('magnet').value = '';
         toast('Раздача добавлена', 'ok');
+        if (res && res.hash) { openWizard(res.hash, res.title || ''); }
         return loadTorrents();
       }, function (e) { fail('не удалось добавить', e); });
+  });
+
+  on('wizard-open', 'click', function () {
+    addOrOpenWizard($('wizard-open'));
+  });
+
+  on('wizard-file', 'change', function () {
+    wizard.fileId = selectedWizardFileId();
+  });
+
+  on('wizard-preload', 'click', function () {
+    if (!wizard.hash) { return; }
+    var fid = selectedWizardFileId();
+    wizard.fileId = fid;
+    wizard.preloading = true;
+    busy($('wizard-preload'), api('/api/v1/torrents/' + encodeURIComponent(wizard.hash) + '/preload', {
+      method: 'POST',
+      body: { fileId: fid, seconds: 60 },
+      retries: 0
+    })).then(function () {
+      toast('Предзагрузка запущена (fileId: ' + fid + ')', 'ok');
+      return refreshWizard();
+    }, function (e) {
+      wizard.preloading = false;
+      fail('предзагрузка не запустилась', e);
+    });
+  });
+
+  on('wizard-watch-pc', 'click', function () {
+    if (!wizard.hash) { return; }
+    var fid = selectedWizardFileId();
+    wizard.fileId = fid;
+    stopWizardLocalSession();
+    busy($('wizard-watch-pc'), api('/api/v1/play', {
+      method: 'POST',
+      body: { source: { type: 'torrent', hash: wizard.hash, fileId: fid } },
+      retries: 0
+    })).then(function (res) {
+      wizard.session = res && res.session ? res.session : '';
+      var vp = $('wizard-player');
+      var wrap = $('wizard-player-wrap');
+      if (wrap) { wrap.className = 'wizard-player-wrap'; }
+      if (vp && res && res.streamUrl) {
+        vp.src = res.streamUrl;
+        if (typeof vp.play === 'function') {
+          var pr = vp.play();
+          if (pr && typeof pr['catch'] === 'function') { pr['catch'](function () {}); }
+        }
+      }
+      toast('Поток открыт в браузере ПК', 'ok');
+    }, function (e) { fail('не удалось запустить просмотр на ПК', e); });
+  });
+
+  on('wizard-send-tv', 'click', function () {
+    if (!wizard.hash) { return; }
+    var fid = selectedWizardFileId();
+    wizard.fileId = fid;
+    var src = { type: 'torrent', hash: wizard.hash, fileId: fid };
+    busy($('wizard-send-tv'), api('/api/v1/tv/commands', {
+      method: 'POST',
+      body: { action: 'play', args: { source: src } },
+      retries: 0
+    })).then(function () {
+      toast('Отправлено на ТВ (fileId: ' + fid + ')', 'ok');
+    }, function (e) { fail('не удалось отправить на ТВ', e); });
+  });
+
+  on('wizard-cancel', 'click', function () {
+    closeWizard();
+    toast('Мастер раздачи закрыт', 'ok');
   });
 
   on('browse', 'click', function () { loadFiles($('path').value.trim()); });

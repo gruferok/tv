@@ -852,6 +852,41 @@ ul.list a:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
 .tv-send { white-space: nowrap; }
 .tv-send::before { content: '↗\00A0'; opacity: 0.7; }
 
+/* Мастер раздачи (P-18): magnet → выбор файла → предзагрузка → смотреть здесь / на ТВ. */
+.wizard-box {
+  margin-bottom: 14px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.wizard-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.wizard-title {
+  color: var(--white);
+  font-size: 13px;
+  font-weight: 500;
+}
+.wizard-pick { white-space: nowrap; }
+.wizard-player-wrap {
+  margin-top: 12px;
+  background: var(--void);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.wizard-player {
+  display: block;
+  width: 100%;
+  max-height: 440px;
+}
+
 pre {
   margin: 12px 0 0;
   padding: 12px;

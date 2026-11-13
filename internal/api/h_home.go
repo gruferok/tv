@@ -15,92 +15,54 @@ import (
 // errNoStore — хранилище не инициализировано (не должно случаться в проде).
 var errNoStore = errors.New("хранилище не инициализировано")
 
-// HomeResponse — GET /api/v1/home (docs/08 §3).
-//
-// Раньше эндпоинт был заглушкой 501, и клиент собирал «Главную» из трёх запросов,
-// показывая пустой экран без объяснения. Теперь сервер сам отдаёт секции и,
-// главное, Status — честные причины пустоты (нет TorrServer, не заданы папки,
-// каталог ещё в разработке), чтобы на ТВ было написано, что делать.
-type HomeResponse struct {
-	Sections []HomeSection `json:"sections"`
-	Status   HomeStatus    `json:"status"`
-}
+// defaultHomeSectionLimit — лимит элементов на каждую полку по умолчанию (P-17).
+const defaultHomeSectionLimit = 20
 
-// HomeSection — полка «Главной».
-type HomeSection struct {
-	ID    string     `json:"id"`
-	Title string     `json:"title"`
-	Items []HomeItem `json:"items"`
-}
-
-// HomeItem — карточка на полке. kind говорит клиенту, чем её открывать:
-// file → ORC.playback.start({type:'file', id: sourceId});
-// torrent → ORC.playback.start({type:'torrent', hash, fileId});
-// media → карточка каталога (Sprint 4).
-type HomeItem struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Kind     string `json:"kind"`
-	SourceID string `json:"sourceId,omitempty"`
-	MediaID  string `json:"mediaItemId,omitempty"`
-	Hash     string `json:"hash,omitempty"`
-	FileID   int    `json:"fileId,omitempty"`
-	// Playable — «карточку можно запустить сразу»: у раздачи известен файл.
-	// Отдельный флаг, потому что fileIndex=0 у TorrServer значит «файл не выбран»,
-	// и путать его с «первый файл» нельзя.
-	Playable    bool    `json:"playable,omitempty"`
-	URL         string  `json:"url,omitempty"`
-	BrowserID   string  `json:"browserId,omitempty"`
-	Path        string  `json:"path,omitempty"`
-	Poster      string  `json:"poster,omitempty"`
-	Year        int     `json:"year,omitempty"`
-	Size        int64   `json:"size,omitempty"`
-	Progress    float64 `json:"progress,omitempty"`
-	PositionSec float64 `json:"positionSec,omitempty"`
-	DurationSec float64 `json:"durationSec,omitempty"`
-	Badge       string  `json:"badge,omitempty"`
-}
-
-// HomeStatus — почему на «Главной» пусто (и что с этим делать).
-type HomeStatus struct {
-	TorrServer string   `json:"torrserver"` // ok | degraded | down | unknown
-	FileRoots  []string `json:"fileRoots"`
-	Sources    int      `json:"sources"` // файлов в каталоге (media_source type=file)
-	Catalog    bool     `json:"catalog"` // каталог TMDB (Sprint 4)
-	Hints      []string `json:"hints,omitempty"`
-}
-
-// handleHome — GET /api/v1/home: «Продолжить», раздачи, недавние файлы.
+// handleHome — GET /api/v1/home?limit=20: единый список «что посмотреть»
+// (continue, torrents, files, online).
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	resp := HomeResponse{Sections: []HomeSection{}}
 	if s.d.Store == nil {
 		s.writeError(w, r, errInternal(errNoStore))
 		return
 	}
 
-	if items := s.homeContinue(ctx, 20); len(items) > 0 {
-		resp.Sections = append(resp.Sections, HomeSection{ID: "continue", Title: "Продолжить", Items: items})
-	}
-	if items := s.homeTorrents(ctx, 20); len(items) > 0 {
-		resp.Sections = append(resp.Sections, HomeSection{ID: "torrents", Title: "Раздачи", Items: items})
-	}
-	if items := s.homeFiles(ctx, 20); len(items) > 0 {
-		resp.Sections = append(resp.Sections, HomeSection{ID: "files", Title: "Файлы на ПК", Items: items})
-	}
-	if items := s.homeOnline(ctx, 20); len(items) > 0 {
-		resp.Sections = append(resp.Sections, HomeSection{ID: "online", Title: "Онлайн", Items: items})
-	}
+	limit := queryInt(r, "limit", defaultHomeSectionLimit, 1, 100)
 
-	resp.Status = s.homeStatus(ctx)
+	cont := ensureHomeSlice(s.homeContinue(ctx, limit))
+	torr := ensureHomeSlice(s.homeTorrents(ctx, limit))
+	files := ensureHomeSlice(s.homeFiles(ctx, limit))
+	online := ensureHomeSlice(s.homeOnline(ctx, limit))
+
+	resp := HomeResponse{
+		Limit:    limit,
+		Continue: cont,
+		Torrents: torr,
+		Files:    files,
+		Online:   online,
+		Sections: []HomeSection{
+			{ID: "continue", Title: "Продолжить", Items: cont},
+			{ID: "torrents", Title: "Раздачи", Items: torr},
+			{ID: "files", Title: "Файлы на ПК", Items: files},
+			{ID: "online", Title: "Онлайн", Items: online},
+		},
+		Status: s.homeStatus(ctx),
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func ensureHomeSlice(items []HomeItem) []HomeItem {
+	if items == nil {
+		return []HomeItem{}
+	}
+	return items
 }
 
 // homeContinue — «Продолжить»: незакрытые сессии с позицией > 30 с.
 func (s *Server) homeContinue(ctx context.Context, limit int) []HomeItem {
 	items, err := s.d.Store.Playback.Continue(ctx, limit)
 	if err != nil {
-		return nil
+		return []HomeItem{}
 	}
 	out := make([]HomeItem, 0, len(items))
 	for _, p := range items {
@@ -109,11 +71,49 @@ func (s *Server) homeContinue(ctx context.Context, limit int) []HomeItem {
 	return out
 }
 
+// homeSourceFromMediaSource строит единое поле source для HomeItem и LibraryItem.
+func homeSourceFromMediaSource(src store.MediaSource) *HomeSourceDTO {
+	switch src.Type {
+	case "torrent":
+		if src.TorrentHash == "" {
+			return nil
+		}
+		return &HomeSourceDTO{
+			Type:   "torrent",
+			ID:     src.ID,
+			Hash:   src.TorrentHash,
+			FileID: src.FileIndex,
+		}
+	case "online":
+		if src.Path == "" {
+			return nil
+		}
+		return &HomeSourceDTO{
+			Type: "online",
+			ID:   src.ID,
+			URL:  src.Path,
+		}
+	default:
+		if src.ID == "" {
+			return nil
+		}
+		return &HomeSourceDTO{
+			Type: "file",
+			ID:   src.ID,
+		}
+	}
+}
+
 // homeItemFromPlayback превращает запись истории в карточку, по которой можно
-// сразу продолжить просмотр: у файла — по mediaSourceId, у раздачи — по hash+fileId.
+// сразу продолжить просмотр: у файла — по mediaSourceId, у раздачи — по hash+fileId,
+// у онлайна — по url.
 func (s *Server) homeItemFromPlayback(ctx context.Context, p store.Playback) HomeItem {
+	id := p.MediaItemID
+	if id == "" {
+		id = p.MediaSourceID
+	}
 	item := HomeItem{
-		ID: p.MediaItemID, MediaID: p.MediaItemID, Kind: "media",
+		ID: id, MediaID: p.MediaItemID, Kind: "media",
 		PositionSec: p.PositionSec, DurationSec: p.DurationSec,
 	}
 	if p.DurationSec > 0 {
@@ -133,6 +133,10 @@ func (s *Server) homeItemFromPlayback(ctx context.Context, p store.Playback) Hom
 		if src, err := s.d.Store.Media.Source(ctx, p.MediaSourceID); err == nil {
 			item.SourceID = src.ID
 			item.Path = src.Path
+			item.Source = homeSourceFromMediaSource(src)
+			if item.ID == "" {
+				item.ID = src.ID
+			}
 			switch src.Type {
 			case "torrent":
 				item.Kind = "torrent"
@@ -151,6 +155,7 @@ func (s *Server) homeItemFromPlayback(ctx context.Context, p store.Playback) Hom
 				}
 			default:
 				item.Kind = "file"
+				item.Playable = src.ID != ""
 				if item.Title == "" {
 					item.Title = torrentTitle(src.Path)
 				}
@@ -167,34 +172,44 @@ func (s *Server) homeItemFromPlayback(ctx context.Context, p store.Playback) Hom
 }
 
 // homeProbeTimeout — сколько «Главная» ждёт TorrServer.
-//
-// Экран не должен висеть из-за чужого процесса: если TorrServer завис (порт
-// открыт, ответа нет), клиентский таймаут 20 с на ТВ выглядел бы как «Главная
-// не грузится». Отказ в соединении приходит мгновенно, так что короткий срок
-// ничего не ухудшает.
 const homeProbeTimeout = 2500 * time.Millisecond
 
 // homeTorrents — активные раздачи TorrServer.
 func (s *Server) homeTorrents(ctx context.Context, limit int) []HomeItem {
 	if s.d.Torrent == nil {
-		return nil
+		return []HomeItem{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, homeProbeTimeout)
 	defer cancel()
 	list, err := s.d.Torrent.List(ctx)
 	if err != nil {
-		// Мотор не отвечает — причина уйдёт в Status.Hints, полки не будет.
-		return nil
+		return []HomeItem{}
 	}
 	out := make([]HomeItem, 0, len(list))
 	for i, t := range list {
 		if i >= limit {
 			break
 		}
+		fileID := 0
+		playable := false
+		if len(t.Files) == 1 {
+			fileID = t.Files[0].ID
+			playable = fileID > 0
+		}
 		out = append(out, HomeItem{
-			ID: t.Hash, Title: t.Title, Kind: "torrent", Hash: t.Hash,
+			ID:       t.Hash,
+			Title:    t.Title,
+			Kind:     "torrent",
+			Hash:     t.Hash,
+			FileID:   fileID,
+			Playable: playable,
 			Progress: t.Progress,
 			Badge:    formatPercent(t.Progress),
+			Source: &HomeSourceDTO{
+				Type:   "torrent",
+				Hash:   t.Hash,
+				FileID: fileID,
+			},
 		})
 	}
 	return out
@@ -204,14 +219,23 @@ func (s *Server) homeTorrents(ctx context.Context, limit int) []HomeItem {
 func (s *Server) homeFiles(ctx context.Context, limit int) []HomeItem {
 	sources, err := s.d.Store.Media.RecentSources(ctx, "file", limit)
 	if err != nil {
-		return nil
+		return []HomeItem{}
 	}
 	out := make([]HomeItem, 0, len(sources))
 	for _, src := range sources {
+		id := src.MediaItemID
+		if id == "" {
+			id = src.ID
+		}
 		item := HomeItem{
-			ID: src.MediaItemID, MediaID: src.MediaItemID, Kind: "file",
+			ID: id, MediaID: src.MediaItemID, Kind: "file",
 			SourceID: src.ID, Path: src.Path, Size: src.Size,
-			Title: torrentTitle(src.Path),
+			Playable: src.ID != "",
+			Title:    torrentTitle(src.Path),
+			Source: &HomeSourceDTO{
+				Type: "file",
+				ID:   src.ID,
+			},
 		}
 		if src.MediaItemID != "" {
 			if m, err := s.d.Store.Media.Item(ctx, src.MediaItemID); err == nil && m.Title != "" {
@@ -229,7 +253,7 @@ func (s *Server) homeFiles(ctx context.Context, limit int) []HomeItem {
 // homeOnline — открытые вкладки фонового браузера и недавние онлайн-источники (Sprint 9).
 func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
 	seen := map[string]bool{}
-	var out []HomeItem
+	out := []HomeItem{}
 	if s.browser != nil {
 		for _, tab := range s.browser.List() {
 			if len(out) >= limit {
@@ -253,6 +277,11 @@ func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
 				Playable:    tab.Extraction.State == "ready",
 				DurationSec: tab.DurationSec,
 				Badge:       badge,
+				Source: &HomeSourceDTO{
+					Type:      "online",
+					BrowserID: tab.ID,
+					URL:       tab.URL,
+				},
 			})
 		}
 	}
@@ -263,8 +292,12 @@ func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
 					continue
 				}
 				seen[src.Path] = true
+				id := src.MediaItemID
+				if id == "" {
+					id = src.ID
+				}
 				item := HomeItem{
-					ID:       src.MediaItemID,
+					ID:       id,
 					MediaID:  src.MediaItemID,
 					SourceID: src.ID,
 					Kind:     "online",
@@ -272,10 +305,16 @@ func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
 					Playable: true,
 					Title:    src.Path,
 					Badge:    "online",
+					Source: &HomeSourceDTO{
+						Type: "online",
+						ID:   src.ID,
+						URL:  src.Path,
+					},
 				}
 				if src.MediaItemID != "" {
 					if m, merr := s.d.Store.Media.Item(ctx, src.MediaItemID); merr == nil && m.Title != "" {
 						item.Title = m.Title
+						item.Poster = m.PosterLocal
 						item.DurationSec = float64(m.DurationSec)
 					}
 				}
@@ -286,8 +325,7 @@ func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
 	return out
 }
 
-// homeStatus собирает причины пустоты. Это не «диагностика для разработчика»,
-// а тексты, которые клиент показывает на ТВ, чтобы человек понимал, что делать.
+// homeStatus собирает причины пустоты.
 func (s *Server) homeStatus(ctx context.Context) HomeStatus {
 	st := HomeStatus{TorrServer: s.torrentState(ctx), FileRoots: []string{}}
 	if s.d.Files != nil {

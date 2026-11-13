@@ -9,8 +9,9 @@
   var GROUP = 'home-sec';
 
   function posterItem(item) {
+    var posterUrl = (item.poster && ORC.api && ORC.api.art) ? ORC.api.art(item.poster) : (item.poster || '');
     var node = ORC.ui.poster(
-      item.poster || '',
+      posterUrl,
       item.title || item.name || '',
       item.badge || '',
       item.progress ? Math.round(item.progress * 100) : 0
@@ -19,17 +20,25 @@
   }
 
   /* homeItem приводит карточку сервера к тому виду, который умеет open().
-     kind с сервера: file (по mediaSourceId), torrent (hash+fileId), media (каталог). */
+     Поддерживает как единый объект src.source (P-17), так и плоские поля. */
   function homeItem(src) {
+    var sObj = src.source || null;
+    var sType = (sObj && sObj.type) || src.kind || 'media';
+    var hash = (sObj && sObj.hash) || src.hash || '';
+    var fileId = (sObj && typeof sObj.fileId === 'number') ? sObj.fileId : src.fileId;
+    var url = (sObj && sObj.url) || src.url || '';
+    var browserId = (sObj && sObj.browserId) || src.browserId || '';
+    var sourceId = src.sourceId || (sObj && sObj.id) || '';
     var item = {
-      kind: src.kind || 'media',
-      id: src.sourceId || src.id,
-      sourceId: src.sourceId || '',
+      kind: sType,
+      source: sObj,
+      id: sourceId || src.id,
+      sourceId: sourceId,
       mediaId: src.mediaItemId || '',
-      hash: src.hash || '',
-      fileId: src.fileId,
-      url: src.url || '',
-      browserId: src.browserId || '',
+      hash: hash,
+      fileId: fileId,
+      url: url,
+      browserId: browserId,
       playable: src.playable ? true : false,
       title: src.title || 'Без названия',
       poster: src.poster || '',
@@ -47,8 +56,9 @@
     var i;
     var j;
     for (i = 0; i < list.length; i += 1) {
-      var items = [];
       var src = list[i].items || [];
+      if (!src.length) { continue; }
+      var items = [];
       for (j = 0; j < src.length; j += 1) {
         items.push(homeItem(src[j]));
       }
@@ -203,7 +213,9 @@
     function render(layer) {
       ORC.ui.clear(layer);
       var screen = ORC.ui.el('div', 'screen');
-      screen.appendChild(ORC.ui.el('div', 'screen-title', 'Главная'));
+      screen.appendChild(ORC.ui.el('div', 'screen-title', 'Главная — Что посмотреть'));
+      screen.appendChild(ORC.ui.el('div', 'screen-hint',
+        '↑↓ секции · ←→ выбор · OK запустить · ЗЕЛЁНАЯ загрузки · ЖЁЛТАЯ файлы · СИНЯЯ онлайн · INFO обновить'));
 
       carousels = [];
       var i;
@@ -326,6 +338,9 @@
         var C = ORC.keys.CODES;
         if (code === C.UP) { pushSection(active - 1); return true; }
         if (code === C.DOWN) { pushSection(active + 1); return true; }
+        if (code === C.GREEN) { ORC.app.go('downloads'); return true; }
+        if (code === C.YELLOW) { ORC.app.go('files'); return true; }
+        if (code === C.BLUE) { ORC.app.go('online'); return true; }
         if (code === C.INFO || code === C.TOOLS) { this.refresh(); return true; }
         /* На экране ошибки связи фокусироваться не на чем: OK = повторить
            (это и обещает текст ошибки, иначе обещание — ложь). */

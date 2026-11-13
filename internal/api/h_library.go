@@ -7,15 +7,17 @@ import (
 
 // LibraryItem — элемент «Продолжить»/«История» для клиента.
 type LibraryItem struct {
-	MediaID     string    `json:"mediaItemId"`
-	SourceID    string    `json:"mediaSourceId,omitempty"`
-	Session     string    `json:"session,omitempty"`
-	Mode        string    `json:"mode,omitempty"`
-	PositionSec float64   `json:"positionSec"`
-	DurationSec float64   `json:"durationSec,omitempty"`
-	Progress    float64   `json:"progress,omitempty"`
-	Title       string    `json:"title,omitempty"`
-	StartedAt   time.Time `json:"startedAt"`
+	MediaID     string         `json:"mediaItemId"`
+	SourceID    string         `json:"mediaSourceId,omitempty"`
+	Source      *HomeSourceDTO `json:"source,omitempty"`
+	Poster      string         `json:"poster,omitempty"`
+	Session     string         `json:"session,omitempty"`
+	Mode        string         `json:"mode,omitempty"`
+	PositionSec float64        `json:"positionSec"`
+	DurationSec float64        `json:"durationSec,omitempty"`
+	Progress    float64        `json:"progress,omitempty"`
+	Title       string         `json:"title,omitempty"`
+	StartedAt   time.Time      `json:"startedAt"`
 	/* Указатель: у открытой сессии endedAt нет вовсе. С time.Time omitempty
 	   не работает — клиент видел «0001-01-01T00:00:00Z» и считал запись
 	   закрытой (ревью 2026-10-29, C17). */
@@ -67,8 +69,17 @@ func (s *Server) libraryItem(r *http.Request, mediaID, sourceID, session, mode s
 	if mediaID != "" {
 		if m, err := s.d.Store.Media.Item(r.Context(), mediaID); err == nil {
 			item.Title = m.Title
+			item.Poster = m.PosterLocal
 			if item.DurationSec == 0 {
 				item.DurationSec = float64(m.DurationSec)
+			}
+		}
+	}
+	if sourceID != "" {
+		if src, err := s.d.Store.Media.Source(r.Context(), sourceID); err == nil {
+			item.Source = homeSourceFromMediaSource(src)
+			if item.Title == "" {
+				item.Title = torrentTitle(src.Path)
 			}
 		}
 	}

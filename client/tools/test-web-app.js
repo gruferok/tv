@@ -44,7 +44,10 @@ El.prototype.querySelector = function () { return new El('sub'); };
 var IDS = ['token', 'save-token', 'rotate-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime',
   'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
   'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
-  'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',
+  'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'wizard-open',
+  'torrent-wizard', 'wizard-title', 'wizard-status', 'wizard-file', 'wizard-files',
+  'wizard-preload', 'wizard-watch-pc', 'wizard-send-tv', 'wizard-cancel',
+  'wizard-player-wrap', 'wizard-player', 'path',
   'browse', 'scan', 'files-list', 'net-status', 'net-delivery-hint', 'net-out', 'toast', 'auth-panel',
   'clientlog-table', 'clientlog-age', 'clientlog-hint', 'clientlog-refresh'];
 
@@ -145,6 +148,22 @@ function makeEnv(handlers) {
       return jsonOk({ ports: { api: 8000, hls: 8001, files: 8002, dns: 53 },
                   authDisabled: false });
     }
+    if (p.indexOf('/api/v1/torrents/') === 0) {
+      if (p.indexOf('/preload') >= 0 && opts && opts.method === 'POST') {
+        return jsonOk({ ok: true });
+      }
+      return jsonOk({
+        hash: 'aaa111', title: 'Дюна 2', state: 'downloading', progress: 0.42,
+        downBps: 2097152, seeds: 7, peers: 15,
+        files: [
+          { id: 1, path: 'Sample/trailer.mkv', size: 104857600 },
+          { id: 2, path: 'Dune.Part.Two.2160p.mkv', size: 26843545600 }
+        ]
+      });
+    }
+    if (p.indexOf('/api/v1/torrents') === 0 && opts && opts.method === 'POST') {
+      return jsonOk({ hash: 'aaa111', title: 'Дюна 2', state: 'downloading', progress: 0.42, files: 2, ready: true });
+    }
     if (p.indexOf('/api/v1/torrents') === 0) {
       if (handlers.torrentsError) {
         return Promise.resolve({
@@ -158,6 +177,15 @@ function makeEnv(handlers) {
       if (handlers.noTorrents) { return jsonOk([]); }
       if (handlers.inDb) { return jsonOk(INDB_TORRENTS); }
       return jsonOk(TORRENTS);
+    }
+    if (p === '/api/v1/play' && opts && opts.method === 'POST') {
+      return jsonOk({ session: 's_wiz1', mode: 'direct', streamUrl: 'http://127.0.0.1:8002/api/v1/file/t_aaa111_2?token=t' });
+    }
+    if (p.indexOf('/api/v1/play/') === 0 && p.indexOf('/stop') >= 0) {
+      return Promise.resolve({ ok: true, status: 204, json: function () { return Promise.resolve(null); } });
+    }
+    if (p === '/api/v1/tv/commands' && opts && opts.method === 'POST') {
+      return jsonOk({ id: 1, accepted: true });
     }
     if (p.indexOf('/api/v1/client-log') === 0) {
       if (handlers.clientLogError) { return Promise.reject(new Error('журнал недоступен')); }
@@ -589,6 +617,61 @@ Promise.resolve()
       check('подсказка pc-proxy содержит адрес прокси и ссылку на docs/13',
             hint.textContent.indexOf('192.168.1.10:2080') >= 0 &&
             hint.textContent.indexOf('docs/13') >= 0, hint.textContent);
+    });
+  })
+
+  /* --- мастер раздачи (P-18): magnet → выбор файла → предзагрузка → ПК / ТВ / отмена --- */
+  .then(function () {
+    var env = makeEnv();
+    return tick().then(function () {
+      env.byId['magnet'].value = 'magnet:?xt=urn:btih:aaa111';
+      env.byId['wizard-open'].onclick();
+      return tick();
+    }).then(function () {
+      check('мастер раздачи открылся после ввода magnet',
+            env.byId['torrent-wizard'].className.indexOf('hidden') < 0,
+            env.byId['torrent-wizard'].className);
+      check('мастер: по умолчанию выбран fileId:0 (самый большой)',
+            env.byId['wizard-file'].value === '0' &&
+            env.byId['wizard-file'].innerHTML.indexOf('fileId: 0') >= 0,
+            env.byId['wizard-file'].value);
+      check('мастер: список файлов раздачи с размерами отображается',
+            env.byId['wizard-files'].innerHTML.indexOf('Dune.Part.Two.2160p.mkv') >= 0 &&
+            env.byId['wizard-files'].innerHTML.indexOf('25 ГБ') >= 0,
+            env.byId['wizard-files'].innerHTML);
+
+      env.byId['wizard-preload'].onclick();
+      return tick();
+    }).then(function () {
+      check('мастер: прогресс предзагрузки виден в статусе',
+            env.byId['wizard-status'].textContent.indexOf('предзагрузка') >= 0 &&
+            env.byId['wizard-status'].textContent.indexOf('42%') >= 0,
+            env.byId['wizard-status'].textContent);
+
+      env.byId['wizard-file'].value = '2';
+      env.byId['wizard-file'].onchange();
+      env.byId['wizard-watch-pc'].onclick();
+      return tick();
+    }).then(function () {
+      check('мастер: «смотреть здесь» открыл поток в видеоплеере ПК',
+            env.byId['wizard-player'].src.indexOf('t_aaa111_2') >= 0,
+            env.byId['wizard-player'].src);
+
+      env.byId['wizard-send-tv'].onclick();
+      return tick();
+    }).then(function () {
+      var tvCmds = env.calls.filter(function (c) { return c.path === '/api/v1/tv/commands'; });
+      check('мастер: «отправить на ТВ» шлёт выбранный fileId в /api/v1/tv/commands',
+            tvCmds.length === 1 && String(tvCmds[0].body).indexOf('"fileId":2') >= 0,
+            tvCmds[0] && tvCmds[0].body);
+
+      env.byId['wizard-cancel'].onclick();
+      return tick();
+    }).then(function () {
+      var stops = env.calls.filter(function (c) { return c.path.indexOf('/api/v1/play/s_wiz1/stop') === 0; });
+      check('мастер: «отмена» прячет панель и останавливает локальную сессию',
+            env.byId['torrent-wizard'].className.indexOf('hidden') >= 0 && stops.length === 1,
+            env.byId['torrent-wizard'].className + ' stops=' + stops.length);
     });
   })
 

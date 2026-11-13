@@ -98,6 +98,26 @@
       <div class="row">
         <input id="magnet" type="text" placeholder="magnet:?xt=urn:btih:…" autocomplete="off" aria-label="Magnet-ссылка">
         <button id="add-magnet" class="btn btn-primary">Добавить</button>
+        <button id="wizard-open" class="btn">Мастер просмотра</button>
+      </div>
+      <div id="torrent-wizard" class="wizard-box hidden" aria-live="polite">
+        <div class="wizard-head">
+          <strong id="wizard-title" class="wizard-title">Мастер раздачи</strong>
+          <span id="wizard-status" class="pill warn">ожидание…</span>
+        </div>
+        <div class="row">
+          <select id="wizard-file" aria-label="Файл раздачи"></select>
+        </div>
+        <ul id="wizard-files" class="list"></ul>
+        <div class="row">
+          <button id="wizard-preload" class="btn">Предзагрузить</button>
+          <button id="wizard-watch-pc" class="btn btn-primary">Смотреть здесь</button>
+          <button id="wizard-send-tv" class="btn btn-ok">Отправить на ТВ</button>
+          <button id="wizard-cancel" class="btn btn-danger">Отмена</button>
+        </div>
+        <div id="wizard-player-wrap" class="wizard-player-wrap hidden">
+          <video id="wizard-player" class="wizard-player" controls preload="metadata"></video>
+        </div>
       </div>
       <div class="row">
         <input id="torrent-filter" type="text" placeholder="фильтр по названию…" autocomplete="off" aria-label="Фильтр раздач">

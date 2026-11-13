@@ -339,3 +339,67 @@ type ClientLogResponse struct {
 	Entries []ClientLogEntryDTO `json:"entries"`
 	LastAt  *time.Time          `json:"lastAt,omitempty"`
 }
+
+// HomeSourceDTO — единое описание источника для запуска из GET /api/v1/home и /continue (docs/08 §3, P-17).
+type HomeSourceDTO struct {
+	Type      string `json:"type"` // file | torrent | online
+	ID        string `json:"id,omitempty"`
+	Hash      string `json:"hash,omitempty"`
+	FileID    int    `json:"fileId,omitempty"`
+	URL       string `json:"url,omitempty"`
+	BrowserID string `json:"browserId,omitempty"`
+}
+
+// HomeResponse — GET /api/v1/home (docs/08 §3, P-17).
+//
+// Отдаёт четыре канонические секции (continue, torrents, files, online) и как
+// массив sections, и именованными полями верхнего уровня, плюс Status с честными
+// причинами пустоты для экрана ТВ и веб-морды.
+type HomeResponse struct {
+	Limit    int           `json:"limit"`
+	Sections []HomeSection `json:"sections"`
+	Continue []HomeItem    `json:"continue"`
+	Torrents []HomeItem    `json:"torrents"`
+	Files    []HomeItem    `json:"files"`
+	Online   []HomeItem    `json:"online"`
+	Status   HomeStatus    `json:"status"`
+}
+
+// HomeSection — полка «Главной».
+type HomeSection struct {
+	ID    string     `json:"id"`
+	Title string     `json:"title"`
+	Items []HomeItem `json:"items"`
+}
+
+// HomeItem — единая форма карточки на полке (id, заголовок, постер, прогресс, источник).
+type HomeItem struct {
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Poster      string         `json:"poster"`
+	Progress    float64        `json:"progress"`
+	Source      *HomeSourceDTO `json:"source,omitempty"`
+	Kind        string         `json:"kind"`
+	SourceID    string         `json:"sourceId,omitempty"`
+	MediaID     string         `json:"mediaItemId,omitempty"`
+	Hash        string         `json:"hash,omitempty"`
+	FileID      int            `json:"fileId,omitempty"`
+	Playable    bool           `json:"playable,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	BrowserID   string         `json:"browserId,omitempty"`
+	Path        string         `json:"path,omitempty"`
+	Year        int            `json:"year,omitempty"`
+	Size        int64          `json:"size,omitempty"`
+	PositionSec float64        `json:"positionSec,omitempty"`
+	DurationSec float64        `json:"durationSec,omitempty"`
+	Badge       string         `json:"badge,omitempty"`
+}
+
+// HomeStatus — почему на «Главной» пусто (и что с этим делать).
+type HomeStatus struct {
+	TorrServer string   `json:"torrserver"` // ok | degraded | down | unknown
+	FileRoots  []string `json:"fileRoots"`
+	Sources    int      `json:"sources"` // файлов в каталоге (media_source type=file)
+	Catalog    bool     `json:"catalog"` // каталог (Sprint 4)
+	Hints      []string `json:"hints,omitempty"`
+}
