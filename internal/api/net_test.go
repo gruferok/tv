@@ -235,4 +235,3 @@ func TestNetRulesGetPutAndPresetsEndpoints(t *testing.T) {
 		t.Fatalf("неожиданный ответ PUT /api/v1/net/rules: %+v", applyResp)
 	}
 }
-

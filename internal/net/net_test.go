@@ -218,4 +218,3 @@ func TestRulesValidationLANInvariantAndBackupRollback(t *testing.T) {
 		}
 	}
 }
-

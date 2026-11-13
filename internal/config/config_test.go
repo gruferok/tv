@@ -231,4 +231,3 @@ func TestValidateDeliveryAndKillSwitch(t *testing.T) {
 		t.Fatal("некорректный delivery.proxyAddr должен отвергаться Validate()")
 	}
 }
-

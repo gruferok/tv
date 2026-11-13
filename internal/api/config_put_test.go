@@ -249,4 +249,3 @@ func TestConfigPutUpdatesDeliveryMode(t *testing.T) {
 		t.Fatal("после 400 сохранённый delivery.mode не должен измениться")
 	}
 }
-
