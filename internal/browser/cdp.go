@@ -211,6 +211,11 @@ func ConnectCDP(ctx context.Context, port int, tr Transport) (*CDPClient, error)
 	if err != nil {
 		return nil, err
 	}
+	return NewCDPClient(conn, ver), nil
+}
+
+// NewCDPClient оборачивает открытое WebSocket-соединение в мультиплексор CDP.
+func NewCDPClient(conn Conn, ver VersionInfo) *CDPClient {
 	c := &CDPClient{
 		conn:    conn,
 		version: ver,
@@ -219,7 +224,7 @@ func ConnectCDP(ctx context.Context, port int, tr Transport) (*CDPClient, error)
 		closed:  make(chan struct{}),
 	}
 	go c.readLoop()
-	return c, nil
+	return c
 }
 
 // Version возвращает паспорт подключённого браузера.

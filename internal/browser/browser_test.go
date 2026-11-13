@@ -384,7 +384,7 @@ func TestSnifferMasterM3U8AndDRM(t *testing.T) {
 func TestManagerOpenSniffInputWindowAndPool(t *testing.T) {
 	base := t.TempDir()
 	cfg := config.Default()
-	cfg.SetBaseDir(base)
+	cfg.Path = filepath.Join(base, "config", "orc.config.json")
 	cfg.Browser.MaxTabs = 2
 	cfg.Browser.IdleStopSec = 30
 	cfg.Browser.SniffTimeoutSec = 5

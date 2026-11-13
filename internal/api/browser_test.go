@@ -179,7 +179,6 @@ func newBrowserTestServer(t *testing.T, withBrowser bool) (*Server, *orcnet.Mana
 	t.Cleanup(func() { _ = st.Close() })
 
 	cfg := config.Default()
-	cfg.SetBaseDir(dir)
 	cfg.Path = filepath.Join(dir, "config", "orc.config.json")
 	cfg.Auth.Disabled = true
 	cfg.Browser.MaxTabs = 2
