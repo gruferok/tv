@@ -656,34 +656,38 @@ func (m *Manager) matchHostByRules(host string) (string, string) {
 			continue
 		}
 		eff := effectiveRuleOutbound(r, groupModes)
+		route := eff
+		if eff == "vpn" || eff == "proxy" {
+			route = "pc-proxy"
+		}
 		val := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Match.Value), "."))
 		switch r.Match.Type {
 		case "ip_is_private":
 			if val == "true" && ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
-				return eff, r.ID
+				return route, r.ID
 			}
 		case "ip_cidr":
 			if ip != nil {
 				if _, netw, cerr := stdnet.ParseCIDR(val); cerr == nil && netw.Contains(ip) {
-					return eff, r.ID
+					return route, r.ID
 				}
 			}
 		case "domain":
 			if h == val {
-				return eff, r.ID
+				return route, r.ID
 			}
 		case "domain_suffix":
 			if h == val || strings.HasSuffix(h, "."+val) {
-				return eff, r.ID
+				return route, r.ID
 			}
 		case "domain_keyword":
 			if val != "" && strings.Contains(h, val) {
-				return eff, r.ID
+				return route, r.ID
 			}
 		}
 	}
-	if rs.Defaults.Unknown != "" {
-		return rs.Defaults.Unknown, "defaults.unknown"
+	if rs.Defaults.Unknown == "vpn" || rs.Defaults.Unknown == "proxy" {
+		return "pc-proxy", "defaults.unknown"
 	}
 	return "", ""
 }
