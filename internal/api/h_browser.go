@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"orc/internal/browser"
-	orcnet "orc/internal/net"
 )
 
 // BrowserTabDTO — представление вкладки фонового браузера в API (docs/08 §13, docs/14 P-14).
@@ -63,7 +62,7 @@ func (s *Server) isKillSwitchTripped() bool {
 	if s == nil || s.net == nil {
 		return false
 	}
-	return s.net.KillSwitch().Status().State == orcnet.KillSwitchTripped
+	return s.net.KillSwitch().IsTripped()
 }
 
 func errKillSwitchBlocked() *apiError {

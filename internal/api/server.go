@@ -117,7 +117,7 @@ func New(d *Deps) *Server {
 					return browser.VersionInfo{}, browser.ErrBrowserDown
 				},
 			},
-			FindBinary: func(_ string) (string, error) { return "", browser.ErrNoBinary },
+			FindBinary: func(_ string) (string, error) { return "", browser.ErrNoBrowser },
 		})
 	}
 	s := &Server{

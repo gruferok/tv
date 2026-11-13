@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -77,7 +78,7 @@ func (c *apiFakeCDPConn) WriteJSON(v any) error {
 	switch req.Method {
 	case "Target.createTarget":
 		c.seq++
-		res = map[string]any{"targetId": "t_" + itoa(c.seq)}
+		res = map[string]any{"targetId": "t_" + strconv.Itoa(c.seq)}
 	case "Target.attachToTarget":
 		tid, _ := req.Params["targetId"].(string)
 		res = map[string]any{"sessionId": "s_" + tid}
@@ -222,7 +223,7 @@ func newBrowserTestServer(t *testing.T, withBrowser bool) (*Server, *orcnet.Mana
 					return browser.VersionInfo{}, browser.ErrBrowserDown
 				},
 			},
-			FindBinary: func(_ string) (string, error) { return "", browser.ErrNoBinary },
+			FindBinary: func(_ string) (string, error) { return "", browser.ErrNoBrowser },
 			IdleTick:   time.Hour,
 		})
 	}

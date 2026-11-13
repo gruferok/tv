@@ -143,7 +143,7 @@ func classify(err error) *apiError {
 		}
 	case errors.Is(err, browser.ErrSourceNotReady):
 		return &apiError{Status: http.StatusFailedDependency, Code: CodeSourceNotReady, Message: err.Error()}
-	case errors.Is(err, browser.ErrNoBinary), errors.Is(err, browser.ErrBrowserDown):
+	case errors.Is(err, browser.ErrNoBrowser), errors.Is(err, browser.ErrBrowserDown):
 		return &apiError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    CodeUpstreamDown,
