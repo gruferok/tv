@@ -279,18 +279,17 @@ func TestBuildChromeArgsAndWatchdog(t *testing.T) {
 		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=9222",
 		"--mute-audio",
-		"--window-position=-32000,-32000",
+		"--window-position=-3000,0",
 		"--enable-unsafe-extension-debugging",
+		"--disable-extensions-except=/tmp/ext-ubol",
+		"--load-extension=/tmp/ext-ubol",
 	} {
 		if !strings.Contains(joined, must) {
 			t.Fatalf("в аргументах запуска отсутствует %s: %v", must, args)
 		}
 	}
-	if strings.Contains(joined, "--load-extension") {
-		t.Fatalf("запрещённый в Chrome 137+ флаг --load-extension не должен передаваться: %v", args)
-	}
 	if len(warns) == 0 {
-		t.Fatal("ожидалось предупреждение о загрузке расширений через CDP Extensions.loadUnpacked")
+		t.Fatal("ожидалось предупреждение о branded Chrome 137+ и загрузке расширений через CDP Extensions.loadUnpacked")
 	}
 
 	bHeadless := b
@@ -321,9 +320,9 @@ func TestExtensionsMV3AndMV2(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(mv3Dir, "manifest.json"), []byte(`{"manifest_version":3,"name":"uBOL","version":"1.2.3"}`), 0o644)
 	_ = os.WriteFile(filepath.Join(mv2Dir, "manifest.json"), []byte(`{"manifest_version":2,"name":"OldAdblock","version":"0.9"}`), 0o644)
 
-	valid, failed, err := ScanExtensions(dir)
-	if err != nil {
-		t.Fatalf("ScanExtensions: %v", err)
+	valid, failed, warns := ScanExtensions(dir)
+	if len(warns) == 0 {
+		t.Fatal("ScanExtensions должен возвращать информационное примечание по Chrome 137+")
 	}
 	if len(valid) != 1 || valid[0].Name != "uBOL" {
 		t.Fatalf("ожидалось ровно 1 MV3-расширение, получено: %+v", valid)
