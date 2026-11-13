@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"orc/internal/browser"
 	"orc/internal/fsmedia"
 	"orc/internal/hls"
 	orcnet "orc/internal/net"
@@ -39,6 +40,8 @@ const (
 	CodeForwardingDisabled = "FORWARDING_DISABLED_BY_POLICY"
 	// CodeValidationError — ошибка проверки правил маршрутизации (PUT /api/v1/net/rules).
 	CodeValidationError = "VALIDATION_ERROR"
+	// CodeDRMProtected — онлайн-источник защищён DRM (docs/08 §13).
+	CodeDRMProtected = "DRM_PROTECTED"
 )
 
 // apiError — ошибка с кодом и HTTP-статусом.
@@ -125,10 +128,31 @@ func classify(err error) *apiError {
 		return ae
 	}
 	switch {
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, torrent.ErrNotFound), errors.Is(err, playback.ErrFileNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, torrent.ErrNotFound), errors.Is(err, playback.ErrFileNotFound), errors.Is(err, browser.ErrNotFound):
 		return &apiError{Status: http.StatusNotFound, Code: CodeNotFound, Message: err.Error()}
-	case errors.Is(err, torrent.ErrInvalidMagnet):
+	case errors.Is(err, torrent.ErrInvalidMagnet), errors.Is(err, browser.ErrBadInput):
 		return &apiError{Status: http.StatusBadRequest, Code: CodeBadRequest, Message: err.Error()}
+	case errors.Is(err, browser.ErrMaxTabsReached):
+		return &apiError{Status: http.StatusConflict, Code: CodeConflict, Message: err.Error()}
+	case errors.Is(err, browser.ErrDRMProtected):
+		return &apiError{
+			Status:  http.StatusConflict,
+			Code:    CodeDRMProtected,
+			Message: "сервис защищён DRM, используйте приложение ТВ",
+			Details: map[string]any{"reason": err.Error()},
+		}
+	case errors.Is(err, browser.ErrSourceNotReady):
+		return &apiError{Status: http.StatusFailedDependency, Code: CodeSourceNotReady, Message: err.Error()}
+	case errors.Is(err, browser.ErrNoBinary), errors.Is(err, browser.ErrBrowserDown):
+		return &apiError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    CodeUpstreamDown,
+			Message: "фоновый браузер Chrome/Edge не запущен или не найден на ПК — онлайн-источники недоступны",
+			Details: map[string]any{
+				"hint":   "установите Chrome/Edge на ПК либо укажите путь в config\\orc.config.json → browser.binary (см. docs/12 §7)",
+				"reason": err.Error(),
+			},
+		}
 	case errors.Is(err, torrent.ErrNotRunning):
 		// 503 + UPSTREAM_DOWN: это не ошибка приложения на ТВ, а «на ПК не запущен
 		// TorrServer». Клиент по коду покажет подсказку, а не «INTERNAL» (docs/08 §1.2).

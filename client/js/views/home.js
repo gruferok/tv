@@ -28,6 +28,8 @@
       mediaId: src.mediaItemId || '',
       hash: src.hash || '',
       fileId: src.fileId,
+      url: src.url || '',
+      browserId: src.browserId || '',
       playable: src.playable ? true : false,
       title: src.title || 'Без названия',
       poster: src.poster || '',
@@ -178,6 +180,17 @@
           return;
         }
         ORC.app.go('downloads', { hash: item.hash });
+        return;
+      }
+      if (item.kind === 'online') {
+        if (item.browserId || item.url) {
+          var onlineSrc = { type: 'online' };
+          if (item.browserId) { onlineSrc.browserId = item.browserId; }
+          if (item.url) { onlineSrc.url = item.url; }
+          ORC.playback.start(onlineSrc, { title: item.title, startPositionSec: item.positionSec || 0 });
+          return;
+        }
+        ORC.app.go('online');
         return;
       }
       if (item.kind === 'media' && item.mediaId) {

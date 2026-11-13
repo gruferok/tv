@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"orc/internal/browser"
 	"orc/internal/config"
 	"orc/internal/fsmedia"
 	"orc/internal/hls"
@@ -50,6 +51,7 @@ type Deps struct {
 	HLS      *hls.Proxy
 	Subs     *subtitles.Manager
 	Net      *orcnet.Manager
+	Browser  *browser.Manager
 	TV       config.TVProfile
 	// Link — канал «панель ↔ приложение» (очередь команд и зеркало состояния, ADR-14).
 	Link *tvlink.Hub
@@ -73,6 +75,7 @@ type Server struct {
 	handler http.Handler
 	subs    *subtitles.Manager
 	net     *orcnet.Manager
+	browser *browser.Manager
 
 	apiSrv   *http.Server
 	hlsSrv   *http.Server
@@ -106,11 +109,23 @@ func New(d *Deps) *Server {
 	if netMgr == nil {
 		netMgr = orcnet.NewManager(d.Cfg, d.Store, d.Log, nil)
 	}
+	browserMgr := d.Browser
+	if browserMgr == nil {
+		browserMgr = browser.NewManager(d.Cfg, nil, d.Log, &browser.Options{
+			Transport: browser.Transport{
+				FetchVersion: func(_ context.Context, _ int) (browser.VersionInfo, error) {
+					return browser.VersionInfo{}, browser.ErrBrowserDown
+				},
+			},
+			FindBinary: func(_ string) (string, error) { return "", browser.ErrNoBinary },
+		})
+	}
 	s := &Server{
 		d:         d,
 		mux:       http.NewServeMux(),
 		subs:      subsMgr,
 		net:       netMgr,
+		browser:   browserMgr,
 		startedAt: d.Started,
 		tv:        d.TV.Clone(),
 		clientLog: newClientLogStore(),
@@ -206,13 +221,13 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/tv/power", s.handleTVPower)
 	m.HandleFunc("GET /api/v1/tv/info", s.handleTVInfo)
 
-	// 13. Фоновый браузер (ADR-12/17/18) — реализуется в Спринте 9
-	m.HandleFunc("POST /api/v1/browser/open", s.notImplemented("фоновый браузер (Sprint 9)"))
-	m.HandleFunc("GET /api/v1/browser/{id}", s.notImplemented("фоновый браузер (Sprint 9)"))
-	m.HandleFunc("DELETE /api/v1/browser/{id}", s.notImplemented("фоновый браузер (Sprint 9)"))
-	m.HandleFunc("POST /api/v1/browser/{id}/input", s.notImplemented("фоновый браузер (Sprint 9)"))
-	m.HandleFunc("POST /api/v1/browser/{id}/window", s.notImplemented("фоновый браузер (Sprint 9)"))
-	m.HandleFunc("POST /api/v1/browser/{id}/reload-extensions", s.notImplemented("фоновый браузер (Sprint 9)"))
+	// 13. Фоновый браузер и онлайн-источники (Sprint 9, ADR-12/17/18) — docs/08 §13
+	m.HandleFunc("POST /api/v1/browser/open", s.handleBrowserOpen)
+	m.HandleFunc("GET /api/v1/browser/{id}", s.handleBrowserGet)
+	m.HandleFunc("DELETE /api/v1/browser/{id}", s.handleBrowserClose)
+	m.HandleFunc("POST /api/v1/browser/{id}/input", s.handleBrowserInput)
+	m.HandleFunc("POST /api/v1/browser/{id}/window", s.handleBrowserWindow)
+	m.HandleFunc("POST /api/v1/browser/{id}/reload-extensions", s.handleBrowserReloadExtensions)
 
 	// 8.1 Диагностика
 	m.HandleFunc("GET /api/v1/logs", s.handleLogs)
@@ -304,6 +319,9 @@ func (s *Server) Shutdown(ctx context.Context) {
 			continue
 		}
 		_ = srv.Shutdown(ctx)
+	}
+	if s.browser != nil {
+		s.browser.StopAll()
 	}
 }
 

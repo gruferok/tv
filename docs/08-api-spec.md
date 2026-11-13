@@ -54,7 +54,8 @@ Authorization: Bearer <token>
 | 400 | `BAD_REQUEST` | некорректные параметры |
 | 401 | `AUTH_FAILED` | нет/неверный токен |
 | 404 | `NOT_FOUND` | нет объекта (media/torrent/session) |
-| 409 | `CONFLICT` | раздача уже добавлена; файл занят |
+| 409 | `CONFLICT` | раздача уже добавлена; файл занят; лимит вкладок `browser.maxTabs` исчерпан |
+| 409 | `DRM_PROTECTED` | сервис защищён DRM, используйте приложение ТВ |
 | 409 | `TV_UNSUPPORTED_CODEC` | кодек/контейнер не поддержан ТВ и не подлежит ремуксу |
 | 409 | `BITRATE_TOO_HIGH` | битрейт выше бюджета канала и транскод недоступен |
 | 409 | `SESSION_RUNNING` | ffmpeg этой сессии уже запущен (повторный `/play` до `/stop`) |
@@ -313,10 +314,15 @@ Query сохраняется и передаётся upstream (`video.m3u8?audio
 `{ "code":"AVPLAY_ERROR", "message":"…", "details":{…} }` — для авто-фолбэка и логов.
 Heartbeat и error тоже требуют формат `s_` + hex и отвечают `400` на иное значение.
 
-**Онлайн-источник (Спринт 9, ADR-12).** В `source` допустим `type: "online"` — адрес потока,
+**Онлайн-источник (Спринт 9, ADR-12 — реализовано).** В `source` поддерживается `type: "online"` — адрес потока,
 извлечённый фоновым Chrome: `{"type":"online","browserId":"b_1"}` (уже открытая вкладка) либо
-`{"type":"online","url":"https://…"}` (orc откроет страницу сам). Дальше — обычный Playback Resolver
-(`direct`/`remux`/`transcode`), сессия HLS и все endpoint'ы воспроизведения из §5, как для файлов.
+`{"type":"online","url":"https://…"}` (orc откроет страницу сам и при неудаче ожидания закроет временную вкладку).
+Сервер ожидает сниффинга потока до `browser.sniffTimeoutSec` (по умолчанию 20 с): если поток ещё не извлечён —
+`424 SOURCE_NOT_READY`; если обнаружена защита DRM — `409 DRM_PROTECTED`; при активном аварийном `KillSwitch` —
+`503 NET_RULE_BLOCKED`. Найденный HLS/DASH-поток передаётся в `playback.Resolver.PlanOnline` (`remux` по умолчанию,
+`transcode` при превышении бюджета канала или пресетах `up1080`/`save`) и запускается локальным `ffmpeg` с заголовками
+`Referer`/`Cookie`/`User-Agent` без их записи в лог, отдавая ТВ стандартный HLS-поток на `:8001`. Позиция и история
+сохраняются в каталог (`media_source.type = "online"`), обеспечивая перемотку и «Продолжить просмотр».
 
 ### `GET /api/v1/subs/{session}/{lang}` и `GET /api/v1/subs/{session}/{lang}.vtt` (на `:8001`)
 WebVTT для активной сессии `session` (внешний sidecar-файл или извлечённая через `ffmpeg` встроенная текстовая дорожка, сконвертированные из SRT/ASS/SSA в UTF-8 без BOM и кэшированные в `data/subtitles/<sha256>.vtt`). Заголовок: `Content-Type: text/vtt; charset=utf-8`. Полный `.vtt` отдаётся через `http.ServeContent` с поддержкой `Range` (`206 Partial Content`); опциональные параметры `?from=<sec>&to=<sec>` возвращают реплики, пересекающиеся с интервалом `[from, to]` в абсолютной шкале времени фильма (`400 BAD_REQUEST` при некорректных границах). Неизвестная сессия или отсутствующий язык `{lang}` (с нормализацией `rus/russian` → `ru`, суффиксы `ru-forced`, `ru-2`) отвечает `404 NOT_FOUND`.
@@ -576,16 +582,18 @@ menu, chup, chdown, exit, home, 0..9`. Громкость, питание и з�
 
 | Метод | Путь | Тело / ответ | Назначение |
 |---|---|---|---|
-| `POST` | `/api/v1/browser/open` | `{ "url":"https://…" }` → `{ "browserId":"b_1", "extraction":{…} }` | открыть страницу в фоне, сразу запустить извлечение потока |
-| `GET` | `/api/v1/browser/{id}` | `{ url, title, extraction:{state, candidates[], quality, recipe}, extensions[] }` | состояние вкладки и найденный поток |
-| `DELETE` | `/api/v1/browser/{id}` | `204` | закрыть вкладку |
+| `POST` | `/api/v1/browser/open` | `{ "url":"https://…" }` → `{ "id":"b_1", "browserId":"b_1", "state":"pending\|ready\|drm", "url":"…", "title":"…", "windowMode":"hidden", "extraction":{…}, "extensions":[…] }` | открыть страницу в фоне, сразу запустить извлечение потока |
+| `GET` | `/api/v1/browser/{id}` | `{ id, browserId, state, url, title, windowMode, extraction:{state, best, candidates[], quality, recipe}, extensions[] }` (`id="list"` возвращает `{"items":[…]}`) | состояние вкладки (или список живых вкладок) и найденный поток |
+| `DELETE` | `/api/v1/browser/{id}` | `204` | закрыть вкладку и освободить слот `maxTabs` |
 | `POST` | `/api/v1/browser/{id}/input` | `{ "type":"mouse|key|text|scroll", … }` → `204` | слепое управление (вход на сайте, выбор серии, закрытие рекламы) |
 | `POST` | `/api/v1/browser/{id}/window` | `{ "mode":"show"|"hide" }` → `204` | показать окно Chrome на экране пользователя (отладка/ручной вход) и вернуть его за пределы экранов |
-| `POST` | `/api/v1/browser/{id}/reload-extensions` | `{ "loaded":[…], "failed":[…] }` | перечитать `config/extensions/` |
+| `POST` | `/api/v1/browser/{id}/reload-extensions` | `{ "loaded":[…], "failed":[…], "warnings":[…] }` (`id` вкладки или `"all"`) | перечитать распакованные MV3-расширения из `config/extensions/` |
 
-Ошибки: `400 BAD_REQUEST`, `404 NOT_FOUND`, `409 CONFLICT` (вкладка занята / уже открыта),
-`424 SOURCE_NOT_READY` (поток ещё не извлечён), `501 NOT_IMPLEMENTED`,
-`UPSTREAM_DOWN` (`503` — Chrome/FFmpeg не поднялись).
+Ошибки: `400 BAD_REQUEST` (пустой/не-`http(s)` `url`, неверный идентификатор или тип ввода),
+`404 NOT_FOUND` (вкладка закрыта или не существует), `409 CONFLICT` (исчерпан лимит `browser.maxTabs`),
+`424 SOURCE_NOT_READY` (поток ещё не извлечён за `browser.sniffTimeoutSec`),
+`503 NET_RULE_BLOCKED` (активен внутренний `KillSwitch`),
+`503 UPSTREAM_DOWN` (Chrome/Edge не найден на ПК или порт CDP на `127.0.0.1` не ответил).
 
 DRM: сервисы с защитой (Netflix, ivi, Okko, Kinopoisk 4K) не доставляются — API отвечает
 `409 DRM_PROTECTED` с текстом «сервис защищён DRM, используйте приложение ТВ».
@@ -598,7 +606,10 @@ DRM: сервисы с защитой (Netflix, ivi, Okko, Kinopoisk 4K) не д
 | Группа | Эндпоинты | Спринт |
 |---|---|---|
 | Каталог и поиск | `GET /api/v1/catalog/{kind}`, `GET /api/v1/search` | 4 |
-| Фоновый браузер | все `/api/v1/browser/*` из §13 | 9 |
+
+Фоновый браузер (§13) и онлайн-источники (`source.type = "online"` в `POST /api/v1/play`, §5)
+реализованы в Спринте 9 (`internal/browser`, `internal/api/h_browser.go`, `client/js/views/online.js`,
+тренажёр без Chrome: `python3 tools/mock-cdp/cdp_mock.py --selftest`).
 
 Примечание по сетевому контуру (Спринт 6): `GET /api/v1/net/status`, `GET/PUT /api/v1/net/rules`,
 `GET /api/v1/net/rules/presets`, `POST /api/v1/net/check`, `GET /api/v1/net/whoami` и

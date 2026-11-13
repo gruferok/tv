@@ -35,6 +35,7 @@
 - [internal/tvlink/tvlink.go](internal/tvlink/tvlink.go): хаб зеркала и очереди команд (32 ключа / 17 действий, TTL, `StaleAfter`).
 - [internal/tvctl/tvctl.go](internal/tvctl/tvctl.go): протокол WS-remote Samsung (8001 ws / 8002 wss + токен), запуск приложений, WOL.
 - [internal/wsx/wsx.go](internal/wsx/wsx.go): минимальный WebSocket-клиент RFC 6455 (нужен и для CDP браузера).
+- [internal/browser](internal/browser), [internal/api/h_browser.go](internal/api/h_browser.go): фоновый Chrome через CDP на `127.0.0.1`, сниффинг HLS/DASH, MV3-расширения (`Extensions.loadUnpacked`), пул вкладок и `source.type="online"` в `/api/v1/play`.
 - [internal/config/config.go](internal/config/config.go): конфиг, `Default()`, валидация, запись под мьютексом.
 - [internal/hls](internal/hls), [internal/playback](internal/playback), [internal/fsmedia](internal/fsmedia), [internal/subtitles](internal/subtitles): HLS-поток, сессии воспроизведения, раздача файлов с Range, субтитры (SRT/ASS→WebVTT, кэш, окна).
 - [internal/net](internal/net), [internal/dns](internal/dns), [internal/api/h_net.go](internal/api/h_net.go): диагностика сети без мутации ОС, внутренний kill-switch, правила/пресеты `config/rules.json`, встроенный DNS (`orc.local`, суффиксный блок-лист, кэш).
@@ -71,6 +72,7 @@
 - [tools/check-ui.py](tools/check-ui.py): оформление — offline, фокус с клавиатуры, контраст, 10-футовые нормы морды и клиента.
 - [tools/check-gotests.py](tools/check-gotests.py): юнит-тесты Go — на месте, парсятся, только `testing` + stdlib, без обращений к сети.
 - [tools/check-plan.py](tools/check-plan.py): план остаётся машино-читаемым и покрывает все заглушки.
+- [tools/mock-cdp/cdp_mock.py](tools/mock-cdp/cdp_mock.py): локальный тренажёр CDP на `127.0.0.1` (`--selftest`) для проверки сниффинга HLS/DASH, DRM и MV3 без запуска Chrome.
 - [tools/gen-proxy-rules.py](tools/gen-proxy-rules.py): генератор правил маршрутизации для прокси-клиента ПК.
 
 ## Опционально (когда понадобится)

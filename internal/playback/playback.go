@@ -47,10 +47,12 @@ var ErrFileNotFound = errors.New("файл раздачи не найден")
 
 // Source — то, что просит клиент (плюс обогащение видеопотока из ffprobe на время расчёта плана).
 type Source struct {
-	Type               string  `json:"type"` // torrent | file
+	Type               string  `json:"type"` // torrent | file | online
 	Hash               string  `json:"hash,omitempty"`
 	FileID             int     `json:"fileId,omitempty"`
 	MediaID            string  `json:"id,omitempty"`
+	URL                string  `json:"url,omitempty"`
+	BrowserID          string  `json:"browserId,omitempty"`
 	AudioIdx           int     `json:"audioIdx,omitempty"`
 	SubsLang           string  `json:"subsLang,omitempty"`
 	StartSec           float64 `json:"startPositionSec,omitempty"`
@@ -133,6 +135,14 @@ func modeRank(mode string) int {
 func SourceKey(s *Session) string {
 	if s == nil {
 		return ""
+	}
+	if s.SourceType == "online" {
+		if s.OnlineURL != "" {
+			return "o:" + s.OnlineURL
+		}
+		if s.SourceID != "" {
+			return "o:" + s.SourceID
+		}
 	}
 	if s.Hash != "" {
 		return "t:" + s.Hash + ":" + itoa(s.FileID)
@@ -270,7 +280,13 @@ func (r *Resolver) LiftSource(src Source, mode string) {
 		return
 	}
 	var key string
-	if src.Hash != "" && src.FileID > 0 {
+	if src.Type == "online" {
+		if strings.TrimSpace(src.URL) != "" {
+			key = "o:" + strings.TrimSpace(src.URL)
+		} else if strings.TrimSpace(src.BrowserID) != "" {
+			key = "o:" + strings.TrimSpace(src.BrowserID)
+		}
+	} else if src.Hash != "" && src.FileID > 0 {
 		key = "t:" + strings.ToLower(src.Hash) + ":" + itoa(src.FileID)
 	} else if src.MediaID != "" {
 		key = "f:" + src.MediaID
@@ -278,6 +294,55 @@ func (r *Resolver) LiftSource(src Source, mode string) {
 	if key != "" {
 		r.Lift(key, mode)
 	}
+}
+
+// PlanOnline выбирает режим воспроизведения для онлайн-потока, извлечённого фоновым Chrome (docs/08 §5, ADR-12).
+// Онлайн-потоки всегда отдаются ТВ через наш HLS-прокси на :8001 (AVPlay не передаёт Referer/Cookie
+// и не должен ходить во внешнюю сеть напрямую по ADR-12): по умолчанию используется лёгкий remux
+// (-c:v copy -c:a aac), а при превышении бюджета канала, пресете up1080/save или forceMode=transcode — transcode.
+func (r *Resolver) PlanOnline(_ context.Context, streamKind string, width, height, bitrateKbps int, durationSec float64, srcReq Source) (Plan, error) {
+	onlineKey := ""
+	if strings.TrimSpace(srcReq.URL) != "" {
+		onlineKey = "o:" + strings.TrimSpace(srcReq.URL)
+	} else if strings.TrimSpace(srcReq.BrowserID) != "" {
+		onlineKey = "o:" + strings.TrimSpace(srcReq.BrowserID)
+	}
+	if srcReq.ForceMode != "" && modeRank(srcReq.ForceMode) > 0 && onlineKey != "" {
+		r.Lift(onlineKey, srcReq.ForceMode)
+	}
+
+	profile := r.Profile()
+	plan := Plan{
+		Mode:     ModeRemux,
+		Reason:   "онлайн-поток (" + strings.ToLower(strings.TrimSpace(streamKind)) + ") через HLS-ремукс orc",
+		Duration: durationSec,
+		StartSec: srcReq.StartSec,
+		AudioIdx: srcReq.AudioIdx,
+		ACodec:   "aac",
+	}
+
+	budgetKbps := profile.Video.MaxBitrateMbps * 1000
+	q := strings.ToLower(strings.TrimSpace(srcReq.Quality))
+	switch {
+	case q == QualitySave:
+		plan.Mode = ModeTranscode
+		plan.Reason = "пресет экономии трафика (save)"
+	case q == QualityUp1080 && (height > 1080 || width > 1920):
+		plan.Mode = ModeTranscode
+		plan.Reason = "пресет до 1080p (up1080)"
+	case budgetKbps > 0 && bitrateKbps > budgetKbps:
+		plan.Mode = ModeTranscode
+		plan.Reason = "битрейт онлайн-потока выше бюджета канала ТВ"
+	}
+
+	if onlineKey != "" {
+		if lifted := r.lifted(onlineKey); lifted != "" && modeRank(lifted) > modeRank(plan.Mode) {
+			plan.Mode = lifted
+			plan.Reason += "; режим поднят после switch_mode → " + lifted
+		}
+	}
+	r.applyTranscodeLimits(&plan, store.MediaSource{Width: width, Height: height, BitrateKbps: bitrateKbps}, srcReq)
+	return plan, nil
 }
 
 // PlanFile решает режим для файла с известными характеристиками.
@@ -560,6 +625,7 @@ type Session struct {
 	FileID      int       `json:"fileId,omitempty"`
 	MediaID     string    `json:"mediaItemId,omitempty"`
 	SourceID    string    `json:"mediaSourceId,omitempty"`
+	OnlineURL   string    `json:"onlineUrl,omitempty"`
 	StartSec    float64   `json:"startPositionSec"`
 	PositionSec float64   `json:"positionSec"`
 	BufferedSec float64   `json:"bufferedSec"`

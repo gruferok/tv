@@ -442,6 +442,7 @@
      даже если сервер перезапустится или ТВ потеряет связь (docs/07 §7 п.8). */
   function resumeKey(source) {
     if (!source) { return ''; }
+    if (source.type === 'online') { return 'o:' + (source.url || source.browserId || ''); }
     if (source.type === 'torrent') { return 't:' + (source.hash || '') + ':' + (source.fileId || 0); }
     return 'f:' + (source.id || '');
   }

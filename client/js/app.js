@@ -129,6 +129,7 @@
       { id: 'home', label: 'Главная' },
       { id: 'files', label: 'Файлы' },
       { id: 'downloads', label: 'Загрузки' },
+      { id: 'online', label: 'Онлайн' },
       { id: 'catalog', label: 'Каталог' },
       { id: 'search', label: 'Поиск' },
       { id: 'settings', label: 'Настройки' },

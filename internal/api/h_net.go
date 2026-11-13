@@ -163,6 +163,17 @@ func (s *Server) handleNetConnections(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	if s.browser != nil {
+		for _, tab := range s.browser.List() {
+			active = append(active, ActiveNetSessionDTO{
+				Session:  tab.ID,
+				Kind:     "browser",
+				Mode:     tab.WindowMode,
+				State:    tab.Extraction.State,
+				SourceID: tab.URL,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, NetConnectionsResponse{
 		Items:  items,
 		Active: active,

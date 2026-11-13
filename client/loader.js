@@ -28,6 +28,7 @@
     'js/views/home.js',
     'js/views/files.js',
     'js/views/downloads.js',
+    'js/views/online.js',
     'js/views/catalog.js',
     'js/views/search.js',
     'js/views/card.js',

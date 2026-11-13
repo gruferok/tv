@@ -49,6 +49,8 @@ type HomeItem struct {
 	// Отдельный флаг, потому что fileIndex=0 у TorrServer значит «файл не выбран»,
 	// и путать его с «первый файл» нельзя.
 	Playable    bool    `json:"playable,omitempty"`
+	URL         string  `json:"url,omitempty"`
+	BrowserID   string  `json:"browserId,omitempty"`
 	Path        string  `json:"path,omitempty"`
 	Poster      string  `json:"poster,omitempty"`
 	Year        int     `json:"year,omitempty"`
@@ -85,6 +87,9 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	}
 	if items := s.homeFiles(ctx, 20); len(items) > 0 {
 		resp.Sections = append(resp.Sections, HomeSection{ID: "files", Title: "Файлы на ПК", Items: items})
+	}
+	if items := s.homeOnline(ctx, 20); len(items) > 0 {
+		resp.Sections = append(resp.Sections, HomeSection{ID: "online", Title: "Онлайн", Items: items})
 	}
 
 	resp.Status = s.homeStatus(ctx)
@@ -136,6 +141,13 @@ func (s *Server) homeItemFromPlayback(ctx context.Context, p store.Playback) Hom
 				item.Playable = src.TorrentHash != "" && src.FileIndex > 0
 				if item.Title == "" {
 					item.Title = torrentTitle(src.Path)
+				}
+			case "online":
+				item.Kind = "online"
+				item.URL = src.Path
+				item.Playable = src.Path != ""
+				if item.Title == "" {
+					item.Title = src.Path
 				}
 			default:
 				item.Kind = "file"
@@ -210,6 +222,66 @@ func (s *Server) homeFiles(ctx context.Context, limit int) []HomeItem {
 			}
 		}
 		out = append(out, item)
+	}
+	return out
+}
+
+// homeOnline — открытые вкладки фонового браузера и недавние онлайн-источники (Sprint 9).
+func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
+	seen := map[string]bool{}
+	var out []HomeItem
+	if s.browser != nil {
+		for _, tab := range s.browser.List() {
+			if len(out) >= limit {
+				break
+			}
+			badge := tab.Extraction.State
+			if tab.Extraction.Quality != "" {
+				badge = tab.Extraction.Quality
+			}
+			title := strings.TrimSpace(tab.Title)
+			if title == "" {
+				title = tab.URL
+			}
+			seen[tab.URL] = true
+			out = append(out, HomeItem{
+				ID:          tab.ID,
+				Title:       title,
+				Kind:        "online",
+				BrowserID:   tab.ID,
+				URL:         tab.URL,
+				Playable:    tab.Extraction.State == "ready",
+				DurationSec: tab.DurationSec,
+				Badge:       badge,
+			})
+		}
+	}
+	if s.d.Store != nil && len(out) < limit {
+		if sources, err := s.d.Store.Media.RecentSources(ctx, "online", limit); err == nil {
+			for _, src := range sources {
+				if len(out) >= limit || src.Path == "" || seen[src.Path] {
+					continue
+				}
+				seen[src.Path] = true
+				item := HomeItem{
+					ID:       src.MediaItemID,
+					MediaID:  src.MediaItemID,
+					SourceID: src.ID,
+					Kind:     "online",
+					URL:      src.Path,
+					Playable: true,
+					Title:    src.Path,
+					Badge:    "online",
+				}
+				if src.MediaItemID != "" {
+					if m, merr := s.d.Store.Media.Item(ctx, src.MediaItemID); merr == nil && m.Title != "" {
+						item.Title = m.Title
+						item.DurationSec = float64(m.DurationSec)
+					}
+				}
+				out = append(out, item)
+			}
+		}
 	}
 	return out
 }

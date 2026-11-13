@@ -1066,11 +1066,9 @@ func (m *Manager) ReloadExtensions(ctx context.Context, tabID string) (ReloadRep
 	return report, nil
 }
 
-// StopAll закрывает все открытые вкладки, CDP-клиент и дочерний процесс браузера
-// (вызывается при остановке orc и при срабатывании kill-switch).
-func (m *Manager) StopAll() {
-	m.stopOnce.Do(func() { close(m.stopCh) })
-
+// Suspend закрывает активные вкладки, CDP-клиент и дочерний процесс браузера
+// без уничтожения фонового цикла менеджера (используется при срабатывании kill-switch).
+func (m *Manager) Suspend() {
 	m.mu.Lock()
 	m.stopped = true
 	cdp := m.cdp
@@ -1091,6 +1089,13 @@ func (m *Manager) StopAll() {
 	if proc != nil {
 		_ = proc.Stop(3 * time.Second)
 	}
+}
+
+// StopAll закрывает все открытые вкладки, CDP-клиент и дочерний процесс браузера
+// (вызывается при остановке orc).
+func (m *Manager) StopAll() {
+	m.stopOnce.Do(func() { close(m.stopCh) })
+	m.Suspend()
 }
 
 // ResetAfterKillSwitch возвращает менеджер в рабочее состояние после сброса kill-switch.

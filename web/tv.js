@@ -24,7 +24,8 @@
     repeat: null,      /* таймер авто-повтора удерживаемой клавиши */
     seeking: false,    /* пользователь тащит ползунок перемотки */
     subsSig: '',       /* подпись набора дорожек субтитров — не перерисовываем зря */
-    audioSig: ''       /* подпись набора дорожек звука */
+    audioSig: '',      /* подпись набора дорожек звука */
+    onlineTab: null    /* текущая вкладка фонового Chrome ({browserId, windowMode, extraction}) */
   };
 
   /* Клавиши уровня приложения — имена как в client/js/keys.js (§5.2). */
@@ -101,11 +102,15 @@
     });
   }
 
-  /* playSource(source) — «отправить на ТВ»: {type:'file',id} | {type:'torrent',hash,fileId}. */
+  /* playSource(source) — «отправить на ТВ»: {type:'file',id} | {type:'torrent',hash,fileId} | {type:'online',url,browserId}. */
   function playSource(source) {
     if (!source) { return; }
     if (source.type === 'file' && !source.id) {
       fail(new Error('Файл не в каталоге: нажмите «Пересканировать» и повторите'));
+      return;
+    }
+    if (source.type === 'online' && !source.url && !source.browserId) {
+      fail(new Error('Укажите адрес страницы или откройте вкладку в фоне'));
       return;
     }
     var start = $('tv-from-start') && $('tv-from-start').checked ? 0 : null;
@@ -114,6 +119,47 @@
     return actionTracked('play', args).then(function () {
       if (orc.toast) { orc.toast('Отправлено на ТВ'); }
     }, fail);
+  }
+
+  function renderOnlineStatus(tab) {
+    var box = $('tv-online-status');
+    if (!box) { return; }
+    if (!tab || !tab.browserId) {
+      box.textContent = 'вкладка не открыта';
+      return;
+    }
+    var ext = tab.extraction || {};
+    var parts = ['вкладка ' + tab.browserId];
+    if (ext.state === 'ready') {
+      parts.push('поток готов' + (ext.quality ? ' (' + ext.quality + ')' : ''));
+    } else if (ext.state === 'drm') {
+      parts.push('защищено DRM — используйте приложение ТВ');
+    } else {
+      parts.push('поиск потока…');
+    }
+    if (tab.windowMode === 'visible') {
+      parts.push('окно на ПК видимо');
+    }
+    if (tab.extensions && tab.extensions.length) {
+      parts.push('расширений MV3: ' + tab.extensions.length);
+    }
+    box.textContent = parts.join(' · ');
+  }
+
+  function pollOnlineTab() {
+    if (!state.onlineTab || !state.onlineTab.browserId) { return; }
+    api('/api/v1/browser/' + encodeURIComponent(state.onlineTab.browserId), { timeout: 6000, retries: 0 })
+      .then(function (snap) {
+        if (snap && snap.browserId) {
+          state.onlineTab = snap;
+          renderOnlineStatus(snap);
+        }
+      }, function (e) {
+        if (e && e.code === 'NOT_FOUND') {
+          state.onlineTab = null;
+          renderOnlineStatus(null);
+        }
+      });
   }
 
   /* remote(key) — ключ уровня ТВ (звук, питание, входы) через WS-remote. */
@@ -126,6 +172,7 @@
   /* ---- зеркало ---- */
 
   function poll() {
+    pollOnlineTab();
     return api('/api/v1/tv/state', { timeout: 8000, retries: 0 }).then(function (data) {
       state.auth = false;
       state.mirror = data || null;
@@ -442,6 +489,62 @@
       api('/api/v1/tv/info', { timeout: 12000, retries: 0 }).then(function (info) {
         $('tv-log').textContent = JSON.stringify(info, null, 2);
       }, fail);
+    });
+
+    /* Фоновый браузер на ПК (ADR-12): извлечение HLS/DASH-потока без захвата экрана. */
+    on('tv-online-open', 'click', function () {
+      var url = $('tv-online-url') ? $('tv-online-url').value.trim() : '';
+      if (!url) { fail(new Error('Укажите адрес онлайн-страницы')); return; }
+      api('/api/v1/browser/open', { method: 'POST', body: { url: url }, retries: 0 })
+        .then(function (snap) {
+          state.onlineTab = snap || null;
+          renderOnlineStatus(state.onlineTab);
+          if (orc.toast) { orc.toast('Вкладка открыта в фоне: ищу поток'); }
+        }, fail);
+    });
+    on('tv-online-play', 'click', function () {
+      var url = $('tv-online-url') ? $('tv-online-url').value.trim() : '';
+      var src = { type: 'online' };
+      if (state.onlineTab && state.onlineTab.browserId) {
+        src.browserId = state.onlineTab.browserId;
+      }
+      if (url) { src.url = url; }
+      playSource(src);
+    });
+    on('tv-online-win', 'click', function () {
+      if (!state.onlineTab || !state.onlineTab.browserId) {
+        fail(new Error('Сначала откройте вкладку в фоне'));
+        return;
+      }
+      var nextMode = state.onlineTab.windowMode === 'visible' ? 'hide' : 'show';
+      api('/api/v1/browser/' + encodeURIComponent(state.onlineTab.browserId) + '/window', {
+        method: 'POST', body: { mode: nextMode }, retries: 0
+      }).then(function () {
+        state.onlineTab.windowMode = nextMode === 'show' ? 'visible' : 'hidden';
+        renderOnlineStatus(state.onlineTab);
+        if (orc.toast) {
+          orc.toast(nextMode === 'show' ? 'Окно показано на ПК для входа' : 'Окно уведено за пределы экранов');
+        }
+      }, fail);
+    });
+    on('tv-online-reload', 'click', function () {
+      var id = (state.onlineTab && state.onlineTab.browserId) ? state.onlineTab.browserId : 'all';
+      api('/api/v1/browser/' + encodeURIComponent(id) + '/reload-extensions', {
+        method: 'POST', retries: 0
+      }).then(function (rep) {
+        var loaded = (rep && rep.loaded && rep.loaded.length) ? rep.loaded.length : 0;
+        if (orc.toast) { orc.toast('Расширения MV3 перечитаны (' + loaded + ')'); }
+      }, fail);
+    });
+    on('tv-online-close', 'click', function () {
+      if (!state.onlineTab || !state.onlineTab.browserId) { return; }
+      var id = state.onlineTab.browserId;
+      api('/api/v1/browser/' + encodeURIComponent(id), { method: 'DELETE', retries: 0 })
+        .then(function () {
+          state.onlineTab = null;
+          renderOnlineStatus(null);
+          if (orc.toast) { orc.toast('Вкладка закрыта'); }
+        }, fail);
     });
   }
 

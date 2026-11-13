@@ -244,6 +244,22 @@
           </div>
           <pre id="tv-log" aria-live="polite"></pre>
         </div>
+
+        <div class="tv-box">
+          <h4>Онлайн-источник (фоновый Chrome)</h4>
+          <p class="hint">Страница открывается в фоне на ПК без показа на экранах, orc извлекает HLS/DASH-поток и отдаёт на ТВ.</p>
+          <div class="row">
+            <input id="tv-online-url" type="text" placeholder="https://… — страница с видео" autocomplete="off" aria-label="Адрес онлайн-страницы">
+            <button id="tv-online-open" class="btn btn-sm btn-primary">Открыть в фоне</button>
+            <button id="tv-online-play" class="btn btn-sm btn-ok">Отправить на ТВ</button>
+          </div>
+          <div class="row">
+            <button id="tv-online-win" class="btn btn-sm">Окно входа</button>
+            <button id="tv-online-reload" class="btn btn-sm">Расширения MV3</button>
+            <button id="tv-online-close" class="btn btn-sm btn-danger">Закрыть вкладку</button>
+          </div>
+          <div id="tv-online-status" class="muted">вкладка не открыта</div>
+        </div>
       </div>
     </section>
 

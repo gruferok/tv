@@ -330,6 +330,20 @@
     netConnections: function () { return api.get('/api/v1/net/connections'); },
     netForwarding: function (enabled) {
       return api.post('/api/v1/net/forwarding', { enabled: !!enabled }, { retries: 0 });
+    },
+
+    /* ---- фоновый браузер и онлайн-источники (Sprint 9, docs/08 §13) ---- */
+
+    browserOpen: function (url) {
+      return api.post('/api/v1/browser/open', { url: url }, { retries: 0 });
+    },
+    browserGet: function (id) { return api.get('/api/v1/browser/' + enc(id)); },
+    browserClose: function (id) { return api.del('/api/v1/browser/' + enc(id), { retries: 0 }); },
+    browserWindow: function (id, mode) {
+      return api.post('/api/v1/browser/' + enc(id) + '/window', { mode: mode }, { retries: 0 });
+    },
+    browserReloadExtensions: function (id) {
+      return api.post('/api/v1/browser/' + enc(id || 'all') + '/reload-extensions', null, { retries: 0 });
     }
   };
 

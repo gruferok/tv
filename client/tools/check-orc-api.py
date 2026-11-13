@@ -29,6 +29,7 @@ DTO_GO = os.path.join(REPO, 'internal', 'api', 'dto.go')
 # decodeBody включает DisallowUnknownFields, и лишнее поле даёт 400.
 BODY_CONTRACTS = [
     ('torrentAdd', '/api/v1/torrents', 'AddTorrentRequest'),
+    ('browserOpen', '/api/v1/browser/open', 'BrowserOpenRequest'),
 ]
 # loader.js экспортирует ORC.loader и лежит вне client/js — его тоже надо знать,
 # иначе вызов ORC.loader.failed() из boot-guard.js выглядит как опечатка.

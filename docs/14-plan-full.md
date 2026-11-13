@@ -113,6 +113,7 @@
 - **Запрещено:** запускать настоящий Chrome; выходить за `127.0.0.1`.
 - **Зависит от:** P-04
 - **Проверка:** headless
+- **Статус:** сделано: `tools/mock-cdp/cdp_mock.py` и `pages.json` строго на `127.0.0.1` (`--selftest` 7 проверок: `/json/version`, `Target.*`, `hls-direct`, `hls-master` 480p/1080p/2160p, `dash`, `Extensions.loadUnpacked` MV3/MV2, DRM).
 
 ---
 
@@ -126,6 +127,7 @@
 - **Запрещено:** значения по умолчанию, не читаемые кодом; порт отладки на внешнем интерфейсе.
 - **Зависит от:** P-04
 - **Проверка:** headless
+- **Статус:** сделано: `internal/browser/config.go`, `SniffTimeoutSec` (20 с) и полная проверка `Config.Browser` в `internal/config/config.go` (`TestValidateBrowserSection`), синхронизированная с `config/orc.config.example.json` и `docs/06`.
 
 ### P-10 · `internal/browser`: запуск и удержание процесса
 - **Цель:** Chrome живёт в фоне, окно не видно на экранах, не мешает ПК.
@@ -134,6 +136,7 @@
 - **Приёмка:** `user-session` — запуск в активной сессии пользователя (`WTSGetActiveConsoleSessionId` → `WTSQueryUserToken` → `CreateProcessAsUser`, `lpDesktop = winsta0\default`) с окном за пределами экранов (`--window-position=-3000,0`) и `Browser.setWindowBounds` для удержания; `headless` — `--headless=new`; аргументы: `--user-data-dir=<profileDir>`, `--remote-debugging-port=<port>` (только `127.0.0.1`), `--load-extension=<extensionsDir>` + `--disable-extensions-except=<extensionsDir>`, `--mute-audio` при `muteAudio`, `--no-first-run`, `--no-default-browser-check`, `--disable-features=...` только необходимое; watchdog перезапускает процесс при падении с backoff 1→20 с; простой `idleStopSec` гасит браузер; `--load-extension` для branded-сборок с 137 не поддерживается — в лог и морду уходит понятное предупреждение с текстом из `docs/12` §7.
 - **Зависит от:** P-09
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `internal/browser/launch.go` и `tabs.go` (`--remote-debugging-address=127.0.0.1`, увод окна за пределы экранов + `Browser.setWindowBounds`, `--headless=new`, `--mute-audio`, watchdog backoff 1→20 с, автоостановка по `idleStopSec`, интеграция в `cmd/orc/main.go` и `KillSwitch`).
 
 ### P-11 · `internal/browser`: клиент CDP поверх `internal/wsx`
 - **Цель:** управлять браузером по DevTools Protocol без внешних зависимостей.
@@ -142,6 +145,7 @@
 - **Приёмка:** получение `webSocketDebuggerUrl` с `http://127.0.0.1:<port>/json/version`; подключение через `wsx.Dial`; отправка команд с `id`, разбор ответов по `id`; подписка на события (`Network.responseReceived`, `Network.webSocketFrameReceived`, `Page.frameNavigated`); таймаут команды 10 с; `Target.createTarget` + `Target.attachToTarget` с `flatten:true`; сессионный `sessionId` в кадрах; обработка `Target.detached`; тест против мока из P-08.
 - **Зависит от:** P-09, P-08
 - **Проверка:** headless
+- **Статус:** сделано: `internal/browser/cdp.go` поверх `internal/wsx` строго на `127.0.0.1`, таймаут команды 10 с, мультиплексирование по `id` и `sessionId`, асинхронные подписки на события и обработка `Target.detachedFromTarget`.
 
 ### P-12 · `internal/browser`: сниффинг адреса потока
 - **Цель:** из открытой страницы плеера вытащить реальный адрес HLS/DASH.
@@ -150,6 +154,7 @@
 - **Приёмка:** маски из `sniffPatterns` компилируются один раз, применяются к URL из `Network.responseReceived` и к телу мастер-плейлиста (если тело доступно); выбирается лучшее качество (максимальная полоса/разрешение из `#EXT-X-STREAM-INF`, иначе последний вариант); результат — структура с `url`, `kind` (`hls|dash|file`), `quality`, `referer`, `cookies` (из `Network.getCookies`); события мока P-08 дают ожидаемый выбор; DRM-содержимое распознаётся и даёт понятный отказ в морду.
 - **Зависит от:** P-11
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `internal/browser/sniff.go` (`Sniffer`, `ParseMasterM3U8` с выбором лучшего `BANDWIDTH`/разрешения, сбор `Referer`/`User-Agent`/`Cookie` без логирования секретов, распознавание DRM `ErrDRMProtected`).
 
 ### P-13 · `internal/browser`: расширения и вкладки
 - **Цель:** пользовательские расширения (блокировщики рекламы) работают без правок кода.
@@ -158,6 +163,7 @@
 - **Приёмка:** каталог `config/extensions/` читается, каждая распакованная MV3-расширение подключается; `reload-extensions` перезапускает браузер с сохранением профиля; число живых вкладок ≤ `maxTabs`, лишние закрываются (`Target.closeTarget`); в логе — какие расширения подключились, какие отвергнуты (и почему: MV2, битый манифест).
 - **Зависит от:** P-10, P-11
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `internal/browser/extensions.go` и `tabs.go` (сканирование MV3 и отклонение MV2 с причиной, подключение через CDP `Extensions.loadUnpacked`, пул вкладок с защитой `maxTabs`).
 
 ### P-14 · API `/api/v1/browser/*` (6 маршрутов)
 - **Цель:** морда открывает страницу плеера и получает поток.
@@ -166,6 +172,7 @@
 - **Приёмка:** `POST /api/v1/browser/open` `{url}` → `{id,state}`; `GET /api/v1/browser/{id}` → состояние + найденный поток; `DELETE` — закрыть; `POST /api/v1/browser/{id}/input` — клик/ввод/скролл; `POST /api/v1/browser/{id}/window` — размер/позиция окна (в пределах экранов не выводим); `POST /api/v1/browser/{id}/reload-extensions`; пустой/некорректный `url` → `400 BAD_REQUEST` (`tvctl.ErrBadInput`-стиль, см. `docs/08` §12); нет браузера в системе → `503 UPSTREAM_DOWN` с текстом из `docs/12` §7; все 6 маршрутов описаны в `docs/08` §13; заглушек `Sprint 9` в `server.go` не осталось.
 - **Зависит от:** P-12, P-13
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `internal/api/h_browser.go` + `browser_test.go`, все 6 маршрутов `/api/v1/browser/*` заменены с заглушек на рабочие обработчики (`400`, `404`, `409 CONFLICT`/`DRM_PROTECTED`, `424`, `503 UPSTREAM_DOWN`), в `server.go` остались только 2 заглушки Sprint 4 (`/catalog/{kind}`, `/search`).
 
 ### P-15 · Сквозной путь «онлайн → ТВ»
 - **Цель:** страница плеера, отрендеренная на ПК, превращается в поток на ТВ.
@@ -174,6 +181,7 @@
 - **Приёмка:** `source:{type:"online",url}` → открыть вкладку → дождаться сниффинга → отдать поток в `playback` как сессию (по аналогии с `file`/`torrent`) → HLS на ТВ; с пульта и из панели запуск одинаков («отправить на ТВ»); таймаут сниффинга настраиваемый (по умолчанию 20 с), по истечении — понятная ошибка в морду; документирован в `docs/08` §5 (`type:"online"`) и `docs/12` §5.
 - **Зависит от:** P-14
 - **Проверка:** headless + runtime
+- **Статус:** сделано: `playback.Resolver.PlanOnline`, `case "online"` в `POST /api/v1/play` с ожиданием до `browser.sniffTimeoutSec` (20 с) и передачей `Referer`/`Cookie`/`User-Agent` в `ffmpeg` HLS, экран `client/js/views/online.js` (ES5) и блок «Онлайн-источник» в `web/tv.js`.
 
 ### P-16 · Расширения: инструкция и проверка совместимости
 - **Цель:** заказчик сам ставит блокировщик рекламы и понимает ограничения.
@@ -182,6 +190,7 @@
 - **Приёмка:** описаны: куда класть распакованные MV3-расширения, что MV2 не поддерживается (источники из `docs/12` §12), поведение в `headless`, ограничение `--load-extension` в branded-сборках Chrome с 137, проверка «расширение подключилось» по логу и по `chrome://extensions` через CDP.
 - **Зависит от:** P-13
 - **Проверка:** headless
+- **Статус:** сделано: добавлена подробная инструкция в `docs/12` §7.1 (папка `config/extensions/`, запрет MV2 со ссылкой на таймлайн Chrome 138/139, удаление `--load-extension` с Chrome 137 и подключение через `Extensions.loadUnpacked`, `headless`, проверка по логу и `chrome://extensions`) и уточнение в `docs/07` §9.
 
 ---
 

@@ -547,8 +547,94 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 			Reason: plan.Reason,
 			Subs:   subsDTO,
 		})
+	case "online":
+		if s.isKillSwitchTripped() {
+			s.writeError(w, r, errKillSwitchBlocked())
+			return
+		}
+		tabID := strings.TrimSpace(req.Source.BrowserID)
+		rawURL := strings.TrimSpace(req.Source.URL)
+		openedHere := false
+		if tabID == "" {
+			if rawURL == "" {
+				s.writeError(w, r, errBadRequest("для source.type=online укажите url или browserId"))
+				return
+			}
+			opened, oerr := s.browser.Open(ctx, rawURL)
+			if oerr != nil {
+				s.writeError(w, r, oerr)
+				return
+			}
+			tabID = opened.ID
+			openedHere = true
+		} else if !validBrowserID(tabID) {
+			s.writeError(w, r, errBadRequest("некорректный идентификатор вкладки %q", tabID))
+			return
+		}
+
+		sniffSec := 20
+		if cfg := s.d.Cfg.Snapshot(); cfg != nil && cfg.Browser.SniffTimeoutSec > 0 {
+			sniffSec = cfg.Browser.SniffTimeoutSec
+		}
+		snap, cand, werr := s.browser.WaitStream(ctx, tabID, time.Duration(sniffSec)*time.Second)
+		if werr != nil {
+			if openedHere {
+				_ = s.browser.Close(context.Background(), tabID)
+			}
+			s.writeError(w, r, werr)
+			return
+		}
+
+		srcReq := sourceFromRequest(req)
+		if srcReq.URL == "" {
+			srcReq.URL = snap.URL
+		}
+		plan, perr := s.d.Resolver.PlanOnline(ctx, cand.Kind, cand.Width, cand.Height, cand.Bandwidth/1000, snap.DurationSec, srcReq)
+		if perr != nil {
+			s.writeError(w, r, perr)
+			return
+		}
+		mediaID, sourceID := s.registerOnlineSource(ctx, snap, cand)
+		session := s.d.Registry.New(playback.Session{
+			Mode:           plan.Mode,
+			SourceType:     "online",
+			MediaID:        mediaID,
+			SourceID:       sourceID,
+			OnlineURL:      snap.URL,
+			StartSec:       req.StartPositionSec,
+			PositionSec:    req.StartPositionSec,
+			AudioIdx:       req.AudioTrack,
+			SubsLang:       req.SubsTrack,
+			MaxHeight:      plan.MaxHeight,
+			MaxBitrateKbps: plan.MaxBitrateKbps,
+			HDRToSDR:       plan.HDRToSDR,
+		})
+		session = s.markPlaying(session, s.d.HLS.BaseURL(host, session.ID)+"master.m3u8"+hls.AuthQuery(s.d.Cfg))
+		if err := s.d.HLS.Start(ctx, session, hls.LocalSource{
+			InputURL:     cand.URL,
+			InputHeaders: cand.InputHeaders(),
+			AudioIdx:     req.AudioTrack,
+			DurationSec:  plan.Duration,
+			StartSec:     req.StartPositionSec,
+		}); err != nil {
+			s.d.Registry.Remove(session.ID)
+			s.writeError(w, r, err)
+			return
+		}
+		s.logPlaybackSession(r, session, plan, sourceID)
+		s.persistPlaybackStart(r, session, plan, sourceID)
+		baseOffsetSec := 0.0
+		if req.StartPositionSec > 0 {
+			baseOffsetSec = req.StartPositionSec
+		}
+		writeJSON(w, http.StatusOK, PlayResponse{
+			Session: session.ID, Mode: plan.Mode, Stream: session.StreamURL,
+			DurationSec: plan.Duration, StartPositionSec: plan.StartSec, BaseOffsetSec: baseOffsetSec,
+			Reason: plan.Reason,
+			Audio:  []TrackDTO{{Idx: plan.AudioIdx, Codec: plan.ACodec, Chosen: true}},
+		})
 	default:
-		s.writeError(w, r, errBadRequest("source.type должен быть torrent или file"))
+		s.writeError(w, r, errBadRequest("source.type должен быть torrent, file или online"))
 	}
 }
 
@@ -878,6 +964,7 @@ func streamURLFile(host string, port int, sourceID string, authQuery string) str
 func sourceFromRequest(req PlayRequest) playback.Source {
 	return playback.Source{
 		Type: req.Source.Type, Hash: req.Source.Hash, FileID: req.Source.FileID, MediaID: req.Source.ID,
+		URL: req.Source.URL, BrowserID: req.Source.BrowserID,
 		AudioIdx: req.AudioTrack, SubsLang: req.SubsTrack, StartSec: req.StartPositionSec,
 		ForceMode: req.ForceMode, Quality: req.Quality,
 	}

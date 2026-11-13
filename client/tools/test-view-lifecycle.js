@@ -170,6 +170,11 @@ var ORC = {
     tvProfile: apiMethod('tvProfile'),
     health: apiMethod('health'),
     tokenRotate: apiMethod('tokenRotate'),
+    browserGet: apiMethod('browserGet'),
+    browserOpen: apiMethod('browserOpen'),
+    browserClose: apiMethod('browserClose'),
+    browserWindow: apiMethod('browserWindow'),
+    browserReloadExtensions: apiMethod('browserReloadExtensions'),
     art: function (p) { return '/art?path=' + encodeURIComponent(String(p || '')); }
   },
   keys: { CODES: CODES, init: function () {}, on: function () {} },
@@ -184,6 +189,11 @@ var ORC = {
     clear: function (node) {
       node.children.forEach(function (c) { c.parentNode = null; });
       node.children.length = 0;
+    },
+    text: function (node, val) {
+      if (!node) { return; }
+      node.children.length = 0;
+      node.textContent = String(val);
     },
     spinner: function () {},
     toast: function (msg) { toasts.push(String(msg)); },
@@ -254,7 +264,7 @@ windowStub.document = documentStub;
 
 vm.runInContext(fs.readFileSync(path.join(ROOT, 'client/js/app.js'), 'utf8'), ctx,
                 { filename: 'app.js' });
-['home.js', 'files.js', 'downloads.js', 'catalog.js', 'card.js', 'search.js',
+['home.js', 'files.js', 'downloads.js', 'online.js', 'catalog.js', 'card.js', 'search.js',
  'settings.js', 'player.js'].forEach(function (name) {
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'client/js/views', name), 'utf8'),
                   ctx, { filename: name });
@@ -376,6 +386,7 @@ Promise.resolve()
   })
   .then(function () { return race('files', {}, 'files', { entries: [] }); })
   .then(function () { return race('downloads', {}, 'torrents', []); })
+  .then(function () { return race('online', {}, 'browserGet', { items: [{ browserId: 'b_1', title: 'OnlineFilm', extraction: { state: 'ready' } }] }); })
   .then(function () { return race('catalog', {}, 'catalog', []); })
   .then(function () { return race('card', { id: 'm_1' }, 'catalogItem', { sources: [] }); })
   .then(function () { return race('search', { q: 'дюна' }, 'search', { tmdb: [], torrents: [], files: [] }); })

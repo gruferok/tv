@@ -128,12 +128,19 @@ type PlayRequest struct {
 	Quality          string     `json:"quality,omitempty"`
 }
 
-// PlaySource — источник воспроизведения (файл на диске или файл в раздаче).
+// PlaySource — источник воспроизведения (файл на диске, файл в раздаче или онлайн-страница).
 type PlaySource struct {
-	Type   string `json:"type"`             // torrent | file
-	Hash   string `json:"hash,omitempty"`   // для torrent
-	FileID int    `json:"fileId,omitempty"` // для torrent
-	ID     string `json:"id,omitempty"`     // для file (f_55)
+	Type      string `json:"type"`                // torrent | file | online
+	Hash      string `json:"hash,omitempty"`      // для torrent
+	FileID    int    `json:"fileId,omitempty"`    // для torrent
+	ID        string `json:"id,omitempty"`        // для file (f_55)
+	URL       string `json:"url,omitempty"`       // для online (https://…)
+	BrowserID string `json:"browserId,omitempty"` // для online (уже открытая вкладка b_1)
+}
+
+// BrowserOpenRequest — тело POST /api/v1/browser/open (docs/08 §13).
+type BrowserOpenRequest struct {
+	URL string `json:"url"`
 }
 
 // PlayResponse — ответ на /play: где играть и в каком режиме.

@@ -45,7 +45,8 @@ var IDS = ['tv-state-line', 'sys-tv', 'stat-screen', 'tv-mirror', 'tv-now', 'tv-
   'tv-audio-apply', 'tv-refresh', 'tv-follow', 'tv-text', 'tv-text-send', 'tv-text-bs',
   'tv-power-on', 'tv-power-off', 'tv-app-id', 'tv-app-launch', 'tv-url', 'tv-browser-open',
   'tv-volup', 'tv-voldown', 'tv-mute', 'tv-info', 'tv-log', 'tv-hold', 'tv-from-start',
-  'tv-pad', 'tv-keys'];
+  'tv-pad', 'tv-keys', 'tv-online-url', 'tv-online-open', 'tv-online-play',
+  'tv-online-win', 'tv-online-reload', 'tv-online-close', 'tv-online-status'];
 
 function makeEnv(mode, apiCalls) {
   var byId = {};
@@ -77,6 +78,14 @@ function makeEnv(mode, apiCalls) {
         var down = new Error('ТВ молчит');
         down.code = 'UPSTREAM_DOWN';
         return Promise.reject(down);
+      }
+      if (p.indexOf('/api/v1/browser/open') === 0) {
+        return Promise.resolve({
+          browserId: 'b_7',
+          windowMode: 'hidden',
+          extraction: { state: 'ready', quality: '2160p' },
+          extensions: [{ name: 'uBOL' }]
+        });
       }
       if (p.indexOf('/api/v1/tv/state') !== 0) { return Promise.resolve({ ok: true }); }
       if (mode === 'auth') {
@@ -276,7 +285,14 @@ function runPlaying() {
       check('статистика: экран приложения',
             env.byId['stat-screen'].textContent === 'home',
             env.byId['stat-screen'].textContent);
-      resolve();
+      env.byId['tv-online-url'].value = 'https://cinema.example.test/watch';
+      env.byId['tv-online-open'].onclick();
+      setTimeout(function () {
+        check('онлайн-источник: статус извлечения после открытия вкладки',
+              env.byId['tv-online-status'].textContent.indexOf('2160p') >= 0,
+              env.byId['tv-online-status'].textContent);
+        resolve();
+      }, 25);
     }, 80);
   });
 }

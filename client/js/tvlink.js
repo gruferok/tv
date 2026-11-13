@@ -141,6 +141,11 @@
             idx = i;
           }
         }
+      } else if (s.type === 'online') {
+        if (current && ((s.url && s.url === current.url) || (s.browserId && s.browserId === current.browserId))) {
+          idx = i;
+          break;
+        }
       } else if (s.id && s.id === (current && current.id)) {
         idx = i;
         break;
@@ -177,11 +182,18 @@
        plan содержит только поток, режим и дорожки. */
     var pos = ORC.player.position() || 0;
     var src = (ORC.player.source && ORC.player.source()) || {};
-    if (!src.type && !src.id && !src.hash) {
+    if (!src.type && !src.id && !src.hash && !src.url && !src.browserId) {
       ORC.ui.toast('Нечем перезапустить поток: откройте источник заново', 'warn');
       return false;
     }
-    var source = { type: src.type || 'file', id: src.id, hash: src.hash, fileId: src.fileId };
+    var source = {
+      type: src.type || 'file',
+      id: src.id,
+      hash: src.hash,
+      fileId: src.fileId,
+      url: src.url,
+      browserId: src.browserId
+    };
     ORC.player.start(source, { startPositionSec: pos, audioTrack: idx }).catch(function (err) {
       ORC.ui.toast(ORC.err(err) || 'Не удалось сменить дорожку', 'error');
     });

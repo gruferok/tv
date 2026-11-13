@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"orc/internal/api"
+	"orc/internal/browser"
 	"orc/internal/config"
 	"orc/internal/dns"
 	"orc/internal/execx"
@@ -152,6 +153,10 @@ func main() {
 	hlsProxy := hls.New(cfg, engineIface, registry, sup, lg, cfg.Resolve(filepath.Join("data", "cache", "hls")))
 	defer hlsProxy.StopAll()
 
+	// 7.1 Фоновый браузер для онлайн-источников (Sprint 9, ADR-12).
+	browserMgr := browser.NewManager(cfg, sup, lg, nil)
+	defer browserMgr.StopAll()
+
 	// 8. Канал «панель ↔ приложение» и ТВ как устройство (docs/12 §5).
 	// Оба необязательны: если tv.ip не заполнен, orc работает как раньше,
 	// а /api/v1/tv/remote/* честно отвечает 503 UPSTREAM_DOWN.
@@ -172,6 +177,7 @@ func main() {
 	netMgr := orcnet.NewManager(cfg, st, lg, nil)
 	netMgr.KillSwitch().SetCallbacks(func(action, reason string) {
 		lg.Warn("сработал внутренний kill-switch", "action", action, "reason", reason)
+		browserMgr.Suspend()
 		if action == orcnet.ActionStopServices {
 			hlsProxy.StopAll()
 		}
@@ -180,6 +186,7 @@ func main() {
 		}
 	}, func() {
 		lg.Info("внутренний kill-switch возвращён в штатный режим")
+		browserMgr.ResetAfterKillSwitch()
 		if st != nil && st.Net != nil {
 			_ = st.Net.Event(context.Background(), "killswitch_reset", "штатный режим восстановлен", "")
 		}
@@ -198,7 +205,7 @@ func main() {
 	srv := api.New(&api.Deps{
 		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Files: files,
 		Torrent: engineIface, Registry: registry, Resolver: resolver, HLS: hlsProxy,
-		Subs: subsMgr, Net: netMgr, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
+		Subs: subsMgr, Net: netMgr, Browser: browserMgr, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
 	})
 	if err := srv.Start(); err != nil {
 		lg.Error("не удалось поднять HTTP-серверы", "err", err.Error())
@@ -229,6 +236,7 @@ func main() {
 	srv.Shutdown(shutdownCtx)
 	finalizeSessions(shutdownCtx, registry.Drain(), hlsProxy, st, lg)
 	hlsProxy.StopAll()
+	browserMgr.StopAll()
 	sup.StopAll(3 * time.Second)
 	jobMgr.Stop()
 }

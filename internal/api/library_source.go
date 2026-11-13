@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"orc/internal/browser"
 	"orc/internal/fsmedia"
 	"orc/internal/store"
 	"orc/internal/torrent"
@@ -62,6 +63,46 @@ func (s *Server) registerTorrentSource(ctx context.Context, info torrent.Info, f
 		if s.d.Log != nil {
 			s.d.Log.Warn("не удалось записать источник раздачи в каталог",
 				"hash", info.Hash, "fileId", fileID, "err", err.Error())
+		}
+		return "", ""
+	}
+	return mediaID, sourceID
+}
+
+// registerOnlineSource сохраняет открытый онлайн-источник в каталоге, чтобы
+// история и «Продолжить просмотр» возобновляли страницу с нужной секунды (docs/12 §7).
+func (s *Server) registerOnlineSource(ctx context.Context, snap browser.TabSnapshot, cand browser.StreamCandidate) (mediaID, sourceID string) {
+	if s.d.Store == nil || strings.TrimSpace(snap.URL) == "" {
+		return "", ""
+	}
+	cleanURL := strings.TrimSpace(snap.URL)
+	title := strings.TrimSpace(snap.Title)
+	if title == "" {
+		title = cleanURL
+	}
+	key := "online|" + cleanURL
+	mediaID = fsmedia.HashID("m", key)
+	sourceID = fsmedia.HashID("o", key)
+
+	item := store.MediaItem{
+		ID:          mediaID,
+		Kind:        "movie",
+		Title:       title,
+		DurationSec: int(snap.DurationSec),
+	}
+	src := store.MediaSource{
+		ID:          sourceID,
+		MediaItemID: mediaID,
+		Type:        "online",
+		Path:        cleanURL,
+		Container:   cand.Kind,
+		Width:       cand.Width,
+		Height:      cand.Height,
+		BitrateKbps: cand.Bandwidth / 1000,
+	}
+	if err := s.d.Store.Media.UpsertBatch(ctx, []store.MediaItem{item}, []store.MediaSource{src}); err != nil {
+		if s.d.Log != nil {
+			s.d.Log.Warn("не удалось записать онлайн-источник в каталог", "url", cleanURL, "err", err.Error())
 		}
 		return "", ""
 	}
