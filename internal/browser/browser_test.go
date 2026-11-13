@@ -327,7 +327,7 @@ func TestExtensionsMV3AndMV2(t *testing.T) {
 	if len(valid) != 1 || valid[0].Name != "uBOL" {
 		t.Fatalf("ожидалось ровно 1 MV3-расширение, получено: %+v", valid)
 	}
-	if len(failed) != 1 || !strings.Contains(failed[0].Reason, "Manifest V3") {
+	if len(failed) != 1 || !strings.Contains(failed[0].Reason, "MV3") {
 		t.Fatalf("MV2-расширение должно отклоняться с явной причиной, получено: %+v", failed)
 	}
 
