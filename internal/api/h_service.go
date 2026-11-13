@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -89,11 +92,100 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Браузер и ffmpeg: явные состояния и причины деградации (P-30).
+	if s.browser != nil {
+		bs := s.browser.Health()
+		resp.Browser = bs.State
+		resp.BrowserError = bs.Reason
+	} else {
+		resp.Browser = "unknown"
+	}
+	resp.FFmpeg, resp.FFmpegError = probeFFmpegHealth(cfg)
+
+	services := map[string]HealthServiceDTO{
+		"torrserver": {State: resp.TorrServer, Reason: resp.TorrServerError},
+		"core":       {State: resp.Core, Reason: resp.CoreError},
+		"dns":        {State: resp.DNS, Reason: resp.DNSError},
+		"browser":    {State: resp.Browser, Reason: resp.BrowserError},
+		"ffmpeg":     {State: resp.FFmpeg, Reason: resp.FFmpegError},
+	}
+	if s.browser != nil {
+		bs := s.browser.Health()
+		svc := services["browser"]
+		if bs.Restarts > 0 {
+			svc.Restarts = bs.Restarts
+		}
+		if !bs.LastRestartAt.IsZero() {
+			svc.LastRestartAt = bs.LastRestartAt.UTC().Format(time.RFC3339)
+		}
+		services["browser"] = svc
+	}
+	if s.d.Watchdog != nil {
+		for name, ws := range s.d.Watchdog.Snapshot() {
+			svc := services[name]
+			if svc.State == "" {
+				svc.State = ws.State
+			}
+			if ws.State == "degraded" && svc.State == "ok" {
+				svc.State = "degraded"
+			}
+			if svc.Reason == "" && ws.Reason != "" {
+				svc.Reason = ws.Reason
+			}
+			if ws.Restarts > svc.Restarts {
+				svc.Restarts = ws.Restarts
+			}
+			if !ws.LastRestartAt.IsZero() {
+				svc.LastRestartAt = ws.LastRestartAt.UTC().Format(time.RFC3339)
+			}
+			services[name] = svc
+		}
+	}
+	resp.Services = services
+
+	if resp.TorrServer == "degraded" || resp.Core == "degraded" || resp.DNS == "degraded" {
+		resp.ORC = "degraded"
+	}
+
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	resp.Memory = &HealthMemoryDTO{
+		AllocBytes: mem.Alloc,
+		SysBytes:   mem.Sys,
+		Soak30m:    "runtime",
+		Note:       "30-минутный прогон без роста памяти выполняется на физическом стенде (runtime)",
+	}
+
 	status := http.StatusOK
 	if resp.TorrServer == "down" {
 		status = http.StatusServiceUnavailable
 	}
 	writeJSON(w, status, resp)
+}
+
+func probeFFmpegHealth(cfg *config.Config) (string, string) {
+	if cfg == nil {
+		return "unknown", ""
+	}
+	configured := strings.TrimSpace(cfg.FFmpeg.Path)
+	if configured != "" {
+		resolved := cfg.Resolve(configured)
+		if st, err := os.Stat(resolved); err == nil && !st.IsDir() {
+			return "ok", ""
+		}
+		if _, err := exec.LookPath(configured); err == nil {
+			return "ok", ""
+		}
+		if _, err := exec.LookPath(filepath.Base(configured)); err == nil {
+			return "ok", ""
+		}
+	}
+	for _, cand := range []string{"ffmpeg", "ffmpeg.exe"} {
+		if _, err := exec.LookPath(cand); err == nil {
+			return "ok", ""
+		}
+	}
+	return "degraded", "исполняемый файл ffmpeg не найден — доступен только режим direct без транскода"
 }
 
 // handleTVProfile — GET /api/v1/tv-profile.

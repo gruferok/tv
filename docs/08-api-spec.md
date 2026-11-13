@@ -80,14 +80,23 @@ Authorization: Bearer <token>
 
 ### `GET /api/v1/health` — без токена
 ```json
-{ "orc":"ok", "torrserver":"ok", "core":"ok", "dns":"ok", "version":"1.0.0",
+{ "orc":"ok", "torrserver":"ok", "core":"ok", "dns":"ok", "browser":"ok", "ffmpeg":"ok", "version":"1.0.0",
+  "services": {
+    "torrserver": {"state":"ok"},
+    "core":       {"state":"ok"},
+    "dns":        {"state":"ok"},
+    "browser":    {"state":"degraded", "reason":"исполняемый файл Chrome/Edge не найден — онлайн-источники недоступны", "restarts":1},
+    "ffmpeg":     {"state":"ok"}
+  },
+  "memory": { "allocBytes": 18432000, "sysBytes": 35651584, "soak30m": "runtime" },
   "net": { "link_mbps": 94, "forwarding": "enabled", "lan_if": "Ethernet" },
   "uptime_sec": 12834 }
 ```
-Значения `"ok" | "degraded" | "down"`. Клиент показывает красный/жёлтый/зелёный индикатор на экране «Настройки → Диагностика».
+Значения `"ok" | "degraded" | "down" | "disabled" | "unknown"`. Клиент показывает красный/жёлтый/зелёный индикатор на экране «Настройки → Диагностика».
 * `down` — TorrServer не отвечает на своём порту (`ErrNotRunning`), HTTP-код ответа **503**;
-* `degraded` — мотор ответил ошибкой (таймаут, 5xx), orc при этом работает, код **200**;
-* текст ошибки — в `torrserverError` (без секретов), чтобы «Диагностика» объясняла причину;
+* `degraded` — служба ответила ошибкой или недоступен бинарник (`ffmpeg`/`browser`), orc продолжает работу, код **200**, а точная причина передаётся в `services[name].reason` и профильных полях `*Error` (без секретов);
+* фоновый `Watchdog` (`internal/jobs/watchdog.go`, `internal/browser/launch.go`) перезапускает упавшие управляемые службы с экспоненциальным backoff и публикует счётчик `restarts` / `lastRestartAt` в `services`;
+* `memory.soak30m` возвращает `"runtime"` — отсутствие роста памяти за 30 минут подтверждается на физическом стенде;
 * при `auth.allowLanOnly=true` запрос из внешней сети получает **401 `AUTH_FAILED`** — health не является публичным пробником.
 
 ### `GET /api/v1/tv-profile`

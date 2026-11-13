@@ -44,16 +44,40 @@ func (s *supervisorStarter) Start(ctx context.Context, cmd execx.Cmd) (ProcessHa
 	return s.sup.Start(ctx, cmd)
 }
 
-// WatchdogBackoff вычисляет задержку перезапуска упавшего браузера: 1 → 2 → 4 → 8 → 16 → 20 с (docs/14 P-10).
+// WatchdogBackoff вычисляет задержку перезапуска упавшего браузера: 1 → 2 → 4 → 8 → 16 → 20 с (docs/14 P-10, P-30).
 func WatchdogBackoff(attempt int) time.Duration {
+	return BackoffWithCap(attempt, time.Second, 20*time.Second)
+}
+
+// BackoffWithCap вычисляет экспоненциальную паузу base × 2^attempt с потолком capDelay.
+func BackoffWithCap(attempt int, base, capDelay time.Duration) time.Duration {
+	if base <= 0 {
+		base = time.Second
+	}
+	if capDelay < base {
+		capDelay = base
+	}
 	if attempt <= 0 {
-		return time.Second
+		return base
 	}
-	sec := 1 << attempt
-	if sec > 20 || sec <= 0 {
-		sec = 20
+	if attempt > 16 {
+		return capDelay
 	}
-	return time.Duration(sec) * time.Second
+	d := base << attempt
+	if d <= 0 || d > capDelay {
+		return capDelay
+	}
+	return d
+}
+
+// HealthSnapshot описывает состояние фонового браузера для GET /api/v1/health (P-30).
+type HealthSnapshot struct {
+	State         string    `json:"state"` // ok | degraded | down
+	Reason        string    `json:"reason,omitempty"`
+	Running       bool      `json:"running"`
+	Tabs          int       `json:"tabs"`
+	Restarts      int       `json:"restarts"`
+	LastRestartAt time.Time `json:"lastRestartAt,omitempty"`
 }
 
 // FindBinary находит исполняемый файл Chrome/Edge на диске или в PATH.

@@ -1,302 +1,152 @@
 {
- "started_at": "2026-10-25 23:51:09",
+ "started_at": "2026-11-13 19:21:34",
  "repo": "/home/user/tv",
  "counts": {
   "blocker": 0,
-  "major": 24,
-  "minor": 0,
-  "info": 9
+  "major": 0,
+  "minor": 12,
+  "info": 5
  },
  "findings": [
   {
-   "severity": "major",
-   "path": "",
+   "severity": "minor",
+   "path": "internal/api/health_test.go",
+   "line": 46,
+   "title": "Хардкод адреса ПК",
+   "detail": "rec := getHealth(srv, \"192.168.1.10:5000\")",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/health_test.go",
+   "line": 58,
+   "title": "Хардкод адреса ПК",
+   "detail": "rec := getHealth(srv, \"192.168.1.10:5000\")",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/health_test.go",
+   "line": 78,
+   "title": "Хардкод адреса ПК",
+   "detail": "rec = getHealth(srv, \"192.168.1.10:5000\")",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/token_rotate_test.go",
+   "line": 40,
+   "title": "Хардкод адреса ПК",
+   "detail": "check.RemoteAddr = \"192.168.1.10:5000\"",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/token_rotate_test.go",
+   "line": 86,
+   "title": "Хардкод адреса ПК",
+   "detail": "req.RemoteAddr = \"192.168.1.10:5000\"",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/token_rotate_test.go",
+   "line": 126,
+   "title": "Хардкод адреса ПК",
+   "detail": "req.RemoteAddr = \"192.168.1.10:5000\"",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/tv_commands_test.go",
+   "line": 28,
+   "title": "Хардкод адреса ПК",
+   "detail": "req.RemoteAddr = \"192.168.1.10:5000\"",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/api/tv_remote_test.go",
+   "line": 29,
+   "title": "Хардкод адреса ПК",
+   "detail": "req.RemoteAddr = \"192.168.1.10:5000\"",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/log/log_test.go",
+   "line": 112,
+   "title": "Неканонический адрес",
+   "detail": "192.168.1.5: канон — 192.168.1.0/24, 192.168.1.1, 192.168.1.10, 192.168.1.60.",
+   "recommendation": "Использовать канон или имя параметра (адрес ПК передаётся клиентом).",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "internal/tvctl/tvctl_test.go",
+   "line": 96,
+   "title": "Хардкод адреса ПК",
+   "detail": "{\"  http://192.168.1.10:8000/  \", \"http://192.168.1.10:8000/\"},",
+   "recommendation": "Ссылки на потоки собираются из адреса запроса (hostOf) — иначе ТВ по Wi-Fi не подключится.",
+   "confidence": "high",
+   "agent": "C09-ports"
+  },
+  {
+   "severity": "minor",
+   "path": "verification/gates/toolchain-shim",
    "line": 0,
-   "title": "Агент упал при проверке",
-   "detail": "Traceback (most recent call last):\n  File \"/home/user/tv/tools/code-review/lib.py\", line 265, in main\n    findings = run(root) or []\n               ^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/agents/c02_goparse.py\", line 21, in run\n    root_node = parse_go(text)\n                ^^^^^^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/lib.py\", line 97, in parse_go\n    return go_parser().parse(source.encode(\"utf-8\")).root_node\n           ^^^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/lib.py\", line 88, in go_parser\n    from tree_sitter import Language, Parser  # импорт внутри функции: агент без дерева должен работать\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nModuleNotFoundError: No module named 'tree_sitter'\n\nNo module named 'tree_sitter'",
-   "recommendation": "",
+   "title": "Go-файлы вне заявленной структуры",
+   "detail": "Каталог verification/gates/toolchain-shim не описан в docs/06 §2.",
+   "recommendation": "Перенести в internal/<пакет> или описать в спеке.",
+   "confidence": "high",
+   "agent": "C01-structure"
+  },
+  {
+   "severity": "minor",
+   "path": "verification/gates/toolchain-shim/sqlite.go",
+   "line": 1,
+   "title": "Имя пакета не совпадает с каталогом",
+   "detail": "package sqlite в каталоге toolchain-shim: читателю тяжело ориентироваться.",
+   "recommendation": "Привести к имени каталога.",
    "confidence": "high",
    "agent": "C02-goparse"
   },
   {
-   "severity": "major",
-   "path": "",
+   "severity": "info",
+   "path": "client/js/",
    "line": 0,
-   "title": "Агент упал при проверке",
-   "detail": "Traceback (most recent call last):\n  File \"/home/user/tv/tools/code-review/lib.py\", line 265, in main\n    findings = run(root) or []\n               ^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/agents/c03_symbols.py\", line 76, in run\n    pkgs = collect_packages(root)\n           ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/agents/c03_symbols.py\", line 37, in collect_packages\n    for name, kind in go_declarations(text).items():\n                      ^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/lib.py\", line 140, in go_declarations\n    root = parse_go(source)\n           ^^^^^^^^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/lib.py\", line 97, in parse_go\n    return go_parser().parse(source.encode(\"utf-8\")).root_node\n           ^^^^^^^^^^^\n  File \"/home/user/tv/tools/code-review/lib.py\", line 88, in go_parser\n    from tree_sitter import Language, Parser  # импорт внутри функции: агент без дерева должен работать\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nModuleNotFoundError: No module named 'tree_sitter'\n\nNo module named 'tree_sitter'",
-   "recommendation": "",
-   "confidence": "high",
-   "agent": "C03-symbols"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/api.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/app.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/boot-guard.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/focus.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/keys.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/net.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/player.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/store.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/subs.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/theme.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/tvlink.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/ui.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/card.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/catalog.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/downloads.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/files.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/home.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/player.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/search.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/views/settings.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/js/vkbd.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
-   "confidence": "high",
-   "agent": "C15-client-api"
-  },
-  {
-   "severity": "major",
-   "path": "client/loader.js",
-   "line": 0,
-   "title": "JS не разобран для проверки API клиента",
-   "detail": "нет esprima",
-   "recommendation": "Проверить синтаксис (ES5) — см. агент C07.",
+   "title": "Много неиспользуемых методов ORC.api",
+   "detail": "Не вызываются: TIMEOUTS, abortAll, baseUrl, config, configPut, del, favorites, history, job, netConnections, netRules, netRulesPresets",
+   "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
    "confidence": "high",
    "agent": "C15-client-api"
   },
   {
    "severity": "info",
-   "path": "internal/api/server.go",
-   "line": 106,
-   "title": "Часть эндпоинтов — заглушки 501",
-   "detail": "Заглушки: GET /api/v1/catalog/{kind}, GET /api/v1/search, GET /api/v1/net/status, GET /api/v1/net/rules, PUT /api/v1/net/rules, GET /api/v1/net/rules/presets, POST /api/v1/net/check, GET /api/v1/net/whoami, GET /api/v1/net/connections, POST /api/v1/net/forwarding, POST /api/v1/browser/open, GET /api/v1/browser/{id}, DELETE /api/v1/browser/{id}, POST /api/v1/browser/{id}/input, POST /api/v1/browser/{id}/wind",
-   "recommendation": "Хранить список в docs/08 (раздел «статус реализации»), чтобы клиент знал, чего ждать.",
-   "confidence": "high",
-   "agent": "C04-routes"
-  },
-  {
-   "severity": "info",
-   "path": "internal/catalog",
+   "path": "client/js/",
    "line": 0,
-   "title": "Пакет заявлен, но ещё не реализован",
-   "detail": "internal/catalog описан в docs/06 §2; по плану — Sprint 4.",
-   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
+   "title": "Много неиспользуемых методов ORC.player",
+   "detail": "Не вызываются: AVPLAY_ERRORS, HEARTBEAT_MS, close, ensureOutputElement, humanError, setBuffered, setDroppedFrames",
+   "recommendation": "Проверить, не осталось ли мёртвого кода после рефакторинга.",
    "confidence": "high",
-   "agent": "C01-structure"
-  },
-  {
-   "severity": "info",
-   "path": "internal/corectl",
-   "line": 0,
-   "title": "Пакет заявлен, но ещё не реализован",
-   "detail": "internal/corectl описан в docs/06 §2; по плану — Sprint 6.",
-   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
-   "confidence": "high",
-   "agent": "C01-structure"
-  },
-  {
-   "severity": "info",
-   "path": "internal/dnssrv",
-   "line": 0,
-   "title": "Пакет заявлен, но ещё не реализован",
-   "detail": "internal/dnssrv описан в docs/06 §2; по плану — Sprint 6.",
-   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
-   "confidence": "high",
-   "agent": "C01-structure"
-  },
-  {
-   "severity": "info",
-   "path": "internal/netwatch",
-   "line": 0,
-   "title": "Пакет заявлен, но ещё не реализован",
-   "detail": "internal/netwatch описан в docs/06 §2; по плану — Sprint 6.",
-   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
-   "confidence": "high",
-   "agent": "C01-structure"
+   "agent": "C15-client-api"
   },
   {
    "severity": "info",
@@ -314,16 +164,6 @@
    "line": 0,
    "title": "Пакет заявлен, но ещё не реализован",
    "detail": "internal/search описан в docs/06 §2; по плану — Sprint 4.",
-   "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
-   "confidence": "high",
-   "agent": "C01-structure"
-  },
-  {
-   "severity": "info",
-   "path": "internal/subtitles",
-   "line": 0,
-   "title": "Пакет заявлен, но ещё не реализован",
-   "detail": "internal/subtitles описан в docs/06 §2; по плану — Sprint 2.",
    "recommendation": "Оставить как есть, пока спринт не начат (это осознанный пробел).",
    "confidence": "high",
    "agent": "C01-structure"

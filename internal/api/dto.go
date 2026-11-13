@@ -10,20 +10,44 @@ import (
 	"orc/internal/tvlink"
 )
 
+// HealthServiceDTO описывает здоровье одной службы и число её перезапусков под надзором Watchdog (P-30).
+type HealthServiceDTO struct {
+	State         string `json:"state"` // ok | degraded | down | disabled | unknown
+	Reason        string `json:"reason,omitempty"`
+	Restarts      int    `json:"restarts,omitempty"`
+	LastRestartAt string `json:"lastRestartAt,omitempty"`
+}
+
+// HealthMemoryDTO сообщает текущее потребление памяти процесса orc;
+// оценка утечек за 30 мин помечается как "runtime" (проверяется на физическом стенде, P-30).
+type HealthMemoryDTO struct {
+	AllocBytes uint64 `json:"allocBytes"`
+	SysBytes   uint64 `json:"sysBytes"`
+	Soak30m    string `json:"soak30m"` // runtime
+	Note       string `json:"note,omitempty"`
+}
+
 // HealthResponse — GET /api/v1/health (docs/08 §2). Без токена.
 type HealthResponse struct {
 	ORC        string `json:"orc"`
 	TorrServer string `json:"torrserver"`
 	// TorrServerError — текст последней ошибки мотора (без секретов: клиент
 	// показывает его на экране «Диагностика»).
-	TorrServerError string                   `json:"torrserverError,omitempty"`
-	Core            string                   `json:"core"`
-	DNS             string                   `json:"dns"`
-	DNSError        string                   `json:"dnsError,omitempty"`
-	Version         string                   `json:"version"`
-	Net             HealthNet                `json:"net"`
-	KillSwitch      *orcnet.KillSwitchStatus `json:"killSwitch,omitempty"`
-	UptimeSec       int64                    `json:"uptime_sec"`
+	TorrServerError string                      `json:"torrserverError,omitempty"`
+	Core            string                      `json:"core"`
+	CoreError       string                      `json:"coreError,omitempty"`
+	DNS             string                      `json:"dns"`
+	DNSError        string                      `json:"dnsError,omitempty"`
+	Browser         string                      `json:"browser,omitempty"`
+	BrowserError    string                      `json:"browserError,omitempty"`
+	FFmpeg          string                      `json:"ffmpeg,omitempty"`
+	FFmpegError     string                      `json:"ffmpegError,omitempty"`
+	Services        map[string]HealthServiceDTO `json:"services,omitempty"`
+	Memory          *HealthMemoryDTO            `json:"memory,omitempty"`
+	Version         string                      `json:"version"`
+	Net             HealthNet                   `json:"net"`
+	KillSwitch      *orcnet.KillSwitchStatus    `json:"killSwitch,omitempty"`
+	UptimeSec       int64                       `json:"uptime_sec"`
 }
 
 // HealthNet — сетевая часть health: связь и режим шлюза.

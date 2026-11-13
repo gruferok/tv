@@ -146,17 +146,20 @@ type Manager struct {
 
 	seq atomic.Int64
 
-	mu         sync.Mutex
-	proc       ProcessHandle
-	cdp        *CDPClient
-	sniffer    *Sniffer
-	snifferSig string
-	tabs       map[string]*tabEntry
-	extReport  ReloadReport
-	lastActive time.Time
-	stopped    bool
-	stopCh     chan struct{}
-	stopOnce   sync.Once
+	mu            sync.Mutex
+	proc          ProcessHandle
+	cdp           *CDPClient
+	sniffer       *Sniffer
+	snifferSig    string
+	tabs          map[string]*tabEntry
+	extReport     ReloadReport
+	lastActive    time.Time
+	restarts      int
+	lastRestartAt time.Time
+	lastCrashErr  string
+	stopped       bool
+	stopCh        chan struct{}
+	stopOnce      sync.Once
 }
 
 // NewManager создаёт менеджер фонового браузера.
@@ -1104,4 +1107,120 @@ func (m *Manager) ResetAfterKillSwitch() {
 	m.stopped = false
 	m.lastActive = m.now()
 	m.mu.Unlock()
+}
+
+// Health возвращает текущее состояние фонового браузера и причины деградации для /api/v1/health (P-30).
+func (m *Manager) Health() HealthSnapshot {
+	if m == nil {
+		return HealthSnapshot{State: "unknown", Reason: "менеджер браузера не инициализирован"}
+	}
+	cfg := m.cfgSnapshot()
+
+	m.mu.Lock()
+	stopped := m.stopped
+	tabsCount := len(m.tabs)
+	proc := m.proc
+	cdp := m.cdp
+	failedExts := len(m.extReport.Failed)
+	restarts := m.restarts
+	lastRestart := m.lastRestartAt
+	crashErr := m.lastCrashErr
+	m.mu.Unlock()
+
+	snap := HealthSnapshot{
+		State:         "ok",
+		Tabs:          tabsCount,
+		Restarts:      restarts,
+		LastRestartAt: lastRestart,
+	}
+	if stopped {
+		snap.State = "degraded"
+		snap.Reason = "фоновый браузер остановлен внутренним kill-switch"
+		return snap
+	}
+	if proc != nil {
+		if !proc.Running() {
+			snap.State = "degraded"
+			if crashErr != "" {
+				snap.Reason = "процесс Chrome завершился: " + crashErr
+			} else if err := proc.ExitErr(); err != nil {
+				snap.Reason = "процесс Chrome завершился: " + err.Error()
+			} else {
+				snap.Reason = "процесс Chrome не запущен при активном дескрипторе"
+			}
+			return snap
+		}
+		snap.Running = true
+	} else if cdp != nil {
+		snap.Running = true
+	}
+	if crashErr != "" && !snap.Running {
+		snap.State = "degraded"
+		snap.Reason = crashErr
+		return snap
+	}
+	if failedExts > 0 {
+		snap.State = "degraded"
+		snap.Reason = fmt.Sprintf("не загружено расширений MV3: %d", failedExts)
+		return snap
+	}
+	if !snap.Running && m.findBin != nil {
+		if _, err := m.findBin(cfg.Browser.Binary); err != nil {
+			snap.State = "degraded"
+			snap.Reason = "исполняемый файл Chrome/Edge не найден — онлайн-источники недоступны"
+			return snap
+		}
+	}
+	return snap
+}
+
+// WatchdogCheck проверяет живость браузера при наличии открытых вкладок (для jobs.Watchdog).
+func (m *Manager) WatchdogCheck(_ context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped || len(m.tabs) == 0 {
+		return nil
+	}
+	if m.proc != nil && !m.proc.Running() {
+		if err := m.proc.ExitErr(); err != nil {
+			return fmt.Errorf("фоновый Chrome упал: %w", err)
+		}
+		return fmt.Errorf("фоновый Chrome завершился при %d активных вкладках", len(m.tabs))
+	}
+	return nil
+}
+
+// WatchdogRestart перезапускает фоновый Chrome после аварийного завершения.
+func (m *Manager) WatchdogRestart(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	cfg := m.cfgSnapshot()
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return nil
+	}
+	oldCDP := m.cdp
+	m.cdp = nil
+	m.proc = nil
+	m.mu.Unlock()
+	if oldCDP != nil {
+		_ = oldCDP.Close()
+	}
+
+	_, _, err := m.ensureBrowser(ctx, cfg)
+	m.mu.Lock()
+	if err != nil {
+		m.lastCrashErr = err.Error()
+	} else {
+		m.restarts++
+		m.lastRestartAt = m.now()
+		m.lastCrashErr = ""
+	}
+	m.mu.Unlock()
+	return err
 }

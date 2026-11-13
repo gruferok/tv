@@ -45,6 +45,7 @@ type Deps struct {
 	Store    *store.Store
 	Log      *log.Logger
 	Jobs     *jobs.Manager
+	Watchdog *jobs.Watchdog
 	Files    *fsmedia.Server
 	Torrent  torrent.Engine
 	Registry *playback.Registry

@@ -205,9 +205,41 @@ func main() {
 	}
 	defer dnsSrv.Stop()
 
+	// 8.2 Watchdog дочерних служб с экспоненциальным backoff (Sprint 11, P-30).
+	watchdog := jobs.NewWatchdog(lg, 15*time.Second, time.Second, 30*time.Second)
+	if engineIface != nil {
+		watchdog.Register(jobs.WatchTarget{
+			Name:  "torrserver",
+			Check: engineIface.Health,
+		})
+	}
+	watchdog.Register(jobs.WatchTarget{
+		Name:    "browser",
+		Check:   browserMgr.WatchdogCheck,
+		Restart: browserMgr.WatchdogRestart,
+	})
+	if cfg.DNS.Enabled {
+		watchdog.Register(jobs.WatchTarget{
+			Name: "dns",
+			Check: func(context.Context) error {
+				snap := dnsSrv.StatusSnapshot()
+				if snap.State != "ok" && snap.LastError != "" {
+					return errors.New(snap.LastError)
+				}
+				return nil
+			},
+			Restart: func(rctx context.Context) error {
+				dnsSrv.Stop()
+				return dnsSrv.Start(rctx)
+			},
+		})
+	}
+	watchdog.Start(ctx)
+	defer watchdog.Stop()
+
 	// 9. HTTP.
 	srv := api.New(&api.Deps{
-		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Files: files,
+		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Watchdog: watchdog, Files: files,
 		Torrent: engineIface, Registry: registry, Resolver: resolver, HLS: hlsProxy,
 		Subs: subsMgr, Net: netMgr, Browser: browserMgr, Catalog: catSvc, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
 	})

@@ -28,11 +28,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Пакеты, собирающиеся БЕЗ modernc.org/sqlite (по заданию).
 GO_OK_PKGS = (
-    "config", "execx", "log", "torrent", "tvctl", "tvlink", "version", "wsx",
+    "browser", "config", "execx", "log", "subtitles",
+    "torrent", "tvctl", "tvlink", "version", "wsx",
 )
 # Пакеты, требующие modernc.org/sqlite: проверка невозможна при GOPROXY=off.
 GO_SQLITE_PKGS = (
-    "cmd/orc", "api", "fsmedia", "hls", "jobs", "playback", "store",
+    "cmd/orc", "api", "catalog", "dns", "fsmedia",
+    "hls", "jobs", "net", "playback", "store",
 )
 
 results = []       # (name, "PASS"|"FAIL"|"SKIPPED", detail)

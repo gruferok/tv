@@ -1,5 +1,5 @@
 {
- "started_at": "2026-10-26 00:17:59",
+ "started_at": "2026-11-13 19:21:30",
  "repo": "/home/user/tv",
  "agents": [
   "A01-structure",
@@ -18,16 +18,36 @@
  "counts": {
   "blocker": 0,
   "major": 0,
-  "minor": 0,
+  "minor": 2,
   "info": 2
  },
  "findings": [
+  {
+   "severity": "minor",
+   "doc": "docs/",
+   "line": 0,
+   "title": "Неизвестный порт 5000 в документации",
+   "detail": "docs/specs/code-review-report.md:33; docs/specs/code-review-report.md:39; docs/specs/code-review-report.md:42",
+   "recommendation": "Добавить в карту портов (docs/05 §2) или устранить.",
+   "confidence": "high",
+   "agent": "A03-network-facts"
+  },
+  {
+   "severity": "minor",
+   "doc": "docs/specs/code-review-report.md",
+   "line": 54,
+   "title": "Неканонический адрес 192.168.1.5",
+   "detail": "- 192.168.1.5: канон — 192.168.1.0/24, 192.168.1.1, 192.168.1.10, 192.168.1.60.",
+   "recommendation": "Свести к единой адресации (ПК .10, ТВ .60, роутер .1) либо явно пометить как пример.",
+   "confidence": "high",
+   "agent": "A03-network-facts"
+  },
   {
    "severity": "info",
    "doc": "docs/",
    "line": 0,
    "title": "Разъезжаются пути развёртывания",
-   "detail": "Встречаются: ['C:\\\\Users\\\\Miia\\\\Videos', 'C:\\\\orc\\\\logs\\\\orc-', 'C:\\\\orc\\\\orc', 'C:\\\\tv', 'C:\\\\tv\\\\bin', 'C:\\\\tv\\\\bin\\\\orc', 'C:\\\\tv\\\\bin\\\\torrserver', 'C:\\\\tv\\\\client', 'C:\\\\tv\\\\config', 'C:\\\\tv\\\\config\\\\bin\\\\ffmpeg', 'C:\\\\tv\\\\config\\\\data\\\\library', 'C:\\\\tv\\\\config\\\\logs', 'C:\\\\tv\\\\config\\\\orc', 'C:\\\\tv\\\\data', 'C:\\\\tv\\\\logs', 'C:\\\\tv\\\\logs\\\\orc-', 'C:\\\\tv\\\\tools', 'D:\\\\Backups\\\\tv-', 'D:\\\\Movies', 'D:\\\\Series', 'D:\\\\\\\\Movies', 'D:\\\\\\\\Movies\\\\\\\\Dune', 'D:\\\\\\\\Movies\\\\\\\\old', 'D:\\\\\\\\Movies\\\\\\\\Дюна', 'D:\\\\\\\\Series'].",
+   "detail": "Встречаются: ['C:\\\\Users\\\\Miia\\\\Videos', 'C:\\\\orc\\\\logs\\\\orc-', 'C:\\\\orc\\\\orc', 'C:\\\\tv', 'C:\\\\tv\\\\bin', 'C:\\\\tv\\\\bin\\\\orc', 'C:\\\\tv\\\\bin\\\\torrserver', 'C:\\\\tv\\\\client', 'C:\\\\tv\\\\config', 'C:\\\\tv\\\\config\\\\bin\\\\ffmpeg', 'C:\\\\tv\\\\config\\\\data\\\\library', 'C:\\\\tv\\\\config\\\\logs', 'C:\\\\tv\\\\config\\\\orc', 'C:\\\\tv\\\\data', 'C:\\\\tv\\\\data\\\\library', 'C:\\\\tv\\\\logs', 'C:\\\\tv\\\\logs\\\\orc-', 'C:\\\\tv\\\\tools', 'D:\\\\Backups', 'D:\\\\Backups\\\\tv-', 'D:\\\\Movies', 'D:\\\\Movies\\\\Private', 'D:\\\\Series', 'D:\\\\\\\\Movies', 'D:\\\\\\\\Movies\\\\\\\\Dune', 'D:\\\\\\\\Movies\\\\\\\\old', 'D:\\\\\\\\Movies\\\\\\\\Дюна', 'D:\\\\\\\\Series'].",
    "recommendation": "Зафиксировать корень установки (C:\\tv) и папки данных отдельно.",
    "confidence": "high",
    "agent": "A09-ops"
