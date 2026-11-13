@@ -427,6 +427,7 @@ func (s *Server) maskedConfig() ConfigResponse {
 		Delivery: cfg.Delivery,
 		Files:    cfg.Files,
 		Catalog: maskedCatalog{
+			Provider: cfg.Catalog.Provider, BaseURL: cfg.Catalog.BaseURL,
 			Language: cfg.Catalog.Language, PosterWidth: cfg.Catalog.PosterWidth,
 			CacheDir: cfg.Catalog.CacheDir, HasTMDBKey: cfg.Catalog.TMDBKey != "",
 		},

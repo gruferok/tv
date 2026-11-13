@@ -20,7 +20,7 @@ DECLARED_PACKAGES = [
 
 # Пакеты, которые по плану (docs/03, спринты) появляются позже: их отсутствие — не дефект.
 PLANNED_LATER = {
-    "internal/catalog": "Sprint 4", "internal/search": "Sprint 4", "internal/scan": "Sprint 4",
+    "internal/search": "Sprint 4", "internal/scan": "Sprint 4",
     "internal/tvlink": "Sprint 8", "internal/tvctl": "Sprint 8",
     "internal/wsx": "Sprint 8",
 }

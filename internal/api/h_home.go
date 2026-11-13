@@ -327,7 +327,11 @@ func (s *Server) homeOnline(ctx context.Context, limit int) []HomeItem {
 
 // homeStatus собирает причины пустоты.
 func (s *Server) homeStatus(ctx context.Context) HomeStatus {
-	st := HomeStatus{TorrServer: s.torrentState(ctx), FileRoots: []string{}}
+	st := HomeStatus{
+		TorrServer: s.torrentState(ctx),
+		FileRoots:  []string{},
+		Catalog:    s.catalog != nil && s.catalog.ProviderEnabled(),
+	}
 	if s.d.Files != nil {
 		if roots := s.d.Files.Roots(); len(roots) > 0 {
 			st.FileRoots = roots

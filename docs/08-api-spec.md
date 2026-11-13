@@ -140,26 +140,28 @@ Authorization: Bearer <token>
 `media` — карточка каталога (Sprint 4). `status.hints` — готовые фразы для экрана ТВ: причины пустоты считает сервер, чтобы в морде и в приложении не было двух разных списков.
 
 ### `GET /api/v1/catalog/movie|tv?page=1&genre=…`
-Список карточек (пагинация по 20): `{id,title,year,poster,rating,overviewShort}`.
+Белый список разделов: `movie` и `tv` (любой иной раздел возвращает `400 BAD_REQUEST`). Отдаёт объект `{ "kind": "movie", "page": 1, "items": [ {id,kind,title,year,poster,rating,overviewShort,inLibrary} ], "degraded": false, "warning": "…" }` (пагинация по 20 карточек, настраивается через `?limit=1..50`). Локальная библиотека SQLite объединяется с внешним провайдером (`config.catalog.provider`, `baseUrl`, `tmdbKey`), а постеры кэшируются в `config.catalog.cacheDir` и раздаются через `/api/v1/art/{name}`. При отсутствии ключа или отказе провайдера маршрут не падает, а возвращает локальные карточки и файлы с `degraded: true`.
 
 ### `GET /api/v1/catalog/{id}`
-Детали + источники + сезоны:
+Детали карточки (`m_…`, `tmdb_…`, `src_…`), локальные файлы, раздачи TorrServer, позиция просмотра и сезоны:
 ```json
-{ "id":"m_101","kind":"movie","title":"Дюна","year":2021,"overview":"…","poster":"…","backdrop":"…",
-  "runtimeSec":9300,"rating":8.0,
+{ "id":"m_101","kind":"movie","title":"Дюна","year":2021,"overview":"…","poster":"p_a1b2c3d4.jpg","backdrop":"…",
+  "runtimeSec":9300,"rating":8.0,"positionSec":1800,"durationSec":9300,"progress":0.19,
   "sources":[
-    {"type":"file","id":"f_55","path":"D:\\Movies\\Dune.2021.mkv","size":48234127360,"vcodec":"hevc","acodec":"eac3","hdr":"hdr10","bitrateMbps":62},
+    {"type":"file","id":"f_55","path":"D:\\Movies\\Dune.2021.mkv","size":48234127360,"vcodec":"hevc","acodec":"eac3","hdr":"hdr10","bitrateMbps":62,"positionSec":1800},
     {"type":"torrent","hash":"9f8a…","title":"Dune.2021.2160p.WEB-DL","seeds":34,"fileId":2,"size":19327352832,"vcodec":"hevc","acodec":"eac3","bitrateMbps":24}
   ] }
 ```
 Для сериалов: `"seasons":[{"n":1,"episodes":[{"n":3,"title":"…","sources":[…]}]}]`.
 
-### `GET /api/v1/search?q=dune&scope=all|tmdb|torrents|files&page=1`
+### `GET /api/v1/search?q=dune&scope=all|tmdb|tv|torrents|files&page=1`
 ```json
-{ "tmdb":[ … ], "torrents":[ {"hash":…,"title":"…","size":…,"seeds":34,"quality":"2160p WEB-DL","audio":["eac3","aac"]} ],
-  "files":[ {"id":"f_55","name":"Dune.2021.mkv","path":"D:\\Movies","size":…} ] }
+{ "q":"dune", "scope":"all", "page":1,
+  "tmdb":[ {"id":"m_101","kind":"movie","title":"Дюна","year":2021,"poster":"p_a1b2c3d4.jpg","rating":8.0,"inLibrary":true} ],
+  "torrents":[ {"hash":"9f8a…","title":"Dune.2021.2160p.WEB-DL","magnet":"magnet:?xt=…","size":19327352832,"seeds":34,"quality":"2160p","audio":["eac3","aac"],"inLibrary":true} ],
+  "files":[ {"id":"f_55","name":"Dune.2021.mkv","path":"D:\\Movies","size":48234127360} ] }
 ```
-`torrents` берутся из Jackett/Prowlarr (Torznab) и/или TorrServer-поиска; поля `seeds/quality` — лучшие усилия, могут быть `null`.
+Области `scope` проверяются по белому списку (`all`, `tmdb`, `movie`, `tv`, `torrents`, `files`; иначе `400 BAD_REQUEST`). `tmdb` совмещает локальную библиотеку (регистронезависимо, включая кириллицу) с внешним провайдером; `torrents` объединяет активные раздачи TorrServer и Torznab-индексеры (`config.search.torznab`); поля `seeds`/`quality` — лучшие усилия, могут быть `null`.
 
 ### `GET /api/v1/files?path=D:\\Movies&sort=name|date|size`
 Листинг для «полки»: `{ "path":"D:\\Movies", "entries":[ {"type":"dir"|"file","name":"…","id":"f_55","size":…,"mtime":…} ] }`

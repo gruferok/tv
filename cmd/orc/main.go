@@ -25,6 +25,7 @@ import (
 
 	"orc/internal/api"
 	"orc/internal/browser"
+	"orc/internal/catalog"
 	"orc/internal/config"
 	"orc/internal/dns"
 	"orc/internal/execx"
@@ -157,6 +158,9 @@ func main() {
 	browserMgr := browser.NewManager(cfg, sup, lg, nil)
 	defer browserMgr.StopAll()
 
+	// 7.2 Сервис каталога и поиска (Sprint 4).
+	catSvc := catalog.NewService(cfg, st, engineIface, lg, nil)
+
 	// 8. Канал «панель ↔ приложение» и ТВ как устройство (docs/12 §5).
 	// Оба необязательны: если tv.ip не заполнен, orc работает как раньше,
 	// а /api/v1/tv/remote/* честно отвечает 503 UPSTREAM_DOWN.
@@ -205,7 +209,7 @@ func main() {
 	srv := api.New(&api.Deps{
 		Cfg: cfg, Store: st, Log: lg, Jobs: jobMgr, Files: files,
 		Torrent: engineIface, Registry: registry, Resolver: resolver, HLS: hlsProxy,
-		Subs: subsMgr, Net: netMgr, Browser: browserMgr, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
+		Subs: subsMgr, Net: netMgr, Browser: browserMgr, Catalog: catSvc, TV: tvProfile, Link: link, TVCtl: tvClient, Started: time.Now().UTC(),
 	})
 	if err := srv.Start(); err != nil {
 		lg.Error("не удалось поднять HTTP-серверы", "err", err.Error())

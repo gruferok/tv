@@ -156,8 +156,8 @@ def check(plan_path=PLAN):
     server = io.open(SERVER, encoding='utf-8').read()
     stubs = re.findall(r'"(GET|POST|PUT|DELETE) (/api/v1/[^"]+)",\s*'
                        r's\.notImplemented\("([^"]+)"\)', server)
-    if not stubs:
-        problems.append('в server.go не найдено заглушек notImplemented — '
+    if 'm.HandleFunc(' not in server or (not stubs and 's.notImplemented(' in server):
+        problems.append('в server.go не разобраны маршруты/заглушки — '
                         'проверь регулярное выражение харнесса')
     for method, path, label in stubs:
         if path not in text:

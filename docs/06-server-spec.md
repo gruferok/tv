@@ -72,7 +72,8 @@ web/                       # веб-морда (статика, вшита че�
                  "cacheSizeMb": 512, "diskCacheMb": 4096, "preloadPercent": 5, "disableUpload": true },
   "ffmpeg": { "path": "bin/ffmpeg.exe", "hwaccel": "auto", "h264Encoder": "auto", "maxConcurrent": 2 },
   "files": { "roots": ["D:\\Movies", "D:\\Series"], "excludeGlobs": ["**/sample/**"], "extensions": [".mkv",".mp4",".avi",".ts",".m4v",".mov"] },
-  "catalog": { "tmdbKey": "…", "language": "ru-RU", "posterWidth": 1280, "cacheDir": "data/posters" },
+  "catalog": { "provider": "tmdb", "baseUrl": "https://api.themoviedb.org/3", "tmdbKey": "…",
+               "language": "ru-RU", "posterWidth": 1280, "cacheDir": "data/posters" },
   "search": { "torznab": [ { "name":"Jackett", "url":"http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api", "apiKey":"…" } ] },
   // бюджет битрейта = maxLinkMbps × linkBudgetPercent/100 = 90 × 70 % = 63 Мбит/с
   // (ровно это значение стоит в tv-profile.maxBitrateMbps; менять оба поля только вместе)

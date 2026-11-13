@@ -238,11 +238,15 @@
     /* ---- каталог и библиотека ---- */
 
     home: function () { return api.get('/api/v1/home'); },
-    catalog: function (kind, page) { return api.get('/api/v1/catalog/' + enc(kind) + '?page=' + (page || 1)); },
+    catalog: function (kind, page, genre) {
+      var u = '/api/v1/catalog/' + enc(kind) + '?page=' + (page || 1);
+      if (genre) { u += '&genre=' + enc(genre); }
+      return api.get(u);
+    },
     /* catalogItem(id) — детали карточки с источниками (docs/08 §3). */
     catalogItem: function (id) { return api.get('/api/v1/catalog/' + enc(id)); },
-    search: function (q, scope) {
-      return api.get('/api/v1/search?q=' + enc(q) + '&scope=' + enc(scope || 'all'));
+    search: function (q, scope, page) {
+      return api.get('/api/v1/search?q=' + enc(q) + '&scope=' + enc(scope || 'all') + '&page=' + (page || 1));
     },
     files: function (path, sort) {
       return api.get('/api/v1/files?path=' + enc(path || '') + (sort ? '&sort=' + enc(sort) : ''));

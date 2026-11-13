@@ -123,8 +123,10 @@ type Files struct {
 	Extensions   []string `json:"extensions"`
 }
 
-// Catalog — метаданные TMDB.
+// Catalog — метаданные провайдера каталога (по умолчанию TMDB).
 type Catalog struct {
+	Provider    string `json:"provider"`
+	BaseURL     string `json:"baseUrl"`
 	TMDBKey     string `json:"tmdbKey"`
 	Language    string `json:"language"`
 	PosterWidth int    `json:"posterWidth"`
@@ -250,7 +252,10 @@ func Default() *Config {
 			Roots:      []string{},
 			Extensions: []string{".mkv", ".mp4", ".avi", ".ts", ".m4v", ".mov"},
 		},
-		Catalog:  Catalog{Language: "ru-RU", PosterWidth: 1280, CacheDir: "data/posters"},
+		Catalog: Catalog{
+			Provider: "tmdb", BaseURL: "https://api.themoviedb.org/3",
+			Language: "ru-RU", PosterWidth: 1280, CacheDir: "data/posters",
+		},
 		Playback: Playback{LinkBudgetPercent: 70, SegmentSec: 4, PlayTimeoutSec: 20, HLSCacheSegments: 12},
 		Jobs:     Jobs{ScanCron: "0 4 * * *", PosterPrefetch: true, CacheCleanupDays: 14},
 		Log:      LogCfg{Level: "info", Dir: "logs", KeepDays: 14, ConnectionsLog: true},

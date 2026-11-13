@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -130,6 +131,68 @@ FROM media_item`
 	}
 	defer func() { _ = rows.Close() }()
 	return scanItems(rows)
+}
+
+// SearchItems ищет записи каталога по подстроке в title или orig_title без учёта регистра
+// (включая кириллицу — сравнение в Go, так как встроенный LOWER() в SQLite без ICU только для ASCII).
+func (r *MediaRepo) SearchItems(ctx context.Context, query, kind string, limit int) ([]MediaItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	items, err := r.List(ctx, kind, 2000, 0)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		if len(items) > limit {
+			items = items[:limit]
+		}
+		return items, nil
+	}
+	out := make([]MediaItem, 0, limit)
+	for _, m := range items {
+		if strings.Contains(strings.ToLower(m.Title), q) ||
+			strings.Contains(strings.ToLower(m.OrigTitle), q) {
+			out = append(out, m)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// SearchFileSources ищет файловые источники по подстроке пути без учёта регистра (включая кириллицу).
+func (r *MediaRepo) SearchFileSources(ctx context.Context, query string, limit int) ([]MediaSource, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	rows, err := r.s.DB.QueryContext(ctx, `
+SELECT id,COALESCE(media_item_id,''),type,COALESCE(path,''),COALESCE(size,0),COALESCE(mtime,''),
+       COALESCE(torrent_hash,''),COALESCE(file_index,0),COALESCE(container,''),COALESCE(vcodec,''),
+       COALESCE(acodec,''),COALESCE(width,0),COALESCE(height,0),COALESCE(bitrate_kbps,0),
+       COALESCE(audio_tracks_json,''),COALESCE(sub_tracks_json,''),COALESCE(hdr,''),COALESCE(missing,0)
+FROM media_source WHERE type='file' AND missing=0 ORDER BY mtime DESC LIMIT 2000`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := make([]MediaSource, 0, limit)
+	for rows.Next() {
+		src, err := scanSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		if q == "" || strings.Contains(strings.ToLower(src.Path), q) {
+			out = append(out, src)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, rows.Err()
 }
 
 // upsertSourceSQL — один и тот же оператор для одиночной и пакетной записи:

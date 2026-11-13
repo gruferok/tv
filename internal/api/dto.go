@@ -251,6 +251,8 @@ type ConfigResponse struct {
 }
 
 type maskedCatalog struct {
+	Provider    string `json:"provider"`
+	BaseURL     string `json:"baseUrl"`
 	Language    string `json:"language"`
 	PosterWidth int    `json:"posterWidth"`
 	CacheDir    string `json:"cacheDir"`

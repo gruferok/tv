@@ -1,6 +1,5 @@
-/* views/catalog.js — каталог TMDB (docs/07 §5): сетка постеров 4 в ряд, «Ещё» — следующая страница.
-   Серверная часть каталога появляется в Sprint 4, поэтому экран умеет показывать
-   честное «ещё не реализовано» вместо пустого экрана. */
+/* views/catalog.js — каталог (docs/07 §5): категории Фильмы/Сериалы, фильтр жанра,
+   сетка постеров 4 в ряд, «Ещё» и CH+/CH- для пагинации. */
 (function () {
   var ORC = window.ORC;
 
@@ -8,10 +7,19 @@
     { id: 'movie', label: 'Фильмы' },
     { id: 'tv', label: 'Сериалы' }
   ];
+  var GENRES = [
+    { id: '', label: 'все жанры' },
+    { id: 'фантастика', label: 'фантастика' },
+    { id: 'боевик', label: 'боевик' },
+    { id: 'драма', label: 'драма' },
+    { id: 'комедия', label: 'комедия' },
+    { id: 'триллер', label: 'триллер' }
+  ];
   var PER_ROW = 4;
 
   ORC.app.register('catalog', function (params) {
-    var kindIndex = 0;
+    var kindIndex = (params && params.kind === 'tv') ? 1 : 0;
+    var genreIndex = 0;
     var page = 1;
     var items = [];
     var nodes = [];
@@ -23,13 +31,20 @@
     var alive = false;
 
     function kind() { return KINDS[kindIndex]; }
+    function genre() { return GENRES[genreIndex]; }
+
+    function posterUrl(p) {
+      if (!p) { return ''; }
+      return (ORC.api && ORC.api.art) ? ORC.api.art(p) : p;
+    }
 
     function render(layer) {
       ORC.ui.clear(layer);
       var screen = ORC.ui.el('div', 'screen');
-      screen.appendChild(ORC.ui.el('div', 'screen-title', 'Каталог · ' + kind().label));
+      screen.appendChild(ORC.ui.el('div', 'screen-title', 'Каталог · ' + kind().label + ' · ' + genre().label));
       screen.appendChild(ORC.ui.el('div', 'screen-subtitle',
-        'страница ' + page + ' · ←→ листание, A — сменить раздел, TOOLS/list — обновить' + (note ? ' · ' + note : '')));
+        'стр. ' + page + ' · КРАСНАЯ раздел · ЖЁЛТАЯ жанр · ЗЕЛЁНАЯ поиск · CH+/CH− листание · INFO обновить' +
+        (note ? ' · ' + note : '')));
 
       var box = ORC.ui.el('div', 'catalog-box');
       screen.appendChild(box);
@@ -43,7 +58,8 @@
       ORC.ui.clear(container);
       nodes = [];
       if (!items.length) {
-        container.appendChild(ORC.ui.el('div', 'screen-subtitle', note || 'Здесь пока пусто'));
+        container.appendChild(ORC.ui.el('div', 'screen-subtitle',
+          note || 'В этом разделе пока пусто: просканируйте папки с фильмами или укажите catalog.tmdbKey'));
         group = { id: 'catalog-grid', nodes: nodes, onEnter: function () {} };
         ORC.focus.push(group);
         return;
@@ -54,7 +70,8 @@
         var j;
         for (j = i; j < i + PER_ROW && j < items.length; j += 1) {
           var item = items[j];
-          var card = ORC.ui.poster(item.poster || '', item.title || '', item.rating ? String(item.rating) : '');
+          var badge = item.rating ? String(item.rating) : (item.year ? String(item.year) : '');
+          var card = ORC.ui.poster(posterUrl(item.poster), item.title || '', badge);
           card.__item = item;
           row.appendChild(card);
           nodes.push(card);
@@ -82,19 +99,19 @@
     function load(nextPage) {
       page = nextPage || 1;
       ORC.ui.spinner(true);
-      return ORC.api.catalog(kind().id, page).then(function (res) {
+      return ORC.api.catalog(kind().id, page, genre().id).then(function (res) {
         ORC.ui.spinner(false);
         if (!alive) { return; }
         var list = res && res.length !== undefined ? res : (res && res.items) || [];
         items = page > 1 ? items.concat(list) : list;
-        note = '';
-        paint();
+        note = (res && res.warning) ? res.warning : '';
+        render(document.getElementById('layer-view'));
       }).catch(function (err) {
         ORC.ui.spinner(false);
         if (!alive) { return; }
         items = [];
-        note = 'каталог ещё не наполняется (Sprint 4): ' + ORC.err(err);
-        paint();
+        note = 'не удалось загрузить каталог: ' + ORC.err(err);
+        render(document.getElementById('layer-view'));
       });
     }
 
@@ -119,9 +136,19 @@
           load(1);
           return true;
         }
-        if (code === C.CH_UP) { if (page > 1) { load(page - 1); } return true; }
+        if (code === C.YELLOW) {
+          genreIndex = (genreIndex + 1) % GENRES.length;
+          items = [];
+          render(document.getElementById('layer-view'));
+          load(1);
+          return true;
+        }
+        if (code === C.GREEN) {
+          ORC.app.go('search');
+          return true;
+        }
+        if (code === C.CH_UP) { if (page > 1) { items = []; load(page - 1); } return true; }
         if (code === C.CH_DOWN) { load(page + 1); return true; }
-        /* Подсказка на экране обещает «TOOLS — обновить»: держим слово. */
         if (code === C.INFO || code === C.TOOLS) { this.refresh(); return true; }
         return false;
       }

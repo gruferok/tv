@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"orc/internal/browser"
+	"orc/internal/catalog"
 	"orc/internal/config"
 	"orc/internal/fsmedia"
 	"orc/internal/hls"
@@ -52,6 +53,7 @@ type Deps struct {
 	Subs     *subtitles.Manager
 	Net      *orcnet.Manager
 	Browser  *browser.Manager
+	Catalog  *catalog.Service
 	TV       config.TVProfile
 	// Link — канал «панель ↔ приложение» (очередь команд и зеркало состояния, ADR-14).
 	Link *tvlink.Hub
@@ -76,6 +78,7 @@ type Server struct {
 	subs    *subtitles.Manager
 	net     *orcnet.Manager
 	browser *browser.Manager
+	catalog *catalog.Service
 
 	apiSrv   *http.Server
 	hlsSrv   *http.Server
@@ -120,12 +123,17 @@ func New(d *Deps) *Server {
 			FindBinary: func(_ string) (string, error) { return "", browser.ErrNoBrowser },
 		})
 	}
+	catSvc := d.Catalog
+	if catSvc == nil {
+		catSvc = catalog.NewService(d.Cfg, d.Store, d.Torrent, d.Log, nil)
+	}
 	s := &Server{
 		d:         d,
 		mux:       http.NewServeMux(),
 		subs:      subsMgr,
 		net:       netMgr,
 		browser:   browserMgr,
+		catalog:   catSvc,
 		startedAt: d.Started,
 		tv:        d.TV.Clone(),
 		clientLog: newClientLogStore(),
@@ -175,8 +183,8 @@ func (s *Server) routes() {
 
 	// 3. Каталог и библиотека
 	m.HandleFunc("GET /api/v1/home", s.handleHome)
-	m.HandleFunc("GET /api/v1/catalog/{kind}", s.notImplemented("каталог (Sprint 4)"))
-	m.HandleFunc("GET /api/v1/search", s.notImplemented("поиск (Sprint 4)"))
+	m.HandleFunc("GET /api/v1/catalog/{kind}", s.handleCatalog)
+	m.HandleFunc("GET /api/v1/search", s.handleSearch)
 	m.HandleFunc("GET /api/v1/files", s.handleFiles)
 	m.HandleFunc("POST /api/v1/library/scan", s.handleScanStart)
 	m.HandleFunc("GET /api/v1/continue", s.handleContinue)
