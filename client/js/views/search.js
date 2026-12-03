@@ -20,6 +20,7 @@
     /* alive: отложенный ответ поиска не перерисовывает слой после ухода
        (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
     var alive = false;
+    var loadGen = 0;
 
     function tab() { return TABS[tabIndex]; }
 
@@ -114,10 +115,11 @@
     }
 
     function doSearch() {
+      var gen = ++loadGen;
       ORC.ui.spinner(true);
       return ORC.api.search(query, tab().id).then(function (res) {
         ORC.ui.spinner(false);
-        if (!alive) { return; }
+        if (!alive || gen !== loadGen) { return; }
         results = [];
         var i;
         var tmdb = (res && res.tmdb) || [];
@@ -143,7 +145,7 @@
         render(document.getElementById('layer-view'));
       }).catch(function (err) {
         ORC.ui.spinner(false);
-        if (!alive) { return; }
+        if (!alive || gen !== loadGen) { return; }
         results = [];
         note = 'поиск ещё не наполняется (Sprint 4): ' + ORC.err(err);
         render(document.getElementById('layer-view'));
@@ -170,6 +172,8 @@
       },
       unmount: function () {
         alive = false;
+        loadGen += 1;
+        ORC.ui.spinner(false);
         ORC.focus.pop(list && list.group ? list.group.id : 'list-search');
       },
       refresh: function () { if (query) { return doSearch(); } return null; },

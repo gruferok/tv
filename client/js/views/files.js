@@ -21,6 +21,7 @@
     /* alive: отложенный ответ /files не трогает список и фокус после ухода
        (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
     var alive = false;
+    var loadGen = 0;
 
     function currentPath() {
       return stack[stack.length - 1].path;
@@ -89,10 +90,11 @@
     }
 
     function load() {
+      var gen = ++loadGen;
       ORC.ui.spinner(true);
       return ORC.api.files(currentPath(), SORTS[sortIndex]).then(function (res) {
         ORC.ui.spinner(false);
-        if (!alive) { return; }
+        if (!alive || gen !== loadGen) { return; }
         /* Нет разрешённых папок — это не «пусто», а «не настроено». Без этой
            подсказки экран «Файлы» выглядел сломанным (пусто и ни слова). */
         if (res && res.roots && !res.roots.length) {
@@ -112,7 +114,7 @@
         if (entries.length) { list.focusIndex(0); }
       }).catch(function (err) {
         ORC.ui.spinner(false);
-        if (!alive) { return; }
+        if (!alive || gen !== loadGen) { return; }
         ORC.ui.toast('Не удалось прочитать папку: ' + ORC.err(err), 'error');
         if (list) { list.setItems([]); }
       });
@@ -147,6 +149,8 @@
       },
       unmount: function () {
         alive = false;
+        loadGen += 1;
+        ORC.ui.spinner(false);
         ORC.focus.pop(list && list.group ? list.group.id : GROUP);
       },
       refresh: load,

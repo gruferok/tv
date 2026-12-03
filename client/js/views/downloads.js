@@ -29,6 +29,7 @@
 
   ORC.app.register('downloads', function (params) {
     var view = null;
+    var screenRef = null;
     var torrents = [];
     var list = null;
     var timer = null;
@@ -54,6 +55,7 @@
     function render(layer) {
       ORC.ui.clear(layer);
       var screen = ORC.ui.el('div', 'screen');
+      screenRef = screen;
       screen.appendChild(ORC.ui.el('div', 'screen-title', 'Загрузки'));
       var sub = ORC.ui.el('div', 'screen-subtitle', '');
       sub.__live = true;
@@ -96,9 +98,8 @@
     }
 
     function updateSub() {
-      var screen = document.querySelector('.screen');
-      if (!screen || !screen.__sub) { return; }
-      screen.__sub.textContent = 'раздач: ' + torrents.length +
+      if (!screenRef || !screenRef.__sub) { return; }
+      screenRef.__sub.textContent = 'раздач: ' + torrents.length +
         ' · ↓ ' + ORC.ui.formatSpeed(lastTotal.down) + ' · ↑ ' + ORC.ui.formatSpeed(lastTotal.up);
     }
 
@@ -142,9 +143,10 @@
         ORC.ui.spinner(true);
         ORC.api.torrentPreload(t.hash, 0, 30).then(function () {
           ORC.ui.spinner(false);
-          load();
+          if (alive) { load(); }
         }).catch(function (err) {
           ORC.ui.spinner(false);
+          if (!alive) { return; }
           ORC.ui.toast('Не удалось запустить раздачу в моторе: ' + ORC.err(err), 'error');
         });
         return;
@@ -152,10 +154,12 @@
       ORC.ui.spinner(true);
       ORC.api.torrentGet(t.hash).then(function (details) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         var files = (details && details.files) || t.files || [];
         chooseFile(t, files);
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Не удалось получить файлы раздачи: ' + ORC.err(err), 'error');
       });
     }
@@ -224,6 +228,7 @@
       unmount: function () {
         alive = false;
         stopTimer();
+        ORC.ui.spinner(false);
         ORC.focus.pop(list && list.group ? list.group.id : 'list-downloads');
       },
       refresh: load,

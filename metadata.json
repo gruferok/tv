@@ -1,0 +1,5 @@
+{
+  "name": "orc — Media Bridge Terminal",
+  "description": "Control terminal for the orc PC-to-TV media bridge: system health, torrent management, local file library, TV client logs, and live TV remote mirror.",
+  "requestFramePermissions": []
+}

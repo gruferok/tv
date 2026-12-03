@@ -267,6 +267,7 @@
         });
       }).then(function (res) {
         ORC.ui.spinner(false);
+        if (!alive) { return res && res.health; }
         var h = res.health || {};
         if (!res.tokenOk) {
           ORC.ui.toast('Сервер отвечает (' + (ORC.store.server().url || '') +
@@ -284,6 +285,7 @@
         return h;
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return null; }
         ORC.ui.toast('Связи нет (' + (ORC.store.server().url || 'адрес не задан') + '): ' +
           ORC.err(err) + ' · проверьте службу orc и брандмауэр на ПК (порты 8000–8002)', 'error', 10000);
       });
@@ -333,6 +335,7 @@
       },
       unmount: function () {
         alive = false;
+        ORC.ui.spinner(false);
         ORC.focus.pop(list && list.group ? list.group.id : 'list-settings');
       },
       refresh: function () { render(document.getElementById('layer-view')); },

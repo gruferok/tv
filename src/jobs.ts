@@ -1,0 +1,102 @@
+import crypto from 'node:crypto';
+import type { Job } from './types.js';
+
+export type JobReporter = {
+  progress: (fraction: number, message?: string) => void;
+};
+
+export class JobManager {
+  private readonly jobs = new Map<string, Job>();
+  private readonly order: string[] = [];
+  private readonly maxHistory: number;
+
+  constructor(maxHistory = 100) {
+    this.maxHistory = maxHistory;
+  }
+
+  public submit(
+    kind: string,
+    runner: (rep: JobReporter) => Promise<unknown>,
+  ): string {
+    const id = `job_${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    const job: Job = {
+      id,
+      kind,
+      state: 'running',
+      progress: 0,
+      message: 'запущено',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.jobs.set(id, job);
+    this.order.push(id);
+    if (this.order.length > this.maxHistory) {
+      const oldest = this.order.shift();
+      if (oldest) {
+        this.jobs.delete(oldest);
+      }
+    }
+
+    const rep: JobReporter = {
+      progress: (fraction: number, message?: string) => {
+        const current = this.jobs.get(id);
+        if (!current || current.state !== 'running') {
+          return;
+        }
+        current.progress = Math.max(0, Math.min(1, fraction));
+        if (message !== undefined) {
+          current.message = message;
+        }
+        current.updatedAt = new Date().toISOString();
+      },
+    };
+
+    void runner(rep)
+      .then((result) => {
+        const current = this.jobs.get(id);
+        if (!current) {
+          return;
+        }
+        current.state = 'done';
+        current.progress = 1;
+        current.message = 'готово';
+        current.result = result;
+        current.updatedAt = new Date().toISOString();
+      })
+      .catch((err: unknown) => {
+        const current = this.jobs.get(id);
+        if (!current) {
+          return;
+        }
+        current.state = 'failed';
+        current.error = err instanceof Error ? err.message : String(err);
+        current.message = current.error;
+        current.updatedAt = new Date().toISOString();
+      });
+
+    return id;
+  }
+
+  public get(id: string): Job | undefined {
+    const j = this.jobs.get(id);
+    return j ? { ...j } : undefined;
+  }
+
+  public list(limit = 50): Job[] {
+    return this.order
+      .slice(-limit)
+      .reverse()
+      .map((id) => this.jobs.get(id))
+      .filter((j): j is Job => Boolean(j))
+      .map((j) => ({ ...j }));
+  }
+
+  public countsByState(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const j of this.jobs.values()) {
+      counts[j.state] = (counts[j.state] || 0) + 1;
+    }
+    return counts;
+  }
+}

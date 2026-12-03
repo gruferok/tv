@@ -21,6 +21,7 @@
     /* alive: отложенный ответ каталога не перерисовывает слой после ухода
        (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
     var alive = false;
+    var loadGen = 0;
 
     function kind() { return KINDS[kindIndex]; }
 
@@ -80,17 +81,18 @@
 
     function load(nextPage) {
       page = nextPage || 1;
+      var gen = ++loadGen;
       ORC.ui.spinner(true);
       return ORC.api.catalog(kind().id, page).then(function (res) {
         ORC.ui.spinner(false);
-        if (!alive) { return; }
+        if (!alive || gen !== loadGen) { return; }
         var list = res && res.length !== undefined ? res : (res && res.items) || [];
         items = page > 1 ? items.concat(list) : list;
         note = '';
         paint();
       }).catch(function (err) {
         ORC.ui.spinner(false);
-        if (!alive) { return; }
+        if (!alive || gen !== loadGen) { return; }
         items = [];
         note = 'каталог ещё не наполняется (Sprint 4): ' + ORC.err(err);
         paint();
@@ -106,6 +108,8 @@
       },
       unmount: function () {
         alive = false;
+        loadGen += 1;
+        ORC.ui.spinner(false);
         ORC.focus.pop('catalog-grid');
       },
       refresh: function () { return load(page); },

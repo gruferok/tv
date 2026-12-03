@@ -21,6 +21,7 @@
      новый load() на каждом обороте, пока не придёт ответ: те же реплики
      добавлялись по 2-4 раза (ревью 10 от 25.10.2026, п.1.1). */
   var loading = false;
+  var loadGen = 0;
 
   function subsLayer() { return document.getElementById('subs-layer'); }
 
@@ -146,10 +147,12 @@
   function load(url, fromSec, toSec, append) {
     if (!url) { return Promise.resolve(0); }
     if (!append) {
+      loadGen += 1;
       trackUrl = url;
       loadedFrom = fromSec || 0;
       loadedTo = toSec || 0;
     }
+    var gen = loadGen;
     var target = withWindow(append ? trackUrl : url, fromSec, toSec);
     loading = true;
     var request;
@@ -161,6 +164,7 @@
       return Promise.resolve(0);
     }
     return request.then(function (text) {
+      if (gen !== loadGen || !selected) { return 0; }
       var parsed = parseVTT(text);
       if (append) {
         cues = mergeCues(cues, parsed);
@@ -172,10 +176,11 @@
       ORC.ui.toast('Субтитры: ' + parsed.length + ' ' + ORC.ui.plural(parsed.length, 'строка', 'строки', 'строк'), 'info', 2500);
       return parsed.length;
     }).catch(function (err) {
+      if (gen !== loadGen || !selected) { return 0; }
       ORC.ui.toast('Не удалось загрузить субтитры: ' + ORC.err(err), 'warn');
       return 0;
     }).then(function (n) {
-      loading = false;
+      if (gen === loadGen) { loading = false; }
       return n;
     });
   }
@@ -240,7 +245,11 @@
     },
 
     clear: function () {
+      loadGen += 1;
       selected = null;
+      trackUrl = '';
+      loadedFrom = 0;
+      loadedTo = 0;
       cues = [];
       lastKey = '';
       loading = false;

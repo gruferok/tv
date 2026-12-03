@@ -22,6 +22,7 @@
     var forwardingOn = null;
     var list = null;
     var pendingNote = '';
+    var alive = false;
 
     function rows() {
       var r = [];
@@ -150,6 +151,7 @@
       ORC.ui.spinner(true);
       return ORC.api.health().then(function (h) {
         ORC.ui.spinner(false);
+        if (!alive) { return h || {}; }
         health = h || {};
         if (h && h.net && h.net.forwarding) { forwardingOn = h.net.forwarding === 'on' || h.net.forwarding === 'enabled'; }
         rerender();
@@ -160,6 +162,7 @@
         return health;
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return null; }
         health = null;
         rerender();
         if (showToast) { ORC.ui.toast('Связи нет: ' + ORC.err(err), 'error'); }
@@ -169,9 +172,11 @@
 
     function loadNetStatus(showToast) {
       return ORC.api.netStatus().then(function (ns) {
+        if (!alive) { return; }
         netStatus = ns;
         rerender();
       }).catch(function (err) {
+        if (!alive) { return; }
         if (showToast) {
           ORC.ui.toast('Сетевой контур ещё не реализован (Sprint 6): ' + ORC.err(err), 'warn', 6000);
         }
@@ -184,12 +189,14 @@
       ORC.ui.spinner(true);
       ORC.api.netWhoami().then(function (res) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         whoami = (res && (res.ip || res.externalIp)) || 'неизвестно';
         if (res && res.via) { whoami = whoami + ' (через ' + res.via + ')'; }
         rerender();
         ORC.ui.toast('Внешний IP: ' + whoami, 'info');
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Не удалось узнать IP: ' + ORC.err(err), 'warn', 6000);
       });
     }
@@ -205,6 +212,7 @@
           ORC.ui.spinner(true);
           ORC.api.netCheck(target).then(function (res) {
             ORC.ui.spinner(false);
+            if (!alive) { return; }
             var verdict = (res && (res.result || res.verdict)) || 'неизвестно';
             var extra = res && res.route ? ' (маршрут: ' + res.route + ')' : '';
             pendingNote = target + ' → ' + verdict + extra;
@@ -212,6 +220,7 @@
             ORC.ui.toast(pendingNote, 'info', 8000);
           }).catch(function (err) {
             ORC.ui.spinner(false);
+            if (!alive) { return; }
             ORC.ui.toast('Проверка не выполнена: ' + ORC.err(err), 'warn', 6000);
           });
         }
@@ -223,11 +232,13 @@
       ORC.ui.spinner(true);
       ORC.api.netForwarding(next).then(function () {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         forwardingOn = next;
         rerender();
         ORC.ui.toast('Проброс трафика ' + (next ? 'включён' : 'выключен'), 'info');
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Проброс не изменён: ' + ORC.err(err), 'warn', 6000);
       });
     }
@@ -236,6 +247,7 @@
       ORC.ui.spinner(true);
       ORC.api.logs(40).then(function (res) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         var entries = (res && res.entries) || [];
         var lines = [];
         var i;
@@ -249,6 +261,7 @@
         });
       }).catch(function (err) {
         ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Лог недоступен: ' + ORC.err(err), 'warn');
       });
     }
@@ -256,11 +269,16 @@
     return {
       title: 'Сеть и диагностика',
       mount: function (layer) {
+        alive = true;
         render(layer);
         refresh(false);
         loadNetStatus(false);
       },
-      unmount: function () { ORC.focus.pop(list && list.group ? list.group.id : GROUP); },
+      unmount: function () {
+        alive = false;
+        ORC.ui.spinner(false);
+        ORC.focus.pop(list && list.group ? list.group.id : GROUP);
+      },
       refresh: function () { return refresh(false); },
       onKey: function (code) {
         var C = ORC.keys.CODES;

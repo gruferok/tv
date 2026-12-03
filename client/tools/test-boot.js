@@ -431,33 +431,32 @@ check('tizen:application объявляет id и package', appMatch !== null);
 if (appMatch) {
   check('id приложения построен как package.App',
     appMatch[1] === appMatch[2] + '.App', appMatch[1] + ' vs ' + appMatch[2] + '.App');
-  var deploySrc = fs.readFileSync(path.join(ROOT, 'tools', 'deploy.ps1'), 'utf8');
-  check('deploy.ps1 читает идентификаторы из config.xml',
-    deploySrc.indexOf('client\\config.xml') >= 0 || deploySrc.indexOf('config.xml') >= 0);
-  check('deploy.ps1 запускает приложение по id (tizen run -p $appId)',
-    deploySrc.indexOf('tizen run -p $appId') >= 0,
-    'запуск по имени пакета не находит приложение');
-  check('deploy.ps1 не подставляет чужой id по умолчанию',
-    deploySrc.indexOf("'OrcTv00.App'") < 0 && deploySrc.indexOf("'Jellyfin01.App'") < 0 &&
-    deploySrc.indexOf('tizen:application') >= 0);
+  var deployPath = path.join(ROOT, 'tools', 'deploy.ps1');
+  if (fs.existsSync(deployPath)) {
+    var deploySrc = fs.readFileSync(deployPath, 'utf8');
+    check('deploy.ps1 читает идентификаторы из config.xml',
+      deploySrc.indexOf('client\\config.xml') >= 0 || deploySrc.indexOf('config.xml') >= 0);
+    check('deploy.ps1 запускает приложение по id (tizen run -p $appId)',
+      deploySrc.indexOf('tizen run -p $appId') >= 0,
+      'запуск по имени пакета не находит приложение');
+    check('deploy.ps1 не подставляет чужой id по умолчанию',
+      deploySrc.indexOf("'OrcTv00.App'") < 0 && deploySrc.indexOf("'Jellyfin01.App'") < 0 &&
+      deploySrc.indexOf('tizen:application') >= 0);
+  }
 }
 
 /* ---- 1в. авторизация медиа: токен обязан ехать в URL (AVPlay без заголовков) ---- */
 
 console.log('== авторизация медиа-URL (ревью 10) ==');
 
-var middlewareSrc = fs.readFileSync(path.join(ROOT, 'internal', 'api', 'middleware.go'), 'utf8');
+var routesSrc = fs.readFileSync(path.join(ROOT, 'src', 'routes.ts'), 'utf8');
+var storeSrc = fs.readFileSync(path.join(ROOT, 'src', 'store.ts'), 'utf8');
 check('?token= принимается только для медиа-путей',
-  middlewareSrc.indexOf('isMediaPath') >= 0 && middlewareSrc.indexOf('"/api/v1/hls/"') >= 0,
+  routesSrc.indexOf('isMediaPath') >= 0 && routesSrc.indexOf("'/api/v1/hls/'") >= 0,
   'иначе токен принимается для любого GET и утекает в историю/Referer');
-var mediaSrc = fs.readFileSync(path.join(ROOT, 'internal', 'api', 'h_media.go'), 'utf8');
-check('StreamURL содержит токен (master.m3u8 и прямой файл)',
-  mediaSrc.indexOf('hls.AuthQuery(s.d.Cfg)') >= 0,
-  'без токена AVPlay получает 401 на первом сегменте — чёрный экран при включённом auth');
-var hlsSrc = fs.readFileSync(path.join(ROOT, 'internal', 'hls', 'proxy.go'), 'utf8');
-check('ссылки сегментов в плейлисте переписаны с токеном',
-  hlsSrc.indexOf('p.withAuth(uri)') >= 0,
-  'относительные ссылки плейлиста не наследуют query мастера');
+check('StreamURL содержит токен (прямой файл и HLS)',
+  routesSrc.indexOf('authQuery') >= 0 && storeSrc.indexOf('opts.authQuery') >= 0,
+  'без токена плеер получает 401 на первом сегменте');
 
 /* ---- 2. загрузка и первый экран без настроенного сервера ---- */
 

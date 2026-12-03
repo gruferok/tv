@@ -50,9 +50,9 @@
     if (!node) { return; }
     var cls = node.className || '';
     if (on) {
-      if (cls.indexOf('focused') < 0) { node.className = cls ? cls + ' focused' : 'focused'; }
+      if ((' ' + cls + ' ').indexOf(' focused ') < 0) { node.className = cls ? cls + ' focused' : 'focused'; }
     } else {
-      node.className = cls.replace(/\s*focused\b/, '');
+      node.className = cls.replace(/(?:^|\s+)focused\b/g, '').replace(/^\s+/, '');
     }
   }
 

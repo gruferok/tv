@@ -16,7 +16,7 @@
       ORC.app.go('player', {
         source: source,
         title: opts.title || '',
-        startPositionSec: opts.startPositionSec || 0,
+        startPositionSec: opts.startPositionSec,
         audioTrack: opts.audioTrack,
         subsTrack: opts.subsTrack
       });
@@ -30,6 +30,7 @@
     var timeRow = null;
     var titleRow = null;
     var buttons = [];
+    var pauseBtn = null;
     var offs = [];
     var statsBox = null;
     var hideTimer = null;
@@ -66,9 +67,11 @@
           buttons.push({ node: node });
         }(steps[i]));
       }
-      var pauseBtn = button('Пауза', function () {
+      pauseBtn = button('Пауза', function () {
         ORC.player.togglePause();
-        pauseBtn.firstChild.nodeValue = ORC.player.state() === 'paused' ? 'Продолжить' : 'Пауза';
+        if (pauseBtn && pauseBtn.firstChild) {
+          pauseBtn.firstChild.nodeValue = ORC.player.state() === 'paused' ? 'Продолжить' : 'Пауза';
+        }
       });
       buttons.push({ node: pauseBtn });
       var subsBtn = button('Субтитры', function () { cycleSubs(); });
@@ -180,6 +183,9 @@
       offs.push(ORC.player.on('state', function (info) {
         if (info.state === 'playing' || info.state === 'paused') { ORC.ui.spinner(false); }
         if (info.state === 'error') { ORC.ui.spinner(false); }
+        if (pauseBtn && pauseBtn.firstChild) {
+          pauseBtn.firstChild.nodeValue = info.state === 'paused' ? 'Продолжить' : 'Пауза';
+        }
         updateTime();
       }));
       offs.push(ORC.player.on('error', function (info) {
@@ -224,7 +230,7 @@
 
         ORC.player.start(source, {
           title: (params && params.title) || '',
-          startPositionSec: (params && params.startPositionSec) || 0,
+          startPositionSec: params ? params.startPositionSec : undefined,
           audioTrack: params && params.audioTrack,
           subsTrack: params && params.subsTrack
         }).then(function () {

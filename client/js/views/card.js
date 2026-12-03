@@ -16,7 +16,7 @@
       var parts = [];
       if (s.type === 'file') {
         parts.push('файл');
-        if (s.path) { parts.push(String(s.path).split('\\').pop()); }
+        if (s.path) { parts.push(String(s.path).split(/[\\\/]/).pop()); }
       } else {
         parts.push('раздача');
         if (s.title) { parts.push(s.title); }
@@ -134,6 +134,7 @@
       },
       unmount: function () {
         alive = false;
+        ORC.ui.spinner(false);
         ORC.focus.pop(list && list.group ? list.group.id : 'list-card-sources');
       },
       refresh: function () { return load(); },

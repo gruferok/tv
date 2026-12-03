@@ -4,7 +4,13 @@
 (function () {
   'use strict';
 
-  var state = { token: '', ports: {}, torrents: [], torrentError: '' };
+  var state = {
+    token: '',
+    ports: {},
+    torrents: [],
+    torrentError: '',
+    inFlight: { health: false, torrents: false, clientLog: false }
+  };
 
   function $(id) { return document.getElementById(id); }
 
@@ -220,9 +226,22 @@
   };
 
   function loadHealth() {
+    if (state.inFlight.health) { return Promise.resolve(); }
+    state.inFlight.health = true;
     // /health доступен без токена: по нему же удобно проверить, что orc жив.
     var t0 = Date.now();
-    return fetch('/api/v1/health').then(function (r) { return r.json(); }).then(function (h) {
+    var ac = window.AbortController ? new AbortController() : null;
+    var timer = ac ? window.setTimeout(function () { ac.abort(); }, 8000) : null;
+    var opts = ac ? { signal: ac.signal } : {};
+    return fetch('/api/v1/health', opts).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (body) {
+        if (!body || typeof body !== 'object' || !body.orc) {
+          throw new Error('HTTP ' + r.status);
+        }
+        return body;
+      });
+    }).then(function (h) {
+      if (!h || typeof h !== 'object') { throw new Error('Некорректный ответ /health'); }
       var rows = [
         ['Служба orc', pill(h.orc)],
         ['TorrServer', pill(h.torrserver)],
@@ -236,7 +255,8 @@
       rows.forEach(function (pair) {
         html += '<tr><th>' + pair[0] + '</th><td>' + pair[1] + '</td></tr>';
       });
-      var tbody = $('health-table').querySelector('tbody');
+      var ht = $('health-table');
+      var tbody = ht && ht.querySelector('tbody');
       if (tbody) { tbody.innerHTML = html; }
       var age = $('health-age');
       if (age) { age.textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU'); }
@@ -259,26 +279,36 @@
       txt('sys-uptime', up);
       txt('stat-uptime', up);
       txt('stat-link', (h.net && h.net.link_mbps ? h.net.link_mbps : '—') + ' Mbps');
-      $('version').textContent = h.version || '';
+      txt('version', h.version || '');
     }).catch(function () {
       setStatus('orc не отвечает', 'bad');
       setSys('offline', 'bad');
       txt('sys-latency', '—');
+    })['finally'](function () {
+      if (timer) { window.clearTimeout(timer); }
+      state.inFlight.health = false;
     });
   }
 
   function loadSchema() {
     return api('/api/v1/meta/schema').then(function (s) {
+      if (!s) { return; }
       state.ports = s.ports || {};
       var p = state.ports;
-      $('ports').textContent = 'API ' + p.api + ' · HLS ' + p.hls + ' · файлы ' + p.files + ' · DNS ' + p.dns;
-      if (s.authDisabled) {
-        var ap = $('auth-panel');
-        if (ap) {
-          var pEl = ap.querySelector('p');
+      txt('ports', 'API ' + (p.api || '—') + ' · HLS ' + (p.hls || '—') + ' · файлы ' + (p.files || '—') + ' · DNS ' + (p.dns || '—'));
+      var ap = $('auth-panel');
+      if (ap) {
+        var pEl = ap.querySelector('p');
+        var tokEl = $('token');
+        var saveEl = $('save-token');
+        if (s.authDisabled) {
           if (pEl) pEl.innerHTML = '<strong style="color: var(--ok);">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
-          $('token').style.display = 'none';
-          $('save-token').style.display = 'none';
+          if (tokEl) tokEl.style.display = 'none';
+          if (saveEl) saveEl.style.display = 'none';
+        } else {
+          if (pEl) pEl.innerHTML = 'Токен из <code>config\\orc.config.json</code> (поле <code>auth.token</code>) — тот же, что вводится на телевизоре. Хранится только в этом браузере.';
+          if (tokEl) tokEl.style.display = '';
+          if (saveEl) saveEl.style.display = '';
         }
       }
     }).catch(function () { /* токен ещё не введён */ });
@@ -312,7 +342,8 @@
         '<td><button class="btn btn-sm tv-send" data-send=\'' + sendPayload + '\'>на ТВ</button></td>' +
         '</tr>';
     });
-    var tbody = $('torrents-table').querySelector('tbody');
+    var tt = $('torrents-table');
+    var tbody = tt && tt.querySelector('tbody');
     if (tbody) {
       tbody.innerHTML = rows.join('') ||
         '<tr><td colspan="9" class="muted">' + (state.torrents.length ? 'ничего не найдено по фильтру' :
@@ -331,12 +362,12 @@
       txt('stat-down', mbps(down));
       buildTicker();
     }
-    var dels = $('torrents-table').querySelectorAll('button.btn-danger');
+    var dels = tt ? tt.querySelectorAll('button.btn-danger') : [];
     for (var j = 0; j < dels.length; j++) {
       dels[j].onclick = function (ev) {
         var hash = ev.target.getAttribute('data-hash');
         if (!hash) { return; }
-        busy(ev.target, api('/api/v1/torrents/' + hash + '?dropCache=true', { method: 'DELETE' }))
+        busy(ev.target, api('/api/v1/torrents/' + encodeURIComponent(hash) + '?dropCache=true', { method: 'DELETE' }))
           .then(loadTorrents, function (e) { fail('не удалось удалить', e); });
       };
     }
@@ -380,6 +411,8 @@
   }
 
   function loadClientLog() {
+    if (state.inFlight.clientLog) { return Promise.resolve(); }
+    state.inFlight.clientLog = true;
     return api('/api/v1/client-log').then(renderClientLog).catch(function (e) {
       var tbody = $('clientlog-table') && $('clientlog-table').querySelector('tbody');
       if (tbody) {
@@ -387,13 +420,17 @@
           escapeHtml(e && e.message ? e.message : String(e)) + '</td></tr>';
       }
       txt('clientlog-age', 'нет связи');
+    })['finally'](function () {
+      state.inFlight.clientLog = false;
     });
   }
 
   function loadTorrents(quiet) {
+    if (quiet && state.inFlight.torrents) { return Promise.resolve(); }
+    state.inFlight.torrents = true;
     return api('/api/v1/torrents').then(function (data) {
       /* docs/08 §4: ответ — массив раздач (итоговые скорости считаем на месте). */
-      state.torrents = data && data.length !== undefined ? data : (data.torrents || []);
+      state.torrents = data && data.length !== undefined ? data : ((data && data.torrents) || []);
       state.torrentError = '';
       renderTorrents();
     }).catch(function (e) {
@@ -404,13 +441,16 @@
       renderTorrents();
       if (e && e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
       if (!quiet) { fail('не удалось получить раздачи', e); }
+    })['finally'](function () {
+      state.inFlight.torrents = false;
     });
   }
 
   function loadFiles(path) {
     var url = '/api/v1/files' + (path ? ('?path=' + encodeURIComponent(path)) : '');
     return api(url).then(function (data) {
-      var items = (data.entries || []).map(function (e) {
+      var entries = (data && data.entries) || [];
+      var items = entries.map(function (e) {
         var icon = e.type === 'dir' ? '📁' : '🎬';
         var label = icon + ' ' + escapeHtml(e.name) +
           (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
@@ -419,13 +459,14 @@
         var send = '';
         if (e.type !== 'dir' && e.id) {
           send = ' <button class="btn btn-sm tv-send" data-send=\'' +
-            JSON.stringify({ type: 'file', id: e.id }) + '\'>на ТВ</button>';
+            escapeHtml(JSON.stringify({ type: 'file', id: e.id })) + '\'>на ТВ</button>';
         } else if (e.type !== 'dir' && e.media) {
           send = ' <span class="muted" title="файл ещё не в каталоге — нажмите «Пересканировать»">не в каталоге</span>';
         }
         return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a>' + send + '</li>';
       });
       var el = $('files-list');
+      if (!el) { return; }
       el.innerHTML = items.join('') ||
         '<li class="empty"><span class="big">🗀</span>пусто — укажите путь или разрешённые корни в конфиге</li>';
       var links = el.querySelectorAll('a');
@@ -450,28 +491,35 @@
   on('clientlog-refresh', 'click', function () { loadClientLog(); });
 
   on('save-token', 'click', function () {
-    window.localStorage.setItem('orc.token', $('token').value.trim());
-    state.token = $('token').value.trim();
+    var tokEl = $('token');
+    var nextToken = tokEl ? tokEl.value.trim() : '';
+    window.localStorage.setItem('orc.token', nextToken);
+    state.token = nextToken;
     loadSchema();
     loadTorrents();
     loadRoots();
-    loadFiles($('path').value.trim());
+    var pathEl = $('path');
+    loadFiles(pathEl ? pathEl.value.trim() : '');
     toast('Токен сохранён', 'ok');
   });
 
   on('add-magnet', 'click', function () {
-    var magnet = $('magnet').value.trim();
+    var magEl = $('magnet');
+    var magnet = magEl ? magEl.value.trim() : '';
     if (!magnet) { toast('Вставьте magnet-ссылку', 'err'); return; }
     var btn = $('add-magnet');
     busy(btn, api('/api/v1/torrents', { method: 'POST', body: { magnet: magnet, saveToDb: true } }))
       .then(function () {
-        $('magnet').value = '';
+        if (magEl) { magEl.value = ''; }
         toast('Раздача добавлена', 'ok');
         return loadTorrents();
       }, function (e) { fail('не удалось добавить', e); });
   });
 
-  on('browse', 'click', function () { loadFiles($('path').value.trim()); });
+  on('browse', 'click', function () {
+    var pathEl = $('path');
+    loadFiles(pathEl ? pathEl.value.trim() : '');
+  });
 
   /* ---- папки с фильмами (files.roots) ----
      Раньше корни задавались только руками в config\orc.config.json. Без них скан
@@ -567,7 +615,8 @@
     /* Пусто — значит сканируем сохранённые files.roots (их и правит блок выше).
        Несохранённые строки из поля папок сюда не попадают: orc отклонит путь вне
        разрешённых корней, и это выглядело бы как «скан сломался». */
-    var roots = $('path').value.trim() ? [$('path').value.trim()] : [];
+    var pathEl = $('path');
+    var roots = pathEl && pathEl.value.trim() ? [pathEl.value.trim()] : [];
     var btn = $('scan');
     busy(btn, api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } }))
       .then(function (res) { toast('Задача запущена: ' + (res && res.jobId ? res.jobId : '—'), 'ok'); },
@@ -580,9 +629,9 @@
   on('net-status', 'click', function () {
     var btn = $('net-status');
     busy(btn, api('/api/v1/net/status')).then(function (s) {
-      $('net-out').textContent = JSON.stringify(s, null, 2);
+      txt('net-out', JSON.stringify(s, null, 2));
     }, function (e) {
-      $('net-out').textContent = 'недоступно: ' + e.message + (e.code ? ' (' + e.code + ')' : '');
+      txt('net-out', 'недоступно: ' + e.message + (e.code ? ' (' + e.code + ')' : ''));
     });
   });
 
@@ -636,11 +685,26 @@
     /* Живые цифры раздач: без периодического перезапроса панель навсегда
        показывала снимок первого ответа (нули поднятия из БД), а тикер лишь
        перерисовывал те же числа. Период как у ТВ — 3 с. */
-    setInterval(function () { loadTorrents(true); }, 3000);
+    setInterval(function () {
+      if (document.hidden === true) { return; }
+      loadTorrents(true);
+    }, 3000);
     loadRoots();
     loadFiles('');
     loadClientLog();
-    setInterval(loadClientLog, 15000);
+    setInterval(function () {
+      if (document.hidden === true) { return; }
+      loadClientLog();
+    }, 15000);
+    if (document.addEventListener) {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden === false) {
+          loadHealth();
+          loadTorrents(true);
+          loadClientLog();
+        }
+      });
+    }
   } catch (e) {
     if (window.console && console.error) {
       console.error('[морда] не запустилась: ' + (e && e.message ? e.message : e));

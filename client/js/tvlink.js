@@ -104,8 +104,11 @@
     } else {
       queue = [source];
     }
-    var startSec = Number(args.startSec) || 0;
-    ORC.player.start(source, { startPositionSec: startSec }).catch(function (err) {
+    var startOpts = {};
+    if (args.startSec !== undefined && args.startSec !== null && !isNaN(Number(args.startSec))) {
+      startOpts.startPositionSec = Number(args.startSec);
+    }
+    ORC.player.start(source, startOpts).catch(function (err) {
       ORC.ui.toast(ORC.err(err) || 'Не удалось начать воспроизведение', 'error');
     });
     return true;
@@ -124,9 +127,10 @@
     for (i = 0; i < queue.length; i += 1) {
       var s = queue[i];
       var same = s.type === 'torrent'
-        ? (current && s.hash === current.hash)
+        ? (current && s.hash === current.hash &&
+            (s.fileId === undefined || Number(s.fileId || 0) === Number(current.fileId || 0)))
         : (s.id && s.id === (current && current.id));
-      if (same) { idx = i; }
+      if (same) { idx = i; break; }
     }
     var next = queue[(idx + step + queue.length) % queue.length];
     ORC.player.start(next, {}).catch(function (err) {
