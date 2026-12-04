@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { formatErrorDetails, type Logger } from './logger.js';
 import type { Job } from './types.js';
 
 export type JobReporter = {
@@ -10,9 +11,11 @@ export class JobManager {
   private readonly dedupeKeys = new Map<string, string>();
   private readonly order: string[] = [];
   private readonly maxHistory: number;
+  private readonly log?: Logger;
 
-  constructor(maxHistory = 100) {
+  constructor(maxHistory = 100, log?: Logger) {
     this.maxHistory = maxHistory;
+    this.log = log;
   }
 
   public submit(
@@ -25,6 +28,7 @@ export class JobManager {
       const existingId = this.dedupeKeys.get(fullKey);
       const existing = existingId ? this.jobs.get(existingId) : undefined;
       if (existing && (existing.state === 'running' || existing.state === 'queued')) {
+        this.log?.debug('задача дедуплицирована', { id: existing.id, kind, dedupeKey });
         return existing.id;
       }
     }
@@ -51,6 +55,8 @@ export class JobManager {
         this.jobs.delete(oldest);
       }
     }
+
+    this.log?.info('задача запущена', { id, kind, ...(dedupeKey ? { dedupeKey } : {}) });
 
     const rep: JobReporter = {
       progress: (fraction: number, message?: string) => {
@@ -81,6 +87,7 @@ export class JobManager {
         current.message = 'готово';
         current.result = result;
         current.updatedAt = new Date().toISOString();
+        this.log?.info('задача завершена', { id, kind, result });
       })
       .catch((err: unknown) => {
         if (fullKey && this.dedupeKeys.get(fullKey) === id) {
@@ -94,6 +101,11 @@ export class JobManager {
         current.error = err instanceof Error ? err.message : String(err);
         current.message = current.error;
         current.updatedAt = new Date().toISOString();
+        this.log?.error('ошибка фоновой задачи', {
+          id,
+          kind,
+          error: formatErrorDetails(err),
+        });
       });
 
     return id;

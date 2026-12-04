@@ -205,7 +205,11 @@
 
   function fail(what, err) {
     var code = err && err.code ? ' (' + err.code + ')' : '';
-    toast(what + ': ' + (err && err.message ? err.message : 'неизвестная ошибка') + code, 'err');
+    var reason = err && err.details && err.details.reason ? ' — ' + err.details.reason : '';
+    if (window.console && console.error) {
+      console.error('[orc] ' + what + ':', err && err.code, err && err.message, err && err.details);
+    }
+    toast(what + ': ' + (err && err.message ? err.message : 'неизвестная ошибка') + reason + code, 'err');
   }
 
   function mbps(bytesPerSec) {

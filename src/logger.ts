@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { LogEntry } from './types.js';
 
 const SECRET_KEYS = new Set([
@@ -15,6 +17,7 @@ const SECRET_KEYS = new Set([
 
 const URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
 const QUERY_SECRET_PATTERN = /(^|[?&\s])(?:token|auth|password|key|secret)=[^&#\s"'<>]*/gi;
+const LOG_FILE_RE = /^orc-(\d{4}-\d{2}-\d{2})\.log$/;
 
 export function safeDiagnosticText(text: string): string {
   const withoutUrlSecrets = text.replace(URL_PATTERN, (raw) => {
@@ -60,7 +63,60 @@ export function redactValue(value: unknown, depth = 0): unknown {
   return value;
 }
 
+export function formatErrorDetails(err: unknown, depth = 0): Record<string, unknown> {
+  if (err === null || err === undefined) {
+    return { message: String(err) };
+  }
+  if (!(err instanceof Error)) {
+    if (typeof err === 'object') {
+      return redactValue(err) as Record<string, unknown>;
+    }
+    return { message: safeDiagnosticText(String(err)) };
+  }
+  const sysErr = err as NodeJS.ErrnoException & {
+    status?: unknown;
+    details?: unknown;
+    cause?: unknown;
+  };
+  const out: Record<string, unknown> = {
+    name: err.name,
+    message: safeDiagnosticText(err.message || ''),
+  };
+  if (sysErr.code !== undefined) {
+    out.code = sysErr.code;
+  }
+  if (sysErr.errno !== undefined) {
+    out.errno = sysErr.errno;
+  }
+  if (sysErr.syscall !== undefined) {
+    out.syscall = sysErr.syscall;
+  }
+  if (sysErr.path !== undefined) {
+    out.fsPath = safeDiagnosticText(String(sysErr.path));
+  }
+  if (sysErr.status !== undefined) {
+    out.status = sysErr.status;
+  }
+  if (sysErr.details !== undefined) {
+    out.details = redactValue(sysErr.details);
+  }
+  if (err.stack) {
+    out.stack = safeDiagnosticText(err.stack);
+  }
+  if (depth < 2 && sysErr.cause !== undefined) {
+    out.cause = formatErrorDetails(sysErr.cause, depth + 1);
+  }
+  return out;
+}
+
 export type LogLevel = LogEntry['level'];
+
+export interface LoggerOptions {
+  dir?: string;
+  keepDays?: number;
+  stdout?: boolean;
+  maxEntries?: number;
+}
 
 const LEVEL_RANK: Record<LogLevel, number> = {
   debug: 0,
@@ -69,18 +125,55 @@ const LEVEL_RANK: Record<LogLevel, number> = {
   error: 3,
 };
 
+function localDateStamp(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export class Logger {
   private readonly entries: LogEntry[] = [];
   private readonly maxEntries: number;
   private minLevel: LogLevel;
+  private logDir: string | null = null;
+  private keepDays = 7;
+  private writeToStdout = true;
+  private lastPrunedStamp = '';
+  private diskWarned = false;
 
-  constructor(level: LogLevel = 'info', maxEntries = 2000) {
+  constructor(level: LogLevel = 'info', maxEntriesOrOpts: number | LoggerOptions = 2000) {
     this.minLevel = level;
-    this.maxEntries = maxEntries;
+    if (typeof maxEntriesOrOpts === 'number') {
+      this.maxEntries = maxEntriesOrOpts;
+    } else {
+      this.maxEntries = maxEntriesOrOpts.maxEntries ?? 2000;
+      this.writeToStdout = maxEntriesOrOpts.stdout ?? true;
+      this.setDir(maxEntriesOrOpts.dir ?? '', maxEntriesOrOpts.keepDays ?? 7);
+    }
   }
 
   public setLevel(level: LogLevel): void {
     this.minLevel = level;
+  }
+
+  public setDir(dir: string, keepDays = this.keepDays): void {
+    const trimmed = String(dir || '').trim();
+    this.keepDays = Math.max(1, Math.min(365, Math.round(keepDays || 7)));
+    if (!trimmed || trimmed.toLowerCase() === 'none') {
+      this.logDir = null;
+      return;
+    }
+    this.logDir = path.resolve(trimmed);
+    this.lastPrunedStamp = '';
+    this.diskWarned = false;
+  }
+
+  public currentFilePath(date: Date = new Date()): string {
+    if (!this.logDir) {
+      return '';
+    }
+    return path.join(this.logDir, `orc-${localDateStamp(date)}.log`);
   }
 
   public debug(msg: string, attrs?: Record<string, unknown>): void {
@@ -103,8 +196,9 @@ export class Logger {
     if (LEVEL_RANK[level] < LEVEL_RANK[this.minLevel]) {
       return;
     }
+    const now = new Date();
     const entry: LogEntry = {
-      time: new Date().toISOString(),
+      time: now.toISOString(),
       level,
       msg: safeDiagnosticText(msg),
     };
@@ -114,6 +208,82 @@ export class Logger {
     this.entries.push(entry);
     if (this.entries.length > this.maxEntries) {
       this.entries.splice(0, this.entries.length - this.maxEntries);
+    }
+
+    const line = JSON.stringify(entry);
+    if (this.writeToStdout) {
+      try {
+        if (level === 'error' || level === 'warn') {
+          process.stderr.write(`${line}\n`);
+        } else {
+          process.stdout.write(`${line}\n`);
+        }
+      } catch {
+        // Ignore broken stdout/stderr pipe
+      }
+    }
+
+    if (this.logDir) {
+      this.appendToDisk(now, line);
+    }
+  }
+
+  private appendToDisk(now: Date, line: string): void {
+    if (!this.logDir) {
+      return;
+    }
+    const stamp = localDateStamp(now);
+    const filePath = path.join(this.logDir, `orc-${stamp}.log`);
+    try {
+      fs.mkdirSync(this.logDir, { recursive: true });
+      fs.appendFileSync(filePath, `${line}\n`, 'utf8');
+      if (this.lastPrunedStamp !== stamp) {
+        this.lastPrunedStamp = stamp;
+        this.pruneOldFiles(now);
+      }
+    } catch (err) {
+      if (!this.diskWarned) {
+        this.diskWarned = true;
+        try {
+          process.stderr.write(
+            `${JSON.stringify({
+              time: now.toISOString(),
+              level: 'error',
+              msg: 'не удалось записать файл журнала',
+              filePath,
+              error: err instanceof Error ? err.message : String(err),
+            })}\n`,
+          );
+        } catch {
+          // Ignore stderr write failure
+        }
+      }
+    }
+  }
+
+  private pruneOldFiles(now: Date): void {
+    if (!this.logDir) {
+      return;
+    }
+    const cutoffMs = now.getTime() - this.keepDays * 86_400_000;
+    try {
+      const names = fs.readdirSync(this.logDir);
+      for (const name of names) {
+        const m = LOG_FILE_RE.exec(name);
+        if (!m) {
+          continue;
+        }
+        const fileTs = Date.parse(`${m[1]}T23:59:59Z`);
+        if (Number.isFinite(fileTs) && fileTs < cutoffMs) {
+          try {
+            fs.unlinkSync(path.join(this.logDir, name));
+          } catch {
+            // Ignore locked old log file
+          }
+        }
+      }
+    } catch {
+      // Ignore prune errors
     }
   }
 

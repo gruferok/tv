@@ -7,7 +7,12 @@ import { after, before, describe, it } from 'node:test';
 import { createApp } from '../server.js';
 
 function startTestServer(env: NodeJS.ProcessEnv = {}) {
-  const { app, deps } = createApp({ ...process.env, ...env });
+  const { app, deps } = createApp({
+    ORC_LOG_DIR: 'none',
+    ORC_LOG_STDOUT: 'false',
+    ...process.env,
+    ...env,
+  });
   return new Promise<{
     baseUrl: string;
     deps: typeof deps;
@@ -687,6 +692,85 @@ describe('orc Node.js/Express API & security', () => {
       }
     } finally {
       fs.rmSync(persistDir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes detailed JSON logs to daily log file with request trace, error stack, and token redaction', async () => {
+    const logTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orc-logtest-'));
+    const logFolder = path.join(logTestDir, 'logs');
+    const sampleDir = path.join(logTestDir, 'media');
+    fs.mkdirSync(sampleDir, { recursive: true });
+    fs.writeFileSync(path.join(sampleDir, 'clip.mp4'), 'VIDEO');
+
+    const logSrv = await startTestServer({
+      ORC_AUTH_TOKEN: 'supersecret-token-xyz',
+      ORC_AUTH_DISABLED: 'false',
+      ORC_LOG_DIR: logFolder,
+      ORC_FILES_ROOTS: sampleDir,
+    });
+    try {
+      // 1. Valid files listing + direct play
+      const browse = await reqJson(
+        `${logSrv.baseUrl}/api/v1/files?path=${encodeURIComponent(sampleDir)}`,
+        { headers: { Authorization: 'Bearer supersecret-token-xyz' } },
+      );
+      assert.equal(browse.status, 200);
+      assert.ok(browse.headers.get('x-request-id'));
+
+      const play = await reqJson(`${logSrv.baseUrl}/api/v1/play`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer supersecret-token-xyz',
+        },
+        body: JSON.stringify({
+          source: { type: 'file', path: path.join(sampleDir, 'clip.mp4') },
+        }),
+      });
+      assert.equal(play.status, 200);
+
+      // 2. Missing path produces warning entry with query context
+      const missing = await reqJson(
+        `${logSrv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(logTestDir, 'missing-dir'))}`,
+        { headers: { Authorization: 'Bearer supersecret-token-xyz' } },
+      );
+      assert.equal(missing.status, 404);
+
+      // 3. Simulated unexpected internal failure logs full stack trace & request details
+      const origListFiles = logSrv.deps.store.listFiles.bind(logSrv.deps.store);
+      logSrv.deps.store.listFiles = async () => {
+        throw new Error('simulated disk crash in listFiles');
+      };
+      try {
+        const crash = await reqJson(
+          `${logSrv.baseUrl}/api/v1/files?path=${encodeURIComponent(sampleDir)}`,
+          { headers: { Authorization: 'Bearer supersecret-token-xyz' } },
+        );
+        assert.equal(crash.status, 500);
+        assert.equal(crash.body.error.code, 'INTERNAL');
+        assert.match(crash.body.error.details.reason, /simulated disk crash/);
+      } finally {
+        logSrv.deps.store.listFiles = origListFiles;
+      }
+
+      // 4. Verify /api/v1/logs exposes active file path and disk log has structured redacted entries
+      const logsApi = await reqJson(`${logSrv.baseUrl}/api/v1/logs?tail=200`, {
+        headers: { Authorization: 'Bearer supersecret-token-xyz' },
+      });
+      assert.equal(logsApi.status, 200);
+      assert.ok(logsApi.body.file);
+      assert.ok(fs.existsSync(logsApi.body.file), `Expected log file to exist: ${logsApi.body.file}`);
+
+      const rawLog = fs.readFileSync(logsApi.body.file, 'utf8');
+      assert.doesNotMatch(rawLog, /supersecret-token-xyz/);
+      assert.match(rawLog, /files\.listFiles старт/);
+      assert.match(rawLog, /play\.startPlay файловая сессия готова/);
+      assert.match(rawLog, /ошибка обработчика API/);
+      assert.match(rawLog, /simulated disk crash in listFiles/);
+      assert.match(rawLog, /"stack":/);
+    } finally {
+      await logSrv.close();
+      fs.rmSync(logTestDir, { recursive: true, force: true });
     }
   });
 });

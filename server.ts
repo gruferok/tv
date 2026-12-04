@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type Express } from 'express';
 import { APP_VERSION, ConfigManager } from './src/config.js';
 import { JobManager } from './src/jobs.js';
-import { Logger } from './src/logger.js';
+import { formatErrorDetails, Logger, redactValue } from './src/logger.js';
 import { createApiErrorMiddleware, createApiRouter, type AppDeps } from './src/routes.js';
 import { MediaStore } from './src/store.js';
 import { TVLinkHub } from './src/tvlink.js';
@@ -17,12 +17,24 @@ export interface AppInstance {
   deps: AppDeps;
 }
 
+const PRIORITY_ACCESS_PREFIXES = [
+  '/api/v1/files',
+  '/api/v1/file/',
+  '/api/v1/play',
+  '/api/v1/library',
+  '/api/v1/config',
+];
+
 export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
   const cfg = new ConfigManager(env);
   const snap = cfg.snapshot();
-  const log = new Logger(snap.log.level);
-  const jobs = new JobManager();
-  const store = new MediaStore(cfg);
+  const log = new Logger(snap.log.level, {
+    dir: snap.log.dir,
+    keepDays: snap.log.keepDays,
+    stdout: env.ORC_LOG_STDOUT !== 'false',
+  });
+  const jobs = new JobManager(100, log);
+  const store = new MediaStore(cfg, log);
   const link = new TVLinkHub(log, snap.tvlink.ttlSec, snap.tvlink.maxQueue);
 
   const deps: AppDeps = {
@@ -35,12 +47,19 @@ export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
     metrics: { requests: 0, errors5xx: 0 },
   };
 
+  let reqSeq = 0;
+
   const app = express();
   app.disable('x-powered-by');
 
-  // Security headers + request metrics + access log (no query tokens logged)
+  // Security headers + request ID + request metrics + structured access log (secrets redacted)
   app.use((req, res, next) => {
     deps.metrics.requests += 1;
+    reqSeq += 1;
+    const reqId = `req-${reqSeq}`;
+    res.locals.reqId = reqId;
+    res.setHeader('X-Request-Id', reqId);
+
     const startMs = Date.now();
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -59,16 +78,34 @@ export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
       return;
     }
 
+    const clientRaw = req.ip || req.socket.remoteAddress || '';
+    const client = clientRaw.startsWith('::ffff:') ? clientRaw.slice(7) : clientRaw;
+    const isPriority = PRIORITY_ACCESS_PREFIXES.some((p) => req.path.startsWith(p));
+    const safeQuery =
+      req.query && Object.keys(req.query).length > 0
+        ? (redactValue(req.query) as Record<string, unknown>)
+        : undefined;
+
     res.on('finish', () => {
       const durMs = Date.now() - startMs;
       const slowOk = req.path !== '/api/v1/tv/commands';
-      if (req.path === '/api/v1/health' || (durMs > 2000 && slowOk) || res.statusCode >= 400) {
-        deps.log.info('http', {
-          method: req.method,
-          path: req.path,
-          status: res.statusCode,
-          ms: durMs,
-        });
+      const meta = {
+        reqId,
+        method: req.method,
+        path: req.path,
+        ...(safeQuery ? { query: safeQuery } : {}),
+        status: res.statusCode,
+        ms: durMs,
+        client,
+      };
+      if (res.statusCode >= 500) {
+        deps.log.error('http', meta);
+      } else if (res.statusCode >= 400 && res.statusCode !== 401) {
+        deps.log.warn('http', meta);
+      } else if (isPriority || (durMs > 1000 && slowOk)) {
+        deps.log.info('http', meta);
+      } else if (req.path === '/api/v1/health') {
+        deps.log.debug('http', meta);
       }
     });
     next();
@@ -156,20 +193,46 @@ const isEntrypoint =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isEntrypoint) {
+  const configPath = process.env.ORC_CONFIG_PATH || 'data/orc.config.json';
   const { app, deps } = createApp({
     ...process.env,
-    ORC_CONFIG_PATH: process.env.ORC_CONFIG_PATH || 'data/orc.config.json',
+    ORC_CONFIG_PATH: configPath,
   });
-  const port = Number(process.env.PORT) || deps.cfg.snapshot().http.apiPort || 3000;
+  const snap = deps.cfg.snapshot();
+  const port = Number(process.env.PORT) || snap.http.apiPort || 3000;
   const host = '0.0.0.0';
 
+  process.on('uncaughtException', (err) => {
+    deps.log.error('неперехваченное исключение процесса', {
+      error: formatErrorDetails(err),
+    });
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    deps.log.error('необработанное отклонение Promise', {
+      error: formatErrorDetails(reason),
+    });
+  });
+
   const server = app.listen(port, host, () => {
+    const logFile = deps.log.currentFilePath();
     deps.log.info('HTTP-сервер запущен', {
       addr: `${host}:${port}`,
       version: APP_VERSION,
+      platform: process.platform,
+      arch: process.arch,
+      node: process.version,
+      cwd: process.cwd(),
+      configPath: path.resolve(configPath),
+      logFile,
+      logLevel: snap.log.level,
       authDisabled: !deps.cfg.authRequired(),
+      restrictToRoots: snap.files.restrictToRoots,
+      roots: snap.files.roots,
     });
-    console.log(`orc listening on http://${host}:${port} (${APP_VERSION})`);
+    console.log(
+      `orc listening on http://${host}:${port} (${APP_VERSION})${logFile ? ` [log: ${logFile}]` : ''}`,
+    );
   });
 
   const shutdown = (sig: string) => {

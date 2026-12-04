@@ -135,7 +135,13 @@ function makeEnv(handlers) {
         return Promise.resolve({
           ok: false, status: 500,
           json: function () {
-            return Promise.resolve({ error: { code: 'INTERNAL', message: 'сломалось' } });
+            return Promise.resolve({
+              error: {
+                code: 'INTERNAL',
+                message: 'сломалось',
+                details: { reason: 'EPERM: доступ запрещён' }
+              }
+            });
           }
         });
       }
@@ -596,7 +602,8 @@ Promise.resolve()
         check('ошибка показывает тост err, а не alert',
               t.className.indexOf('err') >= 0, t.className);
         check('в тосте ошибки есть текст причины',
-              t.textContent.indexOf('сломалось') >= 0, t.textContent);
+              t.textContent.indexOf('сломалось') >= 0
+              && t.textContent.indexOf('EPERM: доступ запрещён') >= 0, t.textContent);
         check('и код ошибки',
               t.textContent.indexOf('INTERNAL') >= 0, t.textContent);
         check('на тост поставлен таймер',

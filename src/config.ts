@@ -106,6 +106,11 @@ export class ConfigManager {
     this.persistPath =
       rawCfgPath && rawCfgPath.toLowerCase() !== 'none' ? path.resolve(rawCfgPath) : null;
 
+    const rawLogDir = (env.ORC_LOG_DIR || '').trim();
+    const envLogDir = rawLogDir || 'logs';
+    const rawLogLevel = (env.ORC_LOG_LEVEL || '').trim().toLowerCase() as LogLevel;
+    const hasEnvLogLevel = VALID_LOG_LEVELS.has(rawLogLevel);
+
     this.cfg = {
       version: 1,
       http: {
@@ -172,8 +177,8 @@ export class ConfigManager {
         maxConcurrent: 2,
       },
       log: {
-        level: 'info',
-        dir: 'logs',
+        level: hasEnvLogLevel ? rawLogLevel : 'info',
+        dir: envLogDir,
         keepDays: 7,
         connectionsLog: false,
       },
@@ -195,6 +200,12 @@ export class ConfigManager {
     };
 
     this.loadFromDisk();
+    if (rawLogDir) {
+      this.cfg.log.dir = rawLogDir;
+    }
+    if (hasEnvLogLevel) {
+      this.cfg.log.level = rawLogLevel;
+    }
   }
 
   private loadFromDisk(): void {

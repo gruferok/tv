@@ -4,7 +4,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { APP_VERSION, type ConfigManager } from './config.js';
 import type { JobManager } from './jobs.js';
-import type { Logger } from './logger.js';
+import { formatErrorDetails, redactValue, type Logger } from './logger.js';
 import { MediaStore, SESSION_ID_RE } from './store.js';
 import { validateTVStatePayload, type TVLinkHub } from './tvlink.js';
 import {
@@ -132,18 +132,78 @@ function parseSinceParam(raw: unknown): number {
   return n;
 }
 
+const LOGGED_CLIENT_ERR_PREFIXES = ['/files', '/file', '/play', '/library', '/torrents', '/config'];
+
+function sanitizeQueryForLog(query: Request['query']): Record<string, unknown> | undefined {
+  if (!query || typeof query !== 'object') {
+    return undefined;
+  }
+  const entries = Object.entries(query as Record<string, unknown>);
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of entries) {
+    clean[k] = v;
+  }
+  return redactValue(clean) as Record<string, unknown>;
+}
+
+function summarizeBodyForLog(req: Request): unknown {
+  if (!req.body || typeof req.body !== 'object') {
+    return undefined;
+  }
+  return redactValue(req.body);
+}
+
+function shouldWarnClientError(reqPath: string, status: number): boolean {
+  if (status < 400 || status >= 500) {
+    return false;
+  }
+  if (status === 401) {
+    return false;
+  }
+  return LOGGED_CLIENT_ERR_PREFIXES.some((prefix) => reqPath.startsWith(prefix));
+}
+
 function sendError(res: Response, deps: AppDeps, req: Request, err: unknown): void {
   const apiErr =
     err instanceof ApiError
       ? err
       : errInternal(err);
 
+  const reqId = typeof res.locals?.reqId === 'string' ? res.locals.reqId : undefined;
+  const fullPath = (req.originalUrl || req.path || '').split('?')[0];
+  const query = sanitizeQueryForLog(req.query);
+  const client = remoteHost(req);
+
   if (apiErr.status >= 500) {
     deps.metrics.errors5xx += 1;
     deps.log.error('ошибка обработчика API', {
-      path: req.path,
+      ...(reqId ? { reqId } : {}),
+      method: req.method,
+      path: fullPath,
+      client,
+      status: apiErr.status,
       code: apiErr.code,
-      err: err instanceof Error ? err.message : String(err),
+      message: apiErr.message,
+      ...(query ? { query } : {}),
+      ...(req.body && typeof req.body === 'object' ? { body: summarizeBodyForLog(req) } : {}),
+      ...(apiErr.details ? { details: apiErr.details } : {}),
+      error: formatErrorDetails(err),
+    });
+  } else if (shouldWarnClientError(req.path || fullPath, apiErr.status)) {
+    deps.log.warn('ошибка запроса API', {
+      ...(reqId ? { reqId } : {}),
+      method: req.method,
+      path: fullPath,
+      client,
+      status: apiErr.status,
+      code: apiErr.code,
+      message: apiErr.message,
+      ...(query ? { query } : {}),
+      ...(req.body && typeof req.body === 'object' ? { body: summarizeBodyForLog(req) } : {}),
+      ...(apiErr.details ? { details: apiErr.details } : {}),
     });
   }
 
@@ -285,7 +345,7 @@ export function createApiRouter(deps: AppDeps): Router {
     const level = typeof req.query.level === 'string' ? req.query.level : undefined;
     sendJson(res, 200, {
       entries: deps.log.recent(tail, level),
-      file: '',
+      file: deps.log.currentFilePath(),
     });
   });
 
@@ -306,6 +366,10 @@ export function createApiRouter(deps: AppDeps): Router {
   router.post('/debug/bundle', (_req, res) => {
     sendJson(res, 200, {
       version: APP_VERSION,
+      platform: process.platform,
+      nodeVersion: process.version,
+      cwd: process.cwd(),
+      logFile: deps.log.currentFilePath(),
       config: deps.cfg.masked(),
       logs: deps.log.recent(200),
       jobs: deps.jobs.list(20),
@@ -375,15 +439,30 @@ export function createApiRouter(deps: AppDeps): Router {
   });
 
   router.get('/files', async (req, res, next) => {
+    const reqId = typeof res.locals?.reqId === 'string' ? res.locals.reqId : undefined;
     try {
-      const reqPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const rawPathParam = Array.isArray(req.query.path) ? req.query.path[0] : req.query.path;
+      const reqPath = typeof rawPathParam === 'string' ? rawPathParam : '';
       const sortBy = typeof req.query.sort === 'string' ? req.query.sort : 'name';
+      deps.log.debug('GET /api/v1/files запрос', {
+        ...(reqId ? { reqId } : {}),
+        client: remoteHost(req),
+        reqPath: reqPath || '<root>',
+        sortBy,
+      });
       const resolvedPath = reqPath.trim() ? deps.store.normalizeBrowsePath(reqPath) : '';
       const entries = await deps.store.listFiles(reqPath, sortBy);
       const snapFiles = deps.cfg.snapshot().files;
+      const parent = deps.store.resolveParentPath(reqPath);
+      deps.log.info('GET /api/v1/files ответ', {
+        ...(reqId ? { reqId } : {}),
+        resolvedPath: resolvedPath || '<root>',
+        parent,
+        entriesCount: entries.length,
+      });
       sendJson(res, 200, {
         path: resolvedPath,
-        parent: deps.store.resolveParentPath(reqPath),
+        parent,
         roots: snapFiles.roots,
         restrictToRoots: snapFiles.restrictToRoots,
         entries,
@@ -513,6 +592,7 @@ export function createApiRouter(deps: AppDeps): Router {
   // ---- Playback & Streaming ----
 
   router.post('/play', (req, res) => {
+    const reqId = typeof res.locals?.reqId === 'string' ? res.locals.reqId : undefined;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
       string,
       unknown
@@ -528,6 +608,13 @@ export function createApiRouter(deps: AppDeps): Router {
     const authQuery = deps.cfg.authRequired()
       ? `?token=${encodeURIComponent(deps.cfg.token())}`
       : '';
+
+    deps.log.info('POST /api/v1/play запрос', {
+      ...(reqId ? { reqId } : {}),
+      client: remoteHost(req),
+      source: redactValue(source),
+      startPositionSec: typeof body.startPositionSec === 'number' ? body.startPositionSec : undefined,
+    });
 
     const result = deps.store.startPlay(
       {
@@ -547,8 +634,10 @@ export function createApiRouter(deps: AppDeps): Router {
       },
     );
     deps.log.info('сессия воспроизведения запущена', {
+      ...(reqId ? { reqId } : {}),
       session: result.session,
       mode: result.mode,
+      stream: result.stream,
     });
     sendJson(res, 200, result);
   });
@@ -653,6 +742,13 @@ export function createApiRouter(deps: AppDeps): Router {
       }
       const stream = fs.createReadStream(filePath, opts);
       stream.on('error', (err) => {
+        deps.log.error('ошибка чтения потока файла', {
+          reqId: typeof res.locals?.reqId === 'string' ? res.locals.reqId : undefined,
+          filePath,
+          opts,
+          headersSent: res.headersSent,
+          error: formatErrorDetails(err),
+        });
         if (!res.headersSent) {
           next(err);
         } else {
@@ -694,15 +790,34 @@ export function createApiRouter(deps: AppDeps): Router {
   const handleFileRequest = (req: Request, res: Response, next: NextFunction) => {
     const id = String(req.params.id || '');
     const { filePath, size, mimeType } = deps.store.getStreamableFile(id);
+    deps.log.info('отдача медиафайла по id', {
+      reqId: typeof res.locals?.reqId === 'string' ? res.locals.reqId : undefined,
+      method: req.method,
+      sourceId: id,
+      filePath,
+      size,
+      range: req.get('range') || '',
+      client: remoteHost(req),
+    });
     sendRangedFile(req, res, next, filePath, size, mimeType);
   };
 
   const handleFileDownload = (req: Request, res: Response, next: NextFunction) => {
-    const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
+    const rawPathParam = Array.isArray(req.query.path) ? req.query.path[0] : req.query.path;
+    const rawPath = typeof rawPathParam === 'string' ? rawPathParam : '';
     if (!rawPath.trim()) {
       throw errBadRequest('нужно указать параметр path');
     }
     const { filePath, fileName, size, mimeType } = deps.store.getDownloadableFile(rawPath);
+    deps.log.info('скачивание файла по пути', {
+      reqId: typeof res.locals?.reqId === 'string' ? res.locals.reqId : undefined,
+      method: req.method,
+      filePath,
+      size,
+      inline: req.query.inline === '1',
+      range: req.get('range') || '',
+      client: remoteHost(req),
+    });
     const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
     const safeAscii = fileName.replace(/["\\\r\n]/g, '_');
     res.setHeader(

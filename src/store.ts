@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ConfigManager } from './config.js';
 import type { JobReporter } from './jobs.js';
-import { redactValue, safeDiagnosticText } from './logger.js';
+import { formatErrorDetails, redactValue, safeDiagnosticText, type Logger } from './logger.js';
 import {
   errBadRequest,
   errNotFound,
@@ -132,6 +132,7 @@ export const SESSION_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 
 export class MediaStore {
   private readonly cfg: ConfigManager;
+  private readonly log?: Logger;
   private sourceSeq = 0;
   private readonly mediaItems = new Map<string, MediaItem>();
   private readonly mediaSources = new Map<string, MediaSource>();
@@ -152,8 +153,9 @@ export class MediaStore {
   private clientLogLastAt?: string;
   private readonly clientLogRates = new Map<string, { windowStart: number; count: number }>();
 
-  constructor(cfg: ConfigManager) {
+  constructor(cfg: ConfigManager, log?: Logger) {
     this.cfg = cfg;
+    this.log = log;
   }
 
   private resolvedRoots(): string[] {
@@ -243,18 +245,25 @@ export class MediaStore {
     const out: FileEntryDTO[] = [];
 
     const pushDir = (dirPath: string, label?: string) => {
-      const normalized = this.normalizeBrowsePath(dirPath);
-      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-      if (seen.has(key)) {
-        return;
+      try {
+        const normalized = this.normalizeBrowsePath(dirPath);
+        const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+        if (seen.has(key)) {
+          return;
+        }
+        seen.add(key);
+        out.push({
+          type: 'dir',
+          name: label || path.basename(normalized) || normalized,
+          path: normalized,
+          media: false,
+        });
+      } catch (err) {
+        this.log?.warn('files.quickLocations: пропущен некорректный корень', {
+          dirPath,
+          error: formatErrorDetails(err),
+        });
       }
-      seen.add(key);
-      out.push({
-        type: 'dir',
-        name: label || path.basename(normalized) || normalized,
-        path: normalized,
-        media: false,
-      });
     };
 
     for (const root of filesCfg.roots) {
@@ -264,10 +273,21 @@ export class MediaStore {
     }
 
     if (filesCfg.restrictToRoots) {
+      this.log?.info('files.quickLocations: режим strict roots', {
+        count: out.length,
+        paths: out.map((x) => x.path),
+      });
       return out;
     }
 
-    const home = os.homedir();
+    let home = '';
+    try {
+      home = os.homedir();
+    } catch (err) {
+      this.log?.warn('files.quickLocations: os.homedir завершился ошибкой', {
+        error: formatErrorDetails(err),
+      });
+    }
     if (home) {
       const homeCandidates: Array<{ sub?: string; label: string }> = [
         { label: `Домашняя папка (${path.basename(home) || home})` },
@@ -283,8 +303,11 @@ export class MediaStore {
           if (st.isDirectory()) {
             pushDir(candidate, item.label);
           }
-        } catch {
-          // Optional folder not present
+        } catch (err) {
+          this.log?.debug('files.quickLocations: папка профиля недоступна', {
+            candidate,
+            error: formatErrorDetails(err),
+          });
         }
       }
     }
@@ -299,8 +322,14 @@ export class MediaStore {
             if (st.isDirectory()) {
               pushDir(drive, `Диск ${letter}:`);
             }
-          } catch {
-            // Drive absent or offline
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code && !isMissingFsCode(code)) {
+              this.log?.warn('files.quickLocations: ошибка проверки диска Windows', {
+                drive,
+                error: formatErrorDetails(err),
+              });
+            }
           }
         }),
       );
@@ -308,16 +337,33 @@ export class MediaStore {
       pushDir('/', 'Корень диска (/)');
     }
 
+    this.log?.info('files.quickLocations готово', {
+      count: out.length,
+      paths: out.map((x) => x.path),
+    });
     return out;
   }
 
   public async listFiles(reqPath: string, sortBy = 'name'): Promise<FileEntryDTO[]> {
     const trimmed = String(reqPath || '').trim();
+    const filesSnap = this.cfg.snapshot().files;
+    this.log?.info('files.listFiles старт', {
+      reqPath: trimmed || '<root>',
+      sortBy,
+      restrictToRoots: filesSnap.restrictToRoots,
+      roots: filesSnap.roots,
+    });
     if (!trimmed) {
       return this.listQuickLocations();
     }
     const resolved = this.normalizeBrowsePath(trimmed);
-    if (!this.isPathAllowed(resolved)) {
+    const allowed = this.isPathAllowed(resolved);
+    if (!allowed) {
+      this.log?.warn('files.listFiles отклонено ограничением корней', {
+        reqPath: trimmed,
+        resolved,
+        roots: filesSnap.roots,
+      });
       throw errBadRequest('путь находится вне разрешённых папок (files.roots)');
     }
 
@@ -326,28 +372,40 @@ export class MediaStore {
       targetStat = await fs.promises.stat(resolved);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (
-        code === 'ENOENT' ||
-        code === 'ENOTDIR' ||
-        code === 'ENODEV' ||
-        code === 'ENXIO' ||
-        code === 'EIO' ||
-        code === 'UNKNOWN'
-      ) {
+      this.log?.warn('files.listFiles: stat целевого пути завершился ошибкой', {
+        reqPath: trimmed,
+        resolved,
+        errnoCode: code,
+        error: formatErrorDetails(err),
+      });
+      if (isMissingFsCode(code)) {
         throw errNotFound('каталог');
       }
-      throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
+      throw errBadRequest(`не удалось открыть каталог (${code || 'FS_ERROR'}): ${(err as Error).message}`);
     }
+
     if (!targetStat.isDirectory()) {
-      const parent = this.resolveParentPath(resolved);
-      throw errBadRequest('указанный путь является файлом, а не папкой', {
-        isFile: true,
-        path: resolved,
-        name: path.basename(resolved),
-        size: targetStat.size,
-        media: this.isMediaExt(resolved),
-        ...(parent !== null ? { parent } : {}),
+      if (targetStat.isFile()) {
+        const parent = this.resolveParentPath(resolved);
+        this.log?.info('files.listFiles: указан файл вместо каталога', {
+          resolved,
+          size: targetStat.size,
+          parent,
+        });
+        throw errBadRequest('указанный путь является файлом, а не папкой', {
+          isFile: true,
+          path: resolved,
+          name: path.basename(resolved),
+          size: targetStat.size,
+          media: this.isMediaExt(resolved),
+          ...(parent !== null ? { parent } : {}),
+        });
+      }
+      this.log?.warn('files.listFiles: объект не является ни каталогом, ни файлом', {
+        resolved,
+        mode: targetStat.mode,
       });
+      throw errBadRequest('указанный путь не является папкой');
     }
 
     let dirents: fs.Dirent[];
@@ -355,32 +413,41 @@ export class MediaStore {
       dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (
-        code === 'ENOENT' ||
-        code === 'ENOTDIR' ||
-        code === 'ENODEV' ||
-        code === 'ENXIO' ||
-        code === 'EIO' ||
-        code === 'UNKNOWN'
-      ) {
+      this.log?.warn('files.listFiles: readdir завершился ошибкой', {
+        resolved,
+        errnoCode: code,
+        error: formatErrorDetails(err),
+      });
+      if (isMissingFsCode(code)) {
         throw errNotFound('каталог');
       }
-      throw errBadRequest(`не удалось прочитать каталог: ${(err as Error).message}`);
+      throw errBadRequest(`не удалось прочитать каталог (${code || 'FS_ERROR'}): ${(err as Error).message}`);
     }
 
     const entries: FileEntryDTO[] = [];
+    let excludedCount = 0;
+    let outsideRootsCount = 0;
+    let statFailedCount = 0;
+    const statSampleErrors: Array<{ name: string; error: Record<string, unknown> }> = [];
+
     for (const d of dirents) {
       if (this.isExcluded(d.name)) {
+        excludedCount += 1;
         continue;
       }
       const fullPath = path.join(resolved, d.name);
       if (!this.isPathAllowed(fullPath)) {
+        outsideRootsCount += 1;
         continue;
       }
       let stat: fs.Stats;
       try {
         stat = await fs.promises.stat(fullPath);
-      } catch {
+      } catch (err) {
+        statFailedCount += 1;
+        if (statSampleErrors.length < 5) {
+          statSampleErrors.push({ name: d.name, error: formatErrorDetails(err) });
+        }
         continue;
       }
       const mtime = safeIsoDate(stat.mtime);
@@ -418,6 +485,18 @@ export class MediaStore {
         return (b.mtime || '').localeCompare(a.mtime || '');
       }
       return a.name.localeCompare(b.name);
+    });
+
+    this.log?.info('files.listFiles готово', {
+      resolved,
+      totalDirents: dirents.length,
+      returned: entries.length,
+      dirs: entries.filter((e) => e.type === 'dir').length,
+      files: entries.filter((e) => e.type === 'file').length,
+      excludedCount,
+      outsideRootsCount,
+      statFailedCount,
+      ...(statSampleErrors.length > 0 ? { statSampleErrors } : {}),
     });
 
     return entries;
@@ -614,18 +693,26 @@ export class MediaStore {
   } {
     const src = this.mediaSources.get(sourceId);
     if (!src || src.type !== 'file') {
+      this.log?.warn('stream: источник не найден', { sourceId });
       throw errNotFound(`файл ${sourceId}`);
     }
     if (!this.isPathAllowed(src.path)) {
+      this.log?.warn('stream: источник вне разрешённых папок', { sourceId, filePath: src.path });
       throw errBadRequest('источник находится вне разрешённых папок (files.roots)');
     }
     let stat: fs.Stats;
     try {
       stat = fs.statSync(src.path);
-    } catch {
+    } catch (err) {
+      this.log?.warn('stream: statSync файла завершился ошибкой', {
+        sourceId,
+        filePath: src.path,
+        error: formatErrorDetails(err),
+      });
       throw errNotFound(`файл ${sourceId}`);
     }
     if (!stat.isFile()) {
+      this.log?.warn('stream: путь не является файлом', { sourceId, filePath: src.path });
       throw errNotFound(`файл ${sourceId}`);
     }
     const ext = path.extname(src.path).toLowerCase();
@@ -644,6 +731,7 @@ export class MediaStore {
   } {
     const resolved = this.normalizeBrowsePath(rawPath);
     if (!this.isPathAllowed(resolved)) {
+      this.log?.warn('download: путь вне разрешённых папок', { rawPath, resolved });
       throw errBadRequest('файл находится вне разрешённых папок (files.roots)');
     }
     let stat: fs.Stats;
@@ -651,12 +739,19 @@ export class MediaStore {
       stat = fs.statSync(resolved);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
+      this.log?.warn('download: statSync завершился ошибкой', {
+        rawPath,
+        resolved,
+        errnoCode: code,
+        error: formatErrorDetails(err),
+      });
+      if (isMissingFsCode(code)) {
         throw errNotFound(`файл ${path.basename(resolved)}`);
       }
-      throw errBadRequest(`не удалось открыть файл: ${(err as Error).message}`);
+      throw errBadRequest(`не удалось открыть файл (${code || 'FS_ERROR'}): ${(err as Error).message}`);
     }
     if (!stat.isFile()) {
+      this.log?.warn('download: путь не является файлом', { rawPath, resolved });
       throw errBadRequest('указанный путь не является файлом');
     }
     const ext = path.extname(resolved).toLowerCase();
@@ -762,6 +857,16 @@ export class MediaStore {
     const startSec = Math.max(0, Number(opts.startPositionSec) || 0);
     const session = `s_${crypto.randomBytes(8).toString('hex')}`;
 
+    this.log?.info('play.startPlay старт', {
+      session,
+      sourceType: source.type,
+      sourceId: source.id,
+      sourcePath: source.path,
+      hash: source.hash,
+      fileId: source.fileId,
+      startSec,
+    });
+
     if (source.type === 'file') {
       const id = (source.id || '').trim();
       const rawPath = (source.path || '').trim();
@@ -771,13 +876,24 @@ export class MediaStore {
         if (!src && rawPath) {
           const resolved = this.normalizeBrowsePath(rawPath);
           if (!this.isPathAllowed(resolved)) {
+            this.log?.warn('play.startPlay: путь файла вне разрешённых папок', { id, resolved });
             throw errBadRequest('файл вне разрешённых папок (files.roots)');
           }
           let stat: fs.Stats;
           try {
             stat = fs.statSync(resolved);
-          } catch {
-            throw errNotFound(`файл ${path.basename(resolved)}`);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            this.log?.warn('play.startPlay: statSync файла завершился ошибкой (by path fallback)', {
+              id,
+              resolved,
+              errnoCode: code,
+              error: formatErrorDetails(err),
+            });
+            if (isMissingFsCode(code)) {
+              throw errNotFound(`файл ${path.basename(resolved)}`);
+            }
+            throw errBadRequest(`не удалось открыть файл (${code || 'FS_ERROR'}): ${(err as Error).message}`);
           }
           if (!stat.isFile()) {
             throw errBadRequest('указанный путь не является файлом');
@@ -785,18 +901,29 @@ export class MediaStore {
           src = this.registerFileSource(resolved, stat.size);
         }
         if (!src || src.type !== 'file') {
+          this.log?.warn('play.startPlay: источник по id не найден', { id, rawPath });
           throw errNotFound(`источник ${id}`);
         }
       } else if (rawPath) {
         const resolved = this.normalizeBrowsePath(rawPath);
         if (!this.isPathAllowed(resolved)) {
+          this.log?.warn('play.startPlay: путь файла вне разрешённых папок', { resolved });
           throw errBadRequest('файл вне разрешённых папок (files.roots)');
         }
         let stat: fs.Stats;
         try {
           stat = fs.statSync(resolved);
-        } catch {
-          throw errNotFound(`файл ${path.basename(resolved)}`);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          this.log?.warn('play.startPlay: statSync файла завершился ошибкой', {
+            resolved,
+            errnoCode: code,
+            error: formatErrorDetails(err),
+          });
+          if (isMissingFsCode(code)) {
+            throw errNotFound(`файл ${path.basename(resolved)}`);
+          }
+          throw errBadRequest(`не удалось открыть файл (${code || 'FS_ERROR'}): ${(err as Error).message}`);
         }
         if (!stat.isFile()) {
           throw errBadRequest('указанный путь не является файлом');
@@ -828,6 +955,13 @@ export class MediaStore {
       };
       this.activeSessions.set(session, record);
       this.upsertHistory(record);
+      this.log?.info('play.startPlay файловая сессия готова', {
+        session,
+        sourceId: src.id,
+        filePath: src.path,
+        size: src.size,
+        streamUrl,
+      });
       return {
         session,
         mode: 'direct',
@@ -1251,6 +1385,17 @@ function sanitizeDetail(detail: string): string {
     }
   }
   return cleaned;
+}
+
+function isMissingFsCode(code: string | undefined): boolean {
+  return (
+    code === 'ENOENT' ||
+    code === 'ENOTDIR' ||
+    code === 'ENODEV' ||
+    code === 'ENXIO' ||
+    code === 'EIO' ||
+    code === 'UNKNOWN'
+  );
 }
 
 function safeIsoDate(d: Date | undefined): string | undefined {
