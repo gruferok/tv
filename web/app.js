@@ -73,6 +73,7 @@
           var msg = body && body.error ? body.error.message : ('HTTP ' + res.status);
           var err = new Error(msg);
           err.code = body && body.error ? body.error.code : 'HTTP_' + res.status;
+          err.details = body && body.error ? body.error.details : null;
           throw err;
         }
         return body;
@@ -484,6 +485,10 @@
 
   function normPath(p) {
     var s = String(p || '').replace(/^\s+|\s+$/g, '');
+    if ((s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') ||
+        (s.charAt(0) === "'" && s.charAt(s.length - 1) === "'")) {
+      s = s.slice(1, -1).replace(/^\s+|\s+$/g, '');
+    }
     if (!s) { return ''; }
     if (/^[a-zA-Z]:[\\/]*$/.test(s)) { return s.slice(0, 2) + '\\'; }
     if (s === '/') { return '/'; }
@@ -507,61 +512,80 @@
     return url;
   }
 
+  function renderFileEntries(entries, curPath, parent) {
+    var nav = [];
+    if (curPath) {
+      nav.push('<li><a href="#" class="dir-link" data-path="">↩ к папкам и дискам</a></li>');
+      if (parent !== null && parent !== undefined && normPath(parent) !== normPath(curPath)) {
+        nav.push('<li><a href="#" class="dir-link" data-path="' + escapeHtml(parent) + '">📁 .. (вверх)</a></li>');
+      }
+    }
+    var items = entries.map(function (e) {
+      if (e.type === 'dir') {
+        return '<li><a href="#" class="dir-link" data-path="' + escapeHtml(e.path) + '">📁 ' +
+          escapeHtml(e.name) + '</a></li>';
+      }
+      var dlUrl = fileDownloadUrl(e.path || e.name);
+      var icon = (e.media || e.id) ? '🎬 ' : '📄 ';
+      var label = icon + escapeHtml(e.name) +
+        (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
+      var dlBtn = ' <a class="btn btn-sm" href="' + escapeHtml(dlUrl) + '" download="' +
+        escapeHtml(e.name) + '">скачать</a>';
+      var send = '';
+      if (e.media || e.id) {
+        var srcPayload = e.id
+          ? { type: 'file', id: e.id, path: e.path }
+          : { type: 'file', path: e.path };
+        send = ' <button class="btn btn-sm tv-send" data-send=\'' +
+          escapeHtml(JSON.stringify(srcPayload)) + '\'>на ТВ</button>';
+      }
+      return '<li><a class="file-dl-link" href="' + escapeHtml(dlUrl) + '" download="' +
+        escapeHtml(e.name) + '">' + label + '</a>' + dlBtn + send + '</li>';
+    });
+    var el = $('files-list');
+    if (!el) { return; }
+    var allItems = nav.concat(items);
+    el.innerHTML = allItems.join('') ||
+      '<li class="empty"><span class="big">🗀</span>папка пуста</li>';
+    var links = el.querySelectorAll('a.dir-link');
+    for (var i = 0; i < links.length; i++) {
+      links[i].onclick = function (ev) {
+        ev.preventDefault();
+        var a = ev.target.closest ? ev.target.closest('a') : ev.target;
+        var nextPath = a ? a.getAttribute('data-path') : null;
+        if (nextPath !== null) { loadFiles(nextPath); }
+      };
+    }
+  }
+
   function loadFiles(path) {
-    if ($('path') && typeof path === 'string') { $('path').value = path; }
-    var url = '/api/v1/files' + (path ? ('?path=' + encodeURIComponent(path)) : '');
+    var cleanPath = typeof path === 'string' ? normPath(path) : path;
+    if ($('path') && typeof cleanPath === 'string') { $('path').value = cleanPath; }
+    var url = '/api/v1/files' + (cleanPath ? ('?path=' + encodeURIComponent(cleanPath)) : '');
     return api(url).then(function (data) {
       var entries = (data && data.entries) || [];
-      var curPath = (data && typeof data.path === 'string') ? data.path : (typeof path === 'string' ? path : '');
+      var curPath = (data && typeof data.path === 'string') ? data.path : (typeof cleanPath === 'string' ? cleanPath : '');
       state.currentPath = curPath;
       if (data && Array.isArray(data.roots)) { state.roots = data.roots.slice(); }
       if (data && typeof data.restrictToRoots === 'boolean') { state.restrictToRoots = data.restrictToRoots; }
       var parent = (data && data.parent !== undefined) ? data.parent : parentDir(curPath);
       state.parentPath = parent;
-      var nav = [];
-      if (curPath) {
-        nav.push('<li><a href="#" class="dir-link" data-path="">↩ к папкам и дискам</a></li>');
-        if (parent !== null && parent !== undefined && normPath(parent) !== normPath(curPath)) {
-          nav.push('<li><a href="#" class="dir-link" data-path="' + escapeHtml(parent) + '">📁 .. (вверх)</a></li>');
-        }
-      }
-      var items = entries.map(function (e) {
-        if (e.type === 'dir') {
-          return '<li><a href="#" class="dir-link" data-path="' + escapeHtml(e.path) + '">📁 ' +
-            escapeHtml(e.name) + '</a></li>';
-        }
-        var dlUrl = fileDownloadUrl(e.path || e.name);
-        var icon = (e.media || e.id) ? '🎬 ' : '📄 ';
-        var label = icon + escapeHtml(e.name) +
-          (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
-        var dlBtn = ' <a class="btn btn-sm" href="' + escapeHtml(dlUrl) + '" download="' +
-          escapeHtml(e.name) + '">скачать</a>';
-        var send = '';
-        if (e.media || e.id) {
-          var srcPayload = e.id
-            ? { type: 'file', id: e.id, path: e.path }
-            : { type: 'file', path: e.path };
-          send = ' <button class="btn btn-sm tv-send" data-send=\'' +
-            escapeHtml(JSON.stringify(srcPayload)) + '\'>на ТВ</button>';
-        }
-        return '<li><a class="file-dl-link" href="' + escapeHtml(dlUrl) + '" download="' +
-          escapeHtml(e.name) + '">' + label + '</a>' + dlBtn + send + '</li>';
-      });
-      var el = $('files-list');
-      if (!el) { return; }
-      var allItems = nav.concat(items);
-      el.innerHTML = allItems.join('') ||
-        '<li class="empty"><span class="big">🗀</span>папка пуста</li>';
-      var links = el.querySelectorAll('a.dir-link');
-      for (var i = 0; i < links.length; i++) {
-        links[i].onclick = function (ev) {
-          ev.preventDefault();
-          var a = ev.target.closest ? ev.target.closest('a') : ev.target;
-          var nextPath = a ? a.getAttribute('data-path') : null;
-          if (nextPath !== null) { loadFiles(nextPath); }
-        };
-      }
+      renderFileEntries(entries, curPath, parent);
     }).catch(function (e) {
+      if (e && e.details && e.details.isFile && e.details.path) {
+        var d = e.details;
+        var fileParent = (d.parent !== undefined && d.parent !== null) ? d.parent : parentDir(d.path);
+        state.currentPath = fileParent || '';
+        state.parentPath = parentDir(state.currentPath);
+        renderFileEntries([{
+          type: 'file',
+          name: d.name || d.path,
+          path: d.path,
+          size: d.size || 0,
+          media: d.media !== false
+        }], d.path, fileParent);
+        return;
+      }
       if (e && e.code === 'AUTH_FAILED') {
         revealAuthPrompt();
         var fl = $('files-list');

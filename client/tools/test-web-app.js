@@ -180,7 +180,30 @@ function makeEnv(handlers) {
       if (handlers.clientLogEmpty) { return jsonOk({ entries: [] }); }
       return jsonOk(CLIENT_LOG);
     }
-    if (p.indexOf('/api/v1/files') === 0) { return jsonOk(FILES); }
+    if (p.indexOf('/api/v1/files') === 0) {
+      if (handlers.filesIsFile && p.indexOf('path=') >= 0) {
+        return Promise.resolve({
+          ok: false, status: 400,
+          json: function () {
+            return Promise.resolve({
+              error: {
+                code: 'BAD_REQUEST',
+                message: 'указанный путь является файлом, а не папкой',
+                details: {
+                  isFile: true,
+                  path: 'D:/m/Прямой.mkv',
+                  name: 'Прямой.mkv',
+                  size: 4096,
+                  media: true,
+                  parent: 'D:/m'
+                }
+              }
+            });
+          }
+        });
+      }
+      return jsonOk(FILES);
+    }
     return jsonOk({});
   };
 
@@ -649,6 +672,30 @@ Promise.resolve()
         check('сохранение токена обновляет зеркало ТВ', refreshedTv === 1, String(refreshedTv));
         check('сохранение токена обновляет журнал ТВ-клиента', logAfter > logBefore,
               logBefore + ' → ' + logAfter);
+      });
+    });
+  })
+
+  /* --- ввод пути прямо до файла в #path --- */
+  .then(function () {
+    var env = makeEnv({ filesIsFile: true });
+    return tick().then(function () {
+      env.byId['toast'].className = 'toast hidden';
+      env.byId['path'].value = '"D:/m/Прямой.mkv"';
+      env.byId['browse'].onclick();
+      return tick().then(function () {
+        var fl = env.byId['files-list'].innerHTML;
+        check('кавычки вокруг пути убираются при открытии',
+              env.byId['path'].value === 'D:/m/Прямой.mkv',
+              env.byId['path'].value);
+        check('прямой путь к файлу не показывает красный тост ошибки',
+              env.byId['toast'].className.indexOf('err') < 0,
+              env.byId['toast'].className);
+        check('прямой путь к файлу показывает кнопки скачать и на ТВ',
+              fl.indexOf('file-dl-link') >= 0
+              && fl.indexOf('Прямой.mkv') >= 0
+              && fl.indexOf('tv-send') >= 0,
+              fl);
       });
     });
   })

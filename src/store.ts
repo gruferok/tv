@@ -169,7 +169,13 @@ export class MediaStore {
   }
 
   public normalizeBrowsePath(rawPath: string): string {
-    const trimmed = String(rawPath || '').trim();
+    let trimmed = String(rawPath || '').trim();
+    if (
+      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    ) {
+      trimmed = trimmed.slice(1, -1).trim();
+    }
     if (!trimmed || trimmed.includes('\0')) {
       throw errBadRequest('некорректный путь');
     }
@@ -320,7 +326,15 @@ export class MediaStore {
       throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
     }
     if (!targetStat.isDirectory()) {
-      throw errBadRequest('указанный путь является файлом, а не папкой');
+      const parent = this.resolveParentPath(resolved);
+      throw errBadRequest('указанный путь является файлом, а не папкой', {
+        isFile: true,
+        path: resolved,
+        name: path.basename(resolved),
+        size: targetStat.size,
+        media: this.isMediaExt(resolved),
+        ...(parent !== null ? { parent } : {}),
+      });
     }
 
     let dirents: fs.Dirent[];

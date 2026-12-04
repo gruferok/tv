@@ -160,7 +160,7 @@ if (isEntrypoint) {
     ...process.env,
     ORC_CONFIG_PATH: process.env.ORC_CONFIG_PATH || 'data/orc.config.json',
   });
-  const port = Number(process.env.PORT || process.env.ORC_API_PORT) || 3000;
+  const port = Number(process.env.PORT) || deps.cfg.snapshot().http.apiPort || 3000;
   const host = '0.0.0.0';
 
   const server = app.listen(port, host, () => {

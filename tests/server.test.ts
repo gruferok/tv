@@ -161,16 +161,18 @@ describe('orc Node.js/Express API & security', () => {
     assert.ok(outsideFile);
     assert.equal(outsideFile.media, true);
 
-    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST (never 500)
+    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST with file details (never 500)
     const fileAsDir = await reqJson(
       `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
     );
     assert.equal(fileAsDir.status, 400);
     assert.equal(fileAsDir.body.error.code, 'BAD_REQUEST');
+    assert.equal(fileAsDir.body.error.details.isFile, true);
+    assert.equal(fileAsDir.body.error.details.name, 'private.mkv');
 
-    // Direct download (GET, HEAD, Range 206) works from any folder
+    // Direct download (GET, HEAD, Range 206) works from any folder (including quoted Windows Explorer Copy-as-path)
     const dlPath = path.join(outsideDir, 'private.mkv');
-    const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`);
+    const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(`"${dlPath}"`)}`);
     assert.equal(dlFull.status, 200);
     assert.match(dlFull.headers.get('content-disposition') || '', /^attachment;/);
     assert.equal(await dlFull.text(), 'TOPSECRET');
