@@ -187,6 +187,22 @@ function makeEnv(handlers) {
       return jsonOk(CLIENT_LOG);
     }
     if (p.indexOf('/api/v1/files') === 0) {
+      if (handlers.filesIsFile200 && p.indexOf('path=') >= 0) {
+        return jsonOk({
+          path: 'D:/m/Прямой.mkv',
+          isFile: true,
+          parent: 'D:/m',
+          roots: ['D:/m'],
+          restrictToRoots: false,
+          entries: [{
+            type: 'file',
+            name: 'Прямой.mkv',
+            path: 'D:/m/Прямой.mkv',
+            size: 4096,
+            media: true
+          }]
+        });
+      }
       if (handlers.filesIsFile && p.indexOf('path=') >= 0) {
         return Promise.resolve({
           ok: false, status: 400,
@@ -683,9 +699,9 @@ Promise.resolve()
     });
   })
 
-  /* --- ввод пути прямо до файла в #path --- */
+  /* --- ввод пути прямо до файла в #path (200 isFile + legacy 400 fallback) --- */
   .then(function () {
-    var env = makeEnv({ filesIsFile: true });
+    var env = makeEnv({ filesIsFile200: true });
     return tick().then(function () {
       env.byId['toast'].className = 'toast hidden';
       env.byId['path'].value = '"D:/m/Прямой.mkv"';
@@ -695,11 +711,28 @@ Promise.resolve()
         check('кавычки вокруг пути убираются при открытии',
               env.byId['path'].value === 'D:/m/Прямой.mkv',
               env.byId['path'].value);
-        check('прямой путь к файлу не показывает красный тост ошибки',
+        check('прямой путь к файлу (200 isFile) не показывает красный тост ошибки',
               env.byId['toast'].className.indexOf('err') < 0,
               env.byId['toast'].className);
-        check('прямой путь к файлу показывает кнопки скачать и на ТВ',
+        check('прямой путь к файлу (200 isFile) показывает кнопки скачать и на ТВ',
               fl.indexOf('file-dl-link') >= 0
+              && fl.indexOf('Прямой.mkv') >= 0
+              && fl.indexOf('tv-send') >= 0,
+              fl);
+      });
+    });
+  })
+  .then(function () {
+    var env = makeEnv({ filesIsFile: true });
+    return tick().then(function () {
+      env.byId['toast'].className = 'toast hidden';
+      env.byId['path'].value = '"D:/m/Прямой.mkv"';
+      env.byId['browse'].onclick();
+      return tick().then(function () {
+        var fl = env.byId['files-list'].innerHTML;
+        check('legacy fallback: прямой путь к файлу без ошибки показывает кнопки скачать и на ТВ',
+              env.byId['toast'].className.indexOf('err') < 0
+              && fl.indexOf('file-dl-link') >= 0
               && fl.indexOf('Прямой.mkv') >= 0
               && fl.indexOf('tv-send') >= 0,
               fl);

@@ -454,14 +454,21 @@ export function createApiRouter(deps: AppDeps): Router {
       const entries = await deps.store.listFiles(reqPath, sortBy);
       const snapFiles = deps.cfg.snapshot().files;
       const parent = deps.store.resolveParentPath(reqPath);
+      const isFile =
+        Boolean(resolvedPath) &&
+        entries.length === 1 &&
+        entries[0].type === 'file' &&
+        entries[0].path === resolvedPath;
       deps.log.info('GET /api/v1/files ответ', {
         ...(reqId ? { reqId } : {}),
         resolvedPath: resolvedPath || '<root>',
         parent,
+        isFile,
         entriesCount: entries.length,
       });
       sendJson(res, 200, {
         path: resolvedPath,
+        ...(isFile ? { isFile: true, file: entries[0] } : {}),
         parent,
         roots: snapFiles.roots,
         restrictToRoots: snapFiles.restrictToRoots,

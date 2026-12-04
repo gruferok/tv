@@ -166,14 +166,17 @@ describe('orc Node.js/Express API & security', () => {
     assert.ok(outsideFile);
     assert.equal(outsideFile.media, true);
 
-    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST with file details (never 500)
+    // Passing a file path directly to /files returns 200 OK with isFile metadata and playable/downloadable file entry (never 400/500)
     const fileAsDir = await reqJson(
       `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
     );
-    assert.equal(fileAsDir.status, 400);
-    assert.equal(fileAsDir.body.error.code, 'BAD_REQUEST');
-    assert.equal(fileAsDir.body.error.details.isFile, true);
-    assert.equal(fileAsDir.body.error.details.name, 'private.mkv');
+    assert.equal(fileAsDir.status, 200);
+    assert.equal(fileAsDir.body.isFile, true);
+    assert.equal(fileAsDir.body.parent, path.resolve(outsideDir));
+    assert.equal(fileAsDir.body.entries.length, 1);
+    assert.equal(fileAsDir.body.entries[0].type, 'file');
+    assert.equal(fileAsDir.body.entries[0].name, 'private.mkv');
+    assert.equal(fileAsDir.body.entries[0].media, true);
 
     const missingDir = await reqJson(
       `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(tmpDir, 'does-not-exist'))}`,

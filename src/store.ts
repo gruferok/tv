@@ -387,19 +387,25 @@ export class MediaStore {
     if (!targetStat.isDirectory()) {
       if (targetStat.isFile()) {
         const parent = this.resolveParentPath(resolved);
-        this.log?.info('files.listFiles: указан файл вместо каталога', {
+        const mtime = safeIsoDate(targetStat.mtime);
+        const name = path.basename(resolved);
+        const existingId = this.sourceIdByPath.get(resolved);
+        const entry: FileEntryDTO = {
+          type: 'file',
+          name,
+          path: resolved,
+          ...(existingId ? { id: existingId } : {}),
+          size: targetStat.size,
+          ...(mtime ? { mtime } : {}),
+          media: this.isMediaExt(name),
+        };
+        this.log?.info('files.listFiles: путь указывает на файл, возвращаем карточку файла', {
           resolved,
           size: targetStat.size,
+          media: entry.media,
           parent,
         });
-        throw errBadRequest('указанный путь является файлом, а не папкой', {
-          isFile: true,
-          path: resolved,
-          name: path.basename(resolved),
-          size: targetStat.size,
-          media: this.isMediaExt(resolved),
-          ...(parent !== null ? { parent } : {}),
-        });
+        return [entry];
       }
       this.log?.warn('files.listFiles: объект не является ни каталогом, ни файлом', {
         resolved,

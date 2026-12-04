@@ -569,11 +569,16 @@
     return api(url).then(function (data) {
       var entries = (data && data.entries) || [];
       var curPath = (data && typeof data.path === 'string') ? data.path : (typeof cleanPath === 'string' ? cleanPath : '');
-      state.currentPath = curPath;
       if (data && Array.isArray(data.roots)) { state.roots = data.roots.slice(); }
       if (data && typeof data.restrictToRoots === 'boolean') { state.restrictToRoots = data.restrictToRoots; }
       var parent = (data && data.parent !== undefined) ? data.parent : parentDir(curPath);
-      state.parentPath = parent;
+      if (data && data.isFile) {
+        state.currentPath = (parent !== null && parent !== undefined) ? parent : '';
+        state.parentPath = parentDir(state.currentPath);
+      } else {
+        state.currentPath = curPath;
+        state.parentPath = parent;
+      }
       renderFileEntries(entries, curPath, parent);
     }).catch(function (e) {
       if (e && e.details && e.details.isFile && e.details.path) {

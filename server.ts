@@ -136,7 +136,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
     express.static(webDir, {
       index: 'index.html',
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html')) {
+        if (filePath.endsWith('.html') || filePath.endsWith('.js') || filePath.endsWith('.css')) {
           res.setHeader('Cache-Control', 'no-store');
         }
       },
@@ -147,7 +147,13 @@ export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
     express.static(clientDir, {
       index: 'index.html',
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html') || filePath.endsWith(`${path.sep}version.json`) || filePath.endsWith('/version.json')) {
+        if (
+          filePath.endsWith('.html') ||
+          filePath.endsWith('.js') ||
+          filePath.endsWith('.css') ||
+          filePath.endsWith(`${path.sep}version.json`) ||
+          filePath.endsWith('/version.json')
+        ) {
           res.setHeader('Cache-Control', 'no-store');
         }
       },
