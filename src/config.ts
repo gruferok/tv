@@ -512,7 +512,13 @@ function parsePort(raw: string | undefined, fallback: number): number {
 }
 
 function normalizeConfigPath(raw: string): string {
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
   const normalized = /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
   return path.resolve(normalized);
 }

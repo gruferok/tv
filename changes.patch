@@ -1,292 +1,119 @@
-diff --git a/client/tools/test-web-app.js b/client/tools/test-web-app.js
-index ef1995c..bb92b4a 100644
---- a/client/tools/test-web-app.js
-+++ b/client/tools/test-web-app.js
-@@ -180,7 +180,30 @@ function makeEnv(handlers) {
-       if (handlers.clientLogEmpty) { return jsonOk({ entries: [] }); }
-       return jsonOk(CLIENT_LOG);
-     }
--    if (p.indexOf('/api/v1/files') === 0) { return jsonOk(FILES); }
-+    if (p.indexOf('/api/v1/files') === 0) {
-+      if (handlers.filesIsFile && p.indexOf('path=') >= 0) {
-+        return Promise.resolve({
-+          ok: false, status: 400,
-+          json: function () {
-+            return Promise.resolve({
-+              error: {
-+                code: 'BAD_REQUEST',
-+                message: 'указанный путь является файлом, а не папкой',
-+                details: {
-+                  isFile: true,
-+                  path: 'D:/m/Прямой.mkv',
-+                  name: 'Прямой.mkv',
-+                  size: 4096,
-+                  media: true,
-+                  parent: 'D:/m'
-+                }
-+              }
-+            });
-+          }
-+        });
-+      }
-+      return jsonOk(FILES);
-+    }
-     return jsonOk({});
-   };
+diff --git a/src/config.ts b/src/config.ts
+index e480a80..0e30a3d 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -512,7 +512,13 @@ function parsePort(raw: string | undefined, fallback: number): number {
+ }
  
-@@ -653,6 +676,30 @@ Promise.resolve()
-     });
-   })
- 
-+  /* --- ввод пути прямо до файла в #path --- */
-+  .then(function () {
-+    var env = makeEnv({ filesIsFile: true });
-+    return tick().then(function () {
-+      env.byId['toast'].className = 'toast hidden';
-+      env.byId['path'].value = '"D:/m/Прямой.mkv"';
-+      env.byId['browse'].onclick();
-+      return tick().then(function () {
-+        var fl = env.byId['files-list'].innerHTML;
-+        check('кавычки вокруг пути убираются при открытии',
-+              env.byId['path'].value === 'D:/m/Прямой.mkv',
-+              env.byId['path'].value);
-+        check('прямой путь к файлу не показывает красный тост ошибки',
-+              env.byId['toast'].className.indexOf('err') < 0,
-+              env.byId['toast'].className);
-+        check('прямой путь к файлу показывает кнопки скачать и на ТВ',
-+              fl.indexOf('file-dl-link') >= 0
-+              && fl.indexOf('Прямой.mkv') >= 0
-+              && fl.indexOf('tv-send') >= 0,
-+              fl);
-+      });
-+    });
-+  })
-+
-   /* --- итог --- */
-   .then(function () {
-     console.log(bad === 0 ? '\nМорда: все проверки пройдены (' + ok + ')'
-diff --git a/server.ts b/server.ts
-index ea1c552..dcbede0 100644
---- a/server.ts
-+++ b/server.ts
-@@ -160,7 +160,7 @@ if (isEntrypoint) {
-     ...process.env,
-     ORC_CONFIG_PATH: process.env.ORC_CONFIG_PATH || 'data/orc.config.json',
-   });
--  const port = Number(process.env.PORT || process.env.ORC_API_PORT) || 3000;
-+  const port = Number(process.env.PORT) || deps.cfg.snapshot().http.apiPort || 3000;
-   const host = '0.0.0.0';
- 
-   const server = app.listen(port, host, () => {
+ function normalizeConfigPath(raw: string): string {
+-  const trimmed = raw.trim();
++  let trimmed = raw.trim();
++  if (
++    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
++    (trimmed.startsWith("'") && trimmed.endsWith("'"))
++  ) {
++    trimmed = trimmed.slice(1, -1).trim();
++  }
+   const normalized = /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+   return path.resolve(normalized);
+ }
 diff --git a/src/store.ts b/src/store.ts
-index b0554a0..57c1351 100644
+index 57c1351..190f97a 100644
 --- a/src/store.ts
 +++ b/src/store.ts
-@@ -169,7 +169,13 @@ export class MediaStore {
+@@ -184,7 +184,13 @@ export class MediaStore {
    }
  
-   public normalizeBrowsePath(rawPath: string): string {
--    const trimmed = String(rawPath || '').trim();
-+    let trimmed = String(rawPath || '').trim();
+   public resolveParentPath(reqPath: string): string | null {
+-    const trimmed = String(reqPath || '').trim();
++    let trimmed = String(reqPath || '').trim();
 +    if (
 +      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
 +      (trimmed.startsWith("'") && trimmed.endsWith("'"))
 +    ) {
 +      trimmed = trimmed.slice(1, -1).trim();
 +    }
-     if (!trimmed || trimmed.includes('\0')) {
-       throw errBadRequest('некорректный путь');
+     if (!trimmed) {
+       return null;
      }
-@@ -320,7 +326,15 @@ export class MediaStore {
+@@ -320,7 +326,14 @@ export class MediaStore {
+       targetStat = await fs.promises.stat(resolved);
+     } catch (err) {
+       const code = (err as NodeJS.ErrnoException).code;
+-      if (code === 'ENOENT' || code === 'ENOTDIR') {
++      if (
++        code === 'ENOENT' ||
++        code === 'ENOTDIR' ||
++        code === 'ENODEV' ||
++        code === 'ENXIO' ||
++        code === 'EIO' ||
++        code === 'UNKNOWN'
++      ) {
+         throw errNotFound('каталог');
+       }
        throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
-     }
-     if (!targetStat.isDirectory()) {
--      throw errBadRequest('указанный путь является файлом, а не папкой');
-+      const parent = this.resolveParentPath(resolved);
-+      throw errBadRequest('указанный путь является файлом, а не папкой', {
-+        isFile: true,
-+        path: resolved,
-+        name: path.basename(resolved),
-+        size: targetStat.size,
-+        media: this.isMediaExt(resolved),
-+        ...(parent !== null ? { parent } : {}),
-+      });
-     }
- 
-     let dirents: fs.Dirent[];
-diff --git a/tests/server.test.ts b/tests/server.test.ts
-index b8f9b60..d93888a 100644
---- a/tests/server.test.ts
-+++ b/tests/server.test.ts
-@@ -161,16 +161,18 @@ describe('orc Node.js/Express API & security', () => {
-     assert.ok(outsideFile);
-     assert.equal(outsideFile.media, true);
- 
--    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST (never 500)
-+    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST with file details (never 500)
-     const fileAsDir = await reqJson(
-       `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
-     );
-     assert.equal(fileAsDir.status, 400);
-     assert.equal(fileAsDir.body.error.code, 'BAD_REQUEST');
-+    assert.equal(fileAsDir.body.error.details.isFile, true);
-+    assert.equal(fileAsDir.body.error.details.name, 'private.mkv');
- 
--    // Direct download (GET, HEAD, Range 206) works from any folder
-+    // Direct download (GET, HEAD, Range 206) works from any folder (including quoted Windows Explorer Copy-as-path)
-     const dlPath = path.join(outsideDir, 'private.mkv');
--    const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`);
-+    const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(`"${dlPath}"`)}`);
-     assert.equal(dlFull.status, 200);
-     assert.match(dlFull.headers.get('content-disposition') || '', /^attachment;/);
-     assert.equal(await dlFull.text(), 'TOPSECRET');
-diff --git a/web/app.js b/web/app.js
-index 344f449..4a389de 100644
---- a/web/app.js
-+++ b/web/app.js
-@@ -73,6 +73,7 @@
-           var msg = body && body.error ? body.error.message : ('HTTP ' + res.status);
-           var err = new Error(msg);
-           err.code = body && body.error ? body.error.code : 'HTTP_' + res.status;
-+          err.details = body && body.error ? body.error.details : null;
-           throw err;
-         }
-         return body;
-@@ -484,6 +485,10 @@
- 
-   function normPath(p) {
-     var s = String(p || '').replace(/^\s+|\s+$/g, '');
-+    if ((s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') ||
-+        (s.charAt(0) === "'" && s.charAt(s.length - 1) === "'")) {
-+      s = s.slice(1, -1).replace(/^\s+|\s+$/g, '');
-+    }
-     if (!s) { return ''; }
-     if (/^[a-zA-Z]:[\\/]*$/.test(s)) { return s.slice(0, 2) + '\\'; }
-     if (s === '/') { return '/'; }
-@@ -507,61 +512,80 @@
-     return url;
+@@ -342,7 +355,14 @@ export class MediaStore {
+       dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
+     } catch (err) {
+       const code = (err as NodeJS.ErrnoException).code;
+-      if (code === 'ENOENT' || code === 'ENOTDIR') {
++      if (
++        code === 'ENOENT' ||
++        code === 'ENOTDIR' ||
++        code === 'ENODEV' ||
++        code === 'ENXIO' ||
++        code === 'EIO' ||
++        code === 'UNKNOWN'
++      ) {
+         throw errNotFound('каталог');
+       }
+       throw errBadRequest(`не удалось прочитать каталог: ${(err as Error).message}`);
+@@ -539,7 +559,7 @@ export class MediaStore {
    }
  
-+  function renderFileEntries(entries, curPath, parent) {
-+    var nav = [];
-+    if (curPath) {
-+      nav.push('<li><a href="#" class="dir-link" data-path="">↩ к папкам и дискам</a></li>');
-+      if (parent !== null && parent !== undefined && normPath(parent) !== normPath(curPath)) {
-+        nav.push('<li><a href="#" class="dir-link" data-path="' + escapeHtml(parent) + '">📁 .. (вверх)</a></li>');
-+      }
-+    }
-+    var items = entries.map(function (e) {
-+      if (e.type === 'dir') {
-+        return '<li><a href="#" class="dir-link" data-path="' + escapeHtml(e.path) + '">📁 ' +
-+          escapeHtml(e.name) + '</a></li>';
-+      }
-+      var dlUrl = fileDownloadUrl(e.path || e.name);
-+      var icon = (e.media || e.id) ? '🎬 ' : '📄 ';
-+      var label = icon + escapeHtml(e.name) +
-+        (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
-+      var dlBtn = ' <a class="btn btn-sm" href="' + escapeHtml(dlUrl) + '" download="' +
-+        escapeHtml(e.name) + '">скачать</a>';
-+      var send = '';
-+      if (e.media || e.id) {
-+        var srcPayload = e.id
-+          ? { type: 'file', id: e.id, path: e.path }
-+          : { type: 'file', path: e.path };
-+        send = ' <button class="btn btn-sm tv-send" data-send=\'' +
-+          escapeHtml(JSON.stringify(srcPayload)) + '\'>на ТВ</button>';
-+      }
-+      return '<li><a class="file-dl-link" href="' + escapeHtml(dlUrl) + '" download="' +
-+        escapeHtml(e.name) + '">' + label + '</a>' + dlBtn + send + '</li>';
-+    });
-+    var el = $('files-list');
-+    if (!el) { return; }
-+    var allItems = nav.concat(items);
-+    el.innerHTML = allItems.join('') ||
-+      '<li class="empty"><span class="big">🗀</span>папка пуста</li>';
-+    var links = el.querySelectorAll('a.dir-link');
-+    for (var i = 0; i < links.length; i++) {
-+      links[i].onclick = function (ev) {
-+        ev.preventDefault();
-+        var a = ev.target.closest ? ev.target.closest('a') : ev.target;
-+        var nextPath = a ? a.getAttribute('data-path') : null;
-+        if (nextPath !== null) { loadFiles(nextPath); }
-+      };
-+    }
-+  }
+   public registerFileSource(filePath: string, size: number): MediaSource {
+-    const resolved = path.resolve(filePath);
++    const resolved = this.normalizeBrowsePath(filePath);
+     const existingId = this.sourceIdByPath.get(resolved);
+     if (existingId) {
+       const existing = this.mediaSources.get(existingId);
+diff --git a/tests/server.test.ts b/tests/server.test.ts
+index d93888a..d1809a7 100644
+--- a/tests/server.test.ts
++++ b/tests/server.test.ts
+@@ -153,7 +153,7 @@ describe('orc Node.js/Express API & security', () => {
+ 
+     // Browsing outside mediaRoot works freely by default
+     const outsideBrowse = await reqJson(
+-      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(outsideDir)}`,
++      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(`"${outsideDir}"`)}`,
+     );
+     assert.equal(outsideBrowse.status, 200);
+     assert.equal(outsideBrowse.body.parent, path.dirname(path.resolve(outsideDir)));
+@@ -170,6 +170,12 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(fileAsDir.body.error.details.isFile, true);
+     assert.equal(fileAsDir.body.error.details.name, 'private.mkv');
+ 
++    const missingDir = await reqJson(
++      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(tmpDir, 'does-not-exist'))}`,
++    );
++    assert.equal(missingDir.status, 404);
++    assert.equal(missingDir.body.error.code, 'NOT_FOUND');
 +
-   function loadFiles(path) {
--    if ($('path') && typeof path === 'string') { $('path').value = path; }
--    var url = '/api/v1/files' + (path ? ('?path=' + encodeURIComponent(path)) : '');
-+    var cleanPath = typeof path === 'string' ? normPath(path) : path;
-+    if ($('path') && typeof cleanPath === 'string') { $('path').value = cleanPath; }
-+    var url = '/api/v1/files' + (cleanPath ? ('?path=' + encodeURIComponent(cleanPath)) : '');
-     return api(url).then(function (data) {
-       var entries = (data && data.entries) || [];
--      var curPath = (data && typeof data.path === 'string') ? data.path : (typeof path === 'string' ? path : '');
-+      var curPath = (data && typeof data.path === 'string') ? data.path : (typeof cleanPath === 'string' ? cleanPath : '');
-       state.currentPath = curPath;
-       if (data && Array.isArray(data.roots)) { state.roots = data.roots.slice(); }
-       if (data && typeof data.restrictToRoots === 'boolean') { state.restrictToRoots = data.restrictToRoots; }
-       var parent = (data && data.parent !== undefined) ? data.parent : parentDir(curPath);
-       state.parentPath = parent;
--      var nav = [];
--      if (curPath) {
--        nav.push('<li><a href="#" class="dir-link" data-path="">↩ к папкам и дискам</a></li>');
--        if (parent !== null && parent !== undefined && normPath(parent) !== normPath(curPath)) {
--          nav.push('<li><a href="#" class="dir-link" data-path="' + escapeHtml(parent) + '">📁 .. (вверх)</a></li>');
--        }
--      }
--      var items = entries.map(function (e) {
--        if (e.type === 'dir') {
--          return '<li><a href="#" class="dir-link" data-path="' + escapeHtml(e.path) + '">📁 ' +
--            escapeHtml(e.name) + '</a></li>';
--        }
--        var dlUrl = fileDownloadUrl(e.path || e.name);
--        var icon = (e.media || e.id) ? '🎬 ' : '📄 ';
--        var label = icon + escapeHtml(e.name) +
--          (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
--        var dlBtn = ' <a class="btn btn-sm" href="' + escapeHtml(dlUrl) + '" download="' +
--          escapeHtml(e.name) + '">скачать</a>';
--        var send = '';
--        if (e.media || e.id) {
--          var srcPayload = e.id
--            ? { type: 'file', id: e.id, path: e.path }
--            : { type: 'file', path: e.path };
--          send = ' <button class="btn btn-sm tv-send" data-send=\'' +
--            escapeHtml(JSON.stringify(srcPayload)) + '\'>на ТВ</button>';
--        }
--        return '<li><a class="file-dl-link" href="' + escapeHtml(dlUrl) + '" download="' +
--          escapeHtml(e.name) + '">' + label + '</a>' + dlBtn + send + '</li>';
--      });
--      var el = $('files-list');
--      if (!el) { return; }
--      var allItems = nav.concat(items);
--      el.innerHTML = allItems.join('') ||
--        '<li class="empty"><span class="big">🗀</span>папка пуста</li>';
--      var links = el.querySelectorAll('a.dir-link');
--      for (var i = 0; i < links.length; i++) {
--        links[i].onclick = function (ev) {
--          ev.preventDefault();
--          var a = ev.target.closest ? ev.target.closest('a') : ev.target;
--          var nextPath = a ? a.getAttribute('data-path') : null;
--          if (nextPath !== null) { loadFiles(nextPath); }
--        };
--      }
-+      renderFileEntries(entries, curPath, parent);
-     }).catch(function (e) {
-+      if (e && e.details && e.details.isFile && e.details.path) {
-+        var d = e.details;
-+        var fileParent = (d.parent !== undefined && d.parent !== null) ? d.parent : parentDir(d.path);
-+        state.currentPath = fileParent || '';
-+        state.parentPath = parentDir(state.currentPath);
-+        renderFileEntries([{
-+          type: 'file',
-+          name: d.name || d.path,
-+          path: d.path,
-+          size: d.size || 0,
-+          media: d.media !== false
-+        }], d.path, fileParent);
-+        return;
-+      }
-       if (e && e.code === 'AUTH_FAILED') {
-         revealAuthPrompt();
-         var fl = $('files-list');
+     // Direct download (GET, HEAD, Range 206) works from any folder (including quoted Windows Explorer Copy-as-path)
+     const dlPath = path.join(outsideDir, 'private.mkv');
+     const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(`"${dlPath}"`)}`);
+@@ -195,11 +201,11 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(dlDir.status, 400);
+     assert.equal(dlDir.body.error.code, 'BAD_REQUEST');
+ 
+-    // Play unscanned file directly by path without running library scan
++    // Play unscanned file directly by path (even with surrounding quotes) without running library scan
+     const directPlayByPath = await reqJson(`${srv.baseUrl}/api/v1/play`, {
+       method: 'POST',
+       headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify({ source: { type: 'file', path: dlPath } }),
++      body: JSON.stringify({ source: { type: 'file', path: `"${dlPath}"` } }),
+     });
+     assert.equal(directPlayByPath.status, 200);
+     assert.equal(directPlayByPath.body.mode, 'direct');

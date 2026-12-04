@@ -153,7 +153,7 @@ describe('orc Node.js/Express API & security', () => {
 
     // Browsing outside mediaRoot works freely by default
     const outsideBrowse = await reqJson(
-      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(outsideDir)}`,
+      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(`"${outsideDir}"`)}`,
     );
     assert.equal(outsideBrowse.status, 200);
     assert.equal(outsideBrowse.body.parent, path.dirname(path.resolve(outsideDir)));
@@ -169,6 +169,12 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(fileAsDir.body.error.code, 'BAD_REQUEST');
     assert.equal(fileAsDir.body.error.details.isFile, true);
     assert.equal(fileAsDir.body.error.details.name, 'private.mkv');
+
+    const missingDir = await reqJson(
+      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(tmpDir, 'does-not-exist'))}`,
+    );
+    assert.equal(missingDir.status, 404);
+    assert.equal(missingDir.body.error.code, 'NOT_FOUND');
 
     // Direct download (GET, HEAD, Range 206) works from any folder (including quoted Windows Explorer Copy-as-path)
     const dlPath = path.join(outsideDir, 'private.mkv');
@@ -195,11 +201,11 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(dlDir.status, 400);
     assert.equal(dlDir.body.error.code, 'BAD_REQUEST');
 
-    // Play unscanned file directly by path without running library scan
+    // Play unscanned file directly by path (even with surrounding quotes) without running library scan
     const directPlayByPath = await reqJson(`${srv.baseUrl}/api/v1/play`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: { type: 'file', path: dlPath } }),
+      body: JSON.stringify({ source: { type: 'file', path: `"${dlPath}"` } }),
     });
     assert.equal(directPlayByPath.status, 200);
     assert.equal(directPlayByPath.body.mode, 'direct');

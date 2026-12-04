@@ -184,7 +184,13 @@ export class MediaStore {
   }
 
   public resolveParentPath(reqPath: string): string | null {
-    const trimmed = String(reqPath || '').trim();
+    let trimmed = String(reqPath || '').trim();
+    if (
+      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    ) {
+      trimmed = trimmed.slice(1, -1).trim();
+    }
     if (!trimmed) {
       return null;
     }
@@ -320,7 +326,14 @@ export class MediaStore {
       targetStat = await fs.promises.stat(resolved);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
+      if (
+        code === 'ENOENT' ||
+        code === 'ENOTDIR' ||
+        code === 'ENODEV' ||
+        code === 'ENXIO' ||
+        code === 'EIO' ||
+        code === 'UNKNOWN'
+      ) {
         throw errNotFound('каталог');
       }
       throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
@@ -342,7 +355,14 @@ export class MediaStore {
       dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
+      if (
+        code === 'ENOENT' ||
+        code === 'ENOTDIR' ||
+        code === 'ENODEV' ||
+        code === 'ENXIO' ||
+        code === 'EIO' ||
+        code === 'UNKNOWN'
+      ) {
         throw errNotFound('каталог');
       }
       throw errBadRequest(`не удалось прочитать каталог: ${(err as Error).message}`);
@@ -539,7 +559,7 @@ export class MediaStore {
   }
 
   public registerFileSource(filePath: string, size: number): MediaSource {
-    const resolved = path.resolve(filePath);
+    const resolved = this.normalizeBrowsePath(filePath);
     const existingId = this.sourceIdByPath.get(resolved);
     if (existingId) {
       const existing = this.mediaSources.get(existingId);
