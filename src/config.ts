@@ -86,7 +86,7 @@ export class ConfigManager {
   private readonly persistPath: string | null;
 
   constructor(env: NodeJS.ProcessEnv = process.env) {
-    const port = parsePort(env.PORT || env.ORC_API_PORT, 3000);
+    const port = parsePort(env.PORT || env.ORC_API_PORT, 8010);
     const token = (env.ORC_AUTH_TOKEN || '').trim();
     const disabled =
       env.ORC_AUTH_DISABLED === 'false'

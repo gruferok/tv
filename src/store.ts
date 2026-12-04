@@ -312,12 +312,8 @@ export class MediaStore {
     let targetStat: fs.Stats;
     try {
       targetStat = await fs.promises.stat(resolved);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        throw errNotFound('каталог');
-      }
-      throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
+    } catch {
+      throw errNotFound('каталог');
     }
     if (!targetStat.isDirectory()) {
       throw errBadRequest('указанный путь является файлом, а не папкой');
@@ -326,12 +322,8 @@ export class MediaStore {
     let dirents: fs.Dirent[];
     try {
       dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        throw errNotFound('каталог');
-      }
-      throw errBadRequest(`не удалось прочитать каталог: ${(err as Error).message}`);
+    } catch {
+      throw errNotFound('каталог');
     }
 
     const entries: FileEntryDTO[] = [];
