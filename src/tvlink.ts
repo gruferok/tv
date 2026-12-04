@@ -117,6 +117,33 @@ export function validateTVStatePayload(body: unknown): TVState {
   };
 
   if (play) {
+    const subsTracks = Array.isArray(play.subsTracks)
+      ? play.subsTracks.slice(0, 64).map((t, i) => {
+          const item = isObj(t) ? t : {};
+          const title = item.title !== undefined ? str(item.title).slice(0, 120) : undefined;
+          return {
+            idx: item.idx !== undefined ? Math.round(num(item.idx)) : i,
+            lang: str(item.lang).slice(0, 32),
+            ...(title !== undefined ? { title } : {}),
+          };
+        })
+      : undefined;
+
+    const audioTracks = Array.isArray(play.audioTracks)
+      ? play.audioTracks.slice(0, 64).map((t, i) => {
+          const item = isObj(t) ? t : {};
+          return {
+            idx: item.idx !== undefined ? Math.round(num(item.idx)) : i,
+            ...(item.lang !== undefined ? { lang: str(item.lang).slice(0, 32) } : {}),
+            ...(item.codec !== undefined ? { codec: str(item.codec).slice(0, 32) } : {}),
+            ...(item.channels !== undefined
+              ? { channels: Math.max(0, Math.round(num(item.channels))) }
+              : {}),
+            ...(item.chosen !== undefined ? { chosen: Boolean(item.chosen) } : {}),
+          };
+        })
+      : undefined;
+
     state.play = {
       active: Boolean(play.active),
       ...(play.session !== undefined ? { session: str(play.session) } : {}),
@@ -128,8 +155,8 @@ export function validateTVStatePayload(body: unknown): TVState {
       ...(play.mode !== undefined ? { mode: str(play.mode) } : {}),
       ...(play.audio !== undefined ? { audio: str(play.audio) } : {}),
       ...(play.subs !== undefined ? { subs: str(play.subs) } : {}),
-      ...(Array.isArray(play.subsTracks) ? { subsTracks: play.subsTracks } : {}),
-      ...(Array.isArray(play.audioTracks) ? { audioTracks: play.audioTracks } : {}),
+      ...(subsTracks !== undefined ? { subsTracks } : {}),
+      ...(audioTracks !== undefined ? { audioTracks } : {}),
       bufferedSec: Math.round(num(play.bufferedSec)),
     };
   }
@@ -150,6 +177,7 @@ export class TVLinkHub {
   private lastStateMs = 0;
   private lastStateISO = '';
   private waiters = new Set<() => void>();
+  private closeWaiters = new Set<() => void>();
 
   constructor(lg?: Logger, ttlSec = 300, maxQueue = 200) {
     this.lg = lg;
@@ -165,6 +193,15 @@ export class TVLinkHub {
 
   public currentSeq(): number {
     return this.seq;
+  }
+
+  public closeAll(): void {
+    const callbacks = Array.from(this.closeWaiters);
+    this.closeWaiters.clear();
+    this.waiters.clear();
+    for (const close of callbacks) {
+      close();
+    }
   }
 
   public pushKey(key: string, holdMs = 0): TVCommand {
@@ -261,6 +298,7 @@ export class TVLinkHub {
         settled = true;
         clearTimeout(timer);
         this.waiters.delete(onChange);
+        this.closeWaiters.delete(onAbort);
         signal?.removeEventListener('abort', onAbort);
       };
 
@@ -283,6 +321,7 @@ export class TVLinkHub {
       }, waitMs);
 
       this.waiters.add(onChange);
+      this.closeWaiters.add(onAbort);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   }

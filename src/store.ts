@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ConfigManager } from './config.js';
 import type { JobReporter } from './jobs.js';
@@ -26,7 +27,15 @@ const VIDEO_MIME: Record<string, string> = {
   '.webm': 'video/webm',
   '.avi': 'video/x-msvideo',
   '.ts': 'video/mp2t',
+  '.m2ts': 'video/mp2t',
+  '.mts': 'video/mp2t',
   '.mov': 'video/quicktime',
+  '.mpg': 'video/mpeg',
+  '.mpeg': 'video/mpeg',
+  '.wmv': 'video/x-ms-wmv',
+  '.flv': 'video/x-flv',
+  '.vob': 'video/mpeg',
+  '.3gp': 'video/3gpp',
 };
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -150,7 +159,7 @@ export class MediaStore {
   private resolvedRoots(): string[] {
     const roots = this.cfg.snapshot().files.roots;
     return roots.map((root) => {
-      const abs = path.resolve(root);
+      const abs = this.normalizeBrowsePath(root);
       try {
         return fs.realpathSync(abs);
       } catch {
@@ -159,15 +168,44 @@ export class MediaStore {
     });
   }
 
+  public normalizeBrowsePath(rawPath: string): string {
+    const trimmed = String(rawPath || '').trim();
+    if (!trimmed || trimmed.includes('\0')) {
+      throw errBadRequest('некорректный путь');
+    }
+    const driveFixed = /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+    return path.resolve(driveFixed);
+  }
+
+  public resolveParentPath(reqPath: string): string | null {
+    const trimmed = String(reqPath || '').trim();
+    if (!trimmed) {
+      return null;
+    }
+    const resolved = this.normalizeBrowsePath(trimmed);
+    const parent = path.dirname(resolved);
+    if (!parent || parent === resolved) {
+      return '';
+    }
+    if (!this.cfg.snapshot().files.restrictToRoots || this.isPathAllowed(parent)) {
+      return parent;
+    }
+    return '';
+  }
+
   public isPathAllowed(candidatePath: string): boolean {
-    if (!candidatePath || !candidatePath.trim()) {
+    if (!candidatePath || !candidatePath.trim() || candidatePath.includes('\0')) {
       return false;
+    }
+    const filesCfg = this.cfg.snapshot().files;
+    if (!filesCfg.restrictToRoots) {
+      return true;
     }
     const roots = this.resolvedRoots();
     if (roots.length === 0) {
       return false;
     }
-    const resolved = path.resolve(candidatePath);
+    const resolved = this.normalizeBrowsePath(candidatePath);
     let real = resolved;
     try {
       real = fs.realpathSync(resolved);
@@ -187,22 +225,102 @@ export class MediaStore {
     return this.cfg.snapshot().files.extensions.includes(ext);
   }
 
-  public async listFiles(reqPath: string, sortBy = 'name'): Promise<FileEntryDTO[]> {
-    const roots = this.cfg.snapshot().files.roots;
-    if (!reqPath) {
-      return roots.map((root) => ({
+  private async listQuickLocations(): Promise<FileEntryDTO[]> {
+    const filesCfg = this.cfg.snapshot().files;
+    const seen = new Set<string>();
+    const out: FileEntryDTO[] = [];
+
+    const pushDir = (dirPath: string, label?: string) => {
+      const normalized = this.normalizeBrowsePath(dirPath);
+      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      out.push({
         type: 'dir',
-        name: path.basename(root) || root,
-        path: root,
+        name: label || path.basename(normalized) || normalized,
+        path: normalized,
         media: false,
-      }));
+      });
+    };
+
+    for (const root of filesCfg.roots) {
+      if (root && root.trim()) {
+        pushDir(root);
+      }
     }
-    if (roots.length === 0) {
-      throw errBadRequest('не заданы папки с фильмами (files.roots)');
+
+    if (filesCfg.restrictToRoots) {
+      return out;
     }
-    const resolved = path.resolve(reqPath);
+
+    const home = os.homedir();
+    if (home) {
+      const homeCandidates: Array<{ sub?: string; label: string }> = [
+        { label: `Домашняя папка (${path.basename(home) || home})` },
+        { sub: 'Videos', label: 'Видео (Videos)' },
+        { sub: 'Downloads', label: 'Загрузки (Downloads)' },
+        { sub: 'Movies', label: 'Фильмы (Movies)' },
+        { sub: 'Desktop', label: 'Рабочий стол (Desktop)' },
+      ];
+      for (const item of homeCandidates) {
+        const candidate = item.sub ? path.join(home, item.sub) : home;
+        try {
+          const st = await fs.promises.stat(candidate);
+          if (st.isDirectory()) {
+            pushDir(candidate, item.label);
+          }
+        } catch {
+          // Optional folder not present
+        }
+      }
+    }
+
+    if (process.platform === 'win32') {
+      const letters = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+      await Promise.all(
+        letters.map(async (letter) => {
+          const drive = `${letter}:\\`;
+          try {
+            const st = await fs.promises.stat(drive);
+            if (st.isDirectory()) {
+              pushDir(drive, `Диск ${letter}:`);
+            }
+          } catch {
+            // Drive absent or offline
+          }
+        }),
+      );
+    } else {
+      pushDir('/', 'Корень диска (/)');
+    }
+
+    return out;
+  }
+
+  public async listFiles(reqPath: string, sortBy = 'name'): Promise<FileEntryDTO[]> {
+    const trimmed = String(reqPath || '').trim();
+    if (!trimmed) {
+      return this.listQuickLocations();
+    }
+    const resolved = this.normalizeBrowsePath(trimmed);
     if (!this.isPathAllowed(resolved)) {
       throw errBadRequest('путь находится вне разрешённых папок (files.roots)');
+    }
+
+    let targetStat: fs.Stats;
+    try {
+      targetStat = await fs.promises.stat(resolved);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw errNotFound('каталог');
+      }
+      throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
+    }
+    if (!targetStat.isDirectory()) {
+      throw errBadRequest('указанный путь является файлом, а не папкой');
     }
 
     let dirents: fs.Dirent[];
@@ -231,12 +349,13 @@ export class MediaStore {
       } catch {
         continue;
       }
+      const mtime = safeIsoDate(stat.mtime);
       if (stat.isDirectory()) {
         entries.push({
           type: 'dir',
           name: d.name,
           path: fullPath,
-          mtime: stat.mtime.toISOString(),
+          ...(mtime ? { mtime } : {}),
           media: false,
         });
       } else if (stat.isFile()) {
@@ -248,7 +367,7 @@ export class MediaStore {
           path: fullPath,
           ...(existingId ? { id: existingId } : {}),
           size: stat.size,
-          mtime: stat.mtime.toISOString(),
+          ...(mtime ? { mtime } : {}),
           media: isMedia,
         });
       }
@@ -353,6 +472,37 @@ export class MediaStore {
       await walk(path.resolve(root), 0);
     }
 
+    const fullConfigScan = requestedRoots.length === 0;
+    const scannedRealRoots = roots.map((r) => {
+      const abs = path.resolve(r);
+      try {
+        return fs.realpathSync(abs);
+      } catch {
+        return abs;
+      }
+    });
+    const discoveredSet = new Set(discoveredFiles.map((f) => path.resolve(f.filePath)));
+    for (const [sid, src] of Array.from(this.mediaSources.entries())) {
+      if (src.type !== 'file') {
+        continue;
+      }
+      const resolvedSrc = path.resolve(src.path);
+      const inScannedRoot = scannedRealRoots.some((sr) => isWithinRoot(resolvedSrc, sr));
+      const outsideConfigured = fullConfigScan && !this.isPathAllowed(resolvedSrc);
+      if ((inScannedRoot && !discoveredSet.has(resolvedSrc)) || outsideConfigured) {
+        this.mediaSources.delete(sid);
+        if (this.sourceIdByPath.get(resolvedSrc) === sid) {
+          this.sourceIdByPath.delete(resolvedSrc);
+        }
+        const usedElsewhere =
+          Array.from(this.mediaSources.values()).some((s) => s.mediaItemId === src.mediaItemId) ||
+          this.playbackHistory.some((h) => h.mediaItemId === src.mediaItemId);
+        if (!usedElsewhere) {
+          this.mediaItems.delete(src.mediaItemId);
+        }
+      }
+    }
+
     const total = Math.max(1, discoveredFiles.length);
     let indexed = 0;
     for (let i = 0; i < discoveredFiles.length; i += 1) {
@@ -452,6 +602,38 @@ export class MediaStore {
     };
   }
 
+  public getDownloadableFile(rawPath: string): {
+    filePath: string;
+    fileName: string;
+    size: number;
+    mimeType: string;
+  } {
+    const resolved = this.normalizeBrowsePath(rawPath);
+    if (!this.isPathAllowed(resolved)) {
+      throw errBadRequest('файл находится вне разрешённых папок (files.roots)');
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw errNotFound(`файл ${path.basename(resolved)}`);
+      }
+      throw errBadRequest(`не удалось открыть файл: ${(err as Error).message}`);
+    }
+    if (!stat.isFile()) {
+      throw errBadRequest('указанный путь не является файлом');
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    return {
+      filePath: resolved,
+      fileName: path.basename(resolved) || 'file',
+      size: stat.size,
+      mimeType: VIDEO_MIME[ext] || 'application/octet-stream',
+    };
+  }
+
   // ---- Torrents ----
 
   public listTorrents(): TorrentInfo[] {
@@ -525,7 +707,7 @@ export class MediaStore {
   // ---- Playback & Library ----
 
   public startPlay(
-    source: { type: string; id?: string; hash?: string; fileId?: number },
+    source: { type: string; id?: string; path?: string; hash?: string; fileId?: number },
     opts: {
       host: string;
       authQuery: string;
@@ -548,12 +730,46 @@ export class MediaStore {
 
     if (source.type === 'file') {
       const id = (source.id || '').trim();
-      if (!id) {
-        throw errBadRequest('нужно source.id для файла');
-      }
-      const src = this.mediaSources.get(id);
-      if (!src || src.type !== 'file') {
-        throw errNotFound(`источник ${id}`);
+      const rawPath = (source.path || '').trim();
+      let src: MediaSource | undefined;
+      if (id) {
+        src = this.mediaSources.get(id);
+        if (!src && rawPath) {
+          const resolved = this.normalizeBrowsePath(rawPath);
+          if (!this.isPathAllowed(resolved)) {
+            throw errBadRequest('файл вне разрешённых папок (files.roots)');
+          }
+          let stat: fs.Stats;
+          try {
+            stat = fs.statSync(resolved);
+          } catch {
+            throw errNotFound(`файл ${path.basename(resolved)}`);
+          }
+          if (!stat.isFile()) {
+            throw errBadRequest('указанный путь не является файлом');
+          }
+          src = this.registerFileSource(resolved, stat.size);
+        }
+        if (!src || src.type !== 'file') {
+          throw errNotFound(`источник ${id}`);
+        }
+      } else if (rawPath) {
+        const resolved = this.normalizeBrowsePath(rawPath);
+        if (!this.isPathAllowed(resolved)) {
+          throw errBadRequest('файл вне разрешённых папок (files.roots)');
+        }
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(resolved);
+        } catch {
+          throw errNotFound(`файл ${path.basename(resolved)}`);
+        }
+        if (!stat.isFile()) {
+          throw errBadRequest('указанный путь не является файлом');
+        }
+        src = this.registerFileSource(resolved, stat.size);
+      } else {
+        throw errBadRequest('нужно source.id или source.path для файла');
       }
       if (!this.isPathAllowed(src.path)) {
         throw errBadRequest('файл вне разрешённых папок (files.roots)');
@@ -648,14 +864,17 @@ export class MediaStore {
     if (!sess) {
       throw errNotFound(`сессия ${sessionId}`);
     }
-    if (payload.positionSec !== undefined && Number(payload.positionSec) > 0) {
-      sess.positionSec = Number(payload.positionSec);
+    const pos = Number(payload.positionSec);
+    if (payload.positionSec !== undefined && Number.isFinite(pos) && pos > 0) {
+      sess.positionSec = pos;
     }
     if (payload.bufferedSec !== undefined) {
-      sess.bufferedSec = Math.max(0, Number(payload.bufferedSec) || 0);
+      const buf = Number(payload.bufferedSec);
+      sess.bufferedSec = Number.isFinite(buf) ? Math.max(0, buf) : 0;
     }
     if (payload.droppedFrames !== undefined) {
-      sess.droppedFrames = Math.max(0, Math.round(Number(payload.droppedFrames) || 0));
+      const df = Number(payload.droppedFrames);
+      sess.droppedFrames = Number.isFinite(df) ? Math.max(0, Math.round(df)) : 0;
     }
     if (payload.state) {
       sess.state = String(payload.state);
@@ -672,13 +891,15 @@ export class MediaStore {
       if (!item.session) {
         continue;
       }
+      const pos = Number(item.positionSec);
+      const dur = item.durationSec !== undefined ? Number(item.durationSec) : NaN;
       const active = this.activeSessions.get(item.session);
       if (active) {
-        if (item.positionSec > 0) {
-          active.positionSec = item.positionSec;
+        if (Number.isFinite(pos) && pos > 0) {
+          active.positionSec = pos;
         }
-        if (item.durationSec && item.durationSec > 0) {
-          active.durationSec = item.durationSec;
+        if (Number.isFinite(dur) && dur > 0) {
+          active.durationSec = dur;
         }
         if (item.state) {
           active.state = item.state;
@@ -689,11 +910,11 @@ export class MediaStore {
       }
       const hist = this.playbackHistory.find((h) => h.session === item.session);
       if (hist) {
-        if (item.positionSec > 0) {
-          hist.positionSec = item.positionSec;
+        if (Number.isFinite(pos) && pos > 0) {
+          hist.positionSec = pos;
         }
-        if (item.durationSec && item.durationSec > 0) {
-          hist.durationSec = item.durationSec;
+        if (Number.isFinite(dur) && dur > 0) {
+          hist.durationSec = dur;
         }
         if (item.state) {
           hist.state = item.state;
@@ -706,9 +927,10 @@ export class MediaStore {
 
   public stopPlay(sessionId: string, positionSec?: number): void {
     const sess = this.activeSessions.get(sessionId);
+    const pos = Number(positionSec);
     if (sess) {
-      if (positionSec !== undefined && Number(positionSec) > 0) {
-        sess.positionSec = Number(positionSec);
+      if (positionSec !== undefined && Number.isFinite(pos) && pos > 0) {
+        sess.positionSec = pos;
       }
       sess.state = 'stopped';
       sess.endedAt = new Date().toISOString();
@@ -717,8 +939,8 @@ export class MediaStore {
     } else {
       const hist = this.playbackHistory.find((h) => h.session === sessionId);
       if (hist) {
-        if (positionSec !== undefined && Number(positionSec) > 0) {
-          hist.positionSec = Number(positionSec);
+        if (positionSec !== undefined && Number.isFinite(pos) && pos > 0) {
+          hist.positionSec = pos;
         }
         hist.state = 'stopped';
         if (!hist.endedAt) {
@@ -891,12 +1113,15 @@ export class MediaStore {
       sections.push({ id: 'files', title: 'Файлы на ПК', items: fileSources });
     }
 
+    const { restrictToRoots } = this.cfg.snapshot().files;
     const hints: string[] = [];
     const sourcesCount = this.countFileSources();
-    if (roots.length === 0) {
+    if (roots.length === 0 && restrictToRoots) {
       hints.push('не заданы папки с фильмами: веб-морда → «Файлы» → папки (files.roots)');
-    } else if (sourcesCount === 0) {
+    } else if (roots.length > 0 && sourcesCount === 0) {
       hints.push('папки заданы, но каталог пуст: нажмите «Пересканировать» в веб-морде');
+    } else if (sourcesCount === 0) {
+      hints.push('откройте «Файлы» — можно просматривать и запускать видео из любой папки');
     }
 
     return {
@@ -925,6 +1150,13 @@ export class MediaStore {
     }
 
     const nowMs = Date.now();
+    if (this.clientLogRates.size > 64) {
+      for (const [host, entry] of this.clientLogRates.entries()) {
+        if (nowMs - entry.windowStart >= 60_000) {
+          this.clientLogRates.delete(host);
+        }
+      }
+    }
     const rate = this.clientLogRates.get(clientHost);
     if (!rate || nowMs - rate.windowStart >= 60_000) {
       this.clientLogRates.set(clientHost, { windowStart: nowMs, count: 1 });
@@ -985,6 +1217,14 @@ function sanitizeDetail(detail: string): string {
     }
   }
   return cleaned;
+}
+
+function safeIsoDate(d: Date | undefined): string | undefined {
+  if (!d) {
+    return undefined;
+  }
+  const ts = d.getTime();
+  return Number.isFinite(ts) ? d.toISOString() : undefined;
 }
 
 function formatClock(sec: number): string {

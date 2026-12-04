@@ -7,8 +7,15 @@
   var state = {
     token: '',
     ports: {},
+    roots: [],
+    currentPath: '',
+    parentPath: null,
+    restrictToRoots: false,
+    torrserverDown: false,
+    torrentPollTick: 0,
     torrents: [],
     torrentError: '',
+    torrentErrorCode: '',
     inFlight: { health: false, torrents: false, clientLog: false }
   };
 
@@ -242,9 +249,18 @@
       });
     }).then(function (h) {
       if (!h || typeof h !== 'object') { throw new Error('Некорректный ответ /health'); }
+      var torrDown = h.torrserver === 'down';
+      var criticalDown = h.orc !== 'ok' || h.core === 'down' || h.dns === 'down';
+      var warn = !criticalDown && (
+        torrDown ||
+        h.torrserver === 'degraded' || h.torrserver === 'unknown' ||
+        h.core === 'degraded' || h.core === 'unknown' ||
+        h.dns === 'degraded' || h.dns === 'unknown'
+      );
+      state.torrserverDown = torrDown;
       var rows = [
         ['Служба orc', pill(h.orc)],
-        ['TorrServer', pill(h.torrserver)],
+        ['TorrServer', pill(h.torrserver) + (torrDown ? ' <span class="muted">(не запущен — локальные файлы работают)</span>' : '')],
         ['Ядро', pill(h.core)],
         ['DNS', pill(h.dns)],
         ['Версия', '<span class="mono">' + escapeHtml(h.version || '—') + '</span>'],
@@ -260,16 +276,14 @@
       if (tbody) { tbody.innerHTML = html; }
       var age = $('health-age');
       if (age) { age.textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU'); }
-      var worst = [h.orc, h.torrserver, h.core, h.dns];
-      if (worst.indexOf('down') >= 0) setStatus('есть проблемы', 'bad');
-      else if (worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0) setStatus('работает частично', 'warn');
+      if (criticalDown) setStatus('есть проблемы', 'bad');
+      else if (torrDown) setStatus('файлы работают (без торрентов)', 'warn');
+      else if (warn) setStatus('работает частично', 'warn');
       else setStatus('работает', 'ok');
 
       /* Терминальная строка: те же данные, но одной строкой и всегда на виду. */
-      var bad = worst.indexOf('down') >= 0;
-      var warn = worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0;
-      setSys(bad ? 'offline' : (warn ? 'degraded' : 'online'),
-             bad ? 'bad' : (warn ? 'warn' : 'ok'));
+      setSys(criticalDown ? 'offline' : (warn ? 'degraded' : 'online'),
+             criticalDown ? 'bad' : (warn ? 'warn' : 'ok'));
       /* Задержка канала панель → orc: измеряем круг запроса /health. Поле
          терминальной строки обязано быть живым (docs/14 P-37), иначе оно
          навсегда остаётся прочерком и строке верить нельзя. */
@@ -290,6 +304,19 @@
     });
   }
 
+  function revealAuthPrompt() {
+    var ap = $('auth-panel');
+    if (!ap) { return; }
+    var pEl = ap.querySelector('p');
+    var tokEl = $('token');
+    var saveEl = $('save-token');
+    if (pEl) {
+      pEl.innerHTML = '<span class="tv-warn">Нужен токен доступа</span> — введите токен из конфигурации (поле <code>auth.token</code>) и нажмите «Сохранить в браузере».';
+    }
+    if (tokEl) { tokEl.style.display = ''; }
+    if (saveEl) { saveEl.style.display = ''; }
+  }
+
   function loadSchema() {
     return api('/api/v1/meta/schema').then(function (s) {
       if (!s) { return; }
@@ -302,7 +329,7 @@
         var tokEl = $('token');
         var saveEl = $('save-token');
         if (s.authDisabled) {
-          if (pEl) pEl.innerHTML = '<strong style="color: var(--ok);">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
+          if (pEl) pEl.innerHTML = '<strong class="tv-ok">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
           if (tokEl) tokEl.style.display = 'none';
           if (saveEl) saveEl.style.display = 'none';
         } else {
@@ -329,7 +356,7 @@
       var hash = escapeHtml(hashRaw);
       var sendPayload = escapeHtml(JSON.stringify({ type: 'torrent', hash: hashRaw, fileId: 0 }));
       return '<tr>' +
-        '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hash.slice(0, 16)) + '…</span></td>' +
+        '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hashRaw.slice(0, 16)) + '…</span></td>' +
         '<td>' + (t.inDb
           ? '<span class="pill warn" title="TorrServer держит раздачу в базе, но не в памяти: скорости и сиды у неё нулевые, пока мотор её не поднимет">в базе</span>'
           : escapeHtml(t.state || '')) + '</td>' +
@@ -344,10 +371,13 @@
     });
     var tt = $('torrents-table');
     var tbody = tt && tt.querySelector('tbody');
+    var torrOfflineMsg = state.torrentErrorCode === 'UPSTREAM_DOWN' || state.torrserverDown;
     if (tbody) {
       tbody.innerHTML = rows.join('') ||
         '<tr><td colspan="9" class="muted">' + (state.torrents.length ? 'ничего не найдено по фильтру' :
-          (state.torrentError ? 'ошибка загрузки раздач: ' + escapeHtml(state.torrentError) : 'раздач нет')) + '</td></tr>';
+          (torrOfflineMsg
+            ? 'TorrServer не запущен — торренты отключены (локальные файлы работают)'
+            : (state.torrentError ? 'ошибка загрузки раздач: ' + escapeHtml(state.torrentError) : 'раздач нет'))) + '</td></tr>';
     }
     var total = $('torrents-total');
     if (total) {
@@ -357,7 +387,8 @@
         up += state.torrents[i].upBps || 0;
       }
       total.textContent = 'раздач: ' + state.torrents.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up) +
-        (state.torrentError ? ' · ошибка обновления: ' + state.torrentError : '');
+        (torrOfflineMsg ? ' · TorrServer не запущен' :
+          (state.torrentError ? ' · ошибка обновления: ' + state.torrentError : ''));
       txt('stat-torrents', String(state.torrents.length));
       txt('stat-down', mbps(down));
       buildTicker();
@@ -432,52 +463,115 @@
       /* docs/08 §4: ответ — массив раздач (итоговые скорости считаем на месте). */
       state.torrents = data && data.length !== undefined ? data : ((data && data.torrents) || []);
       state.torrentError = '';
+      state.torrentErrorCode = '';
       renderTorrents();
     }).catch(function (e) {
+      state.torrentErrorCode = e && e.code ? String(e.code) : '';
       state.torrentError = (e && e.message ? e.message : 'неизвестная ошибка') +
         (e && e.code ? ' (' + e.code + ')' : '');
       /* Ошибка должна остаться видимой и после короткого тоста: при quiet-поллинге
          каждые 3 с показываем её в секции раздач и не затираем последний снимок. */
       renderTorrents();
-      if (e && e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
+      if (e && e.code === 'AUTH_FAILED') {
+        setStatus('нужен токен', 'warn');
+        revealAuthPrompt();
+      }
       if (!quiet) { fail('не удалось получить раздачи', e); }
     })['finally'](function () {
       state.inFlight.torrents = false;
     });
   }
 
+  function normPath(p) {
+    var s = String(p || '').replace(/^\s+|\s+$/g, '');
+    if (!s) { return ''; }
+    if (/^[a-zA-Z]:[\\/]*$/.test(s)) { return s.slice(0, 2) + '\\'; }
+    if (s === '/') { return '/'; }
+    return s.replace(/[\\/]+$/, '');
+  }
+
+  function parentDir(curPath) {
+    var clean = normPath(curPath);
+    if (!clean || clean === '/' || /^[a-zA-Z]:\\$/.test(clean)) { return ''; }
+    var idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+    if (idx < 0) { return ''; }
+    if (idx === 0 && clean.charAt(0) === '/') { return '/'; }
+    if (/^[a-zA-Z]:\\/.test(clean) && idx === 2) { return clean.slice(0, 3); }
+    return clean.slice(0, idx);
+  }
+
+  function fileDownloadUrl(filePath) {
+    var url = '/api/v1/files/download?path=' + encodeURIComponent(filePath || '');
+    var t = token();
+    if (t) { url += '&token=' + encodeURIComponent(t); }
+    return url;
+  }
+
   function loadFiles(path) {
+    if ($('path') && typeof path === 'string') { $('path').value = path; }
     var url = '/api/v1/files' + (path ? ('?path=' + encodeURIComponent(path)) : '');
     return api(url).then(function (data) {
       var entries = (data && data.entries) || [];
-      var items = entries.map(function (e) {
-        var icon = e.type === 'dir' ? '📁' : '🎬';
-        var label = icon + ' ' + escapeHtml(e.name) +
-          (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
-        /* «На ТВ» умеем только для файлов из каталога: /play резолвит источник по id
-           библиотеки (f_xxxx). Остальное — честная подсказка, а не кнопка, которая упадёт. */
-        var send = '';
-        if (e.type !== 'dir' && e.id) {
-          send = ' <button class="btn btn-sm tv-send" data-send=\'' +
-            escapeHtml(JSON.stringify({ type: 'file', id: e.id })) + '\'>на ТВ</button>';
-        } else if (e.type !== 'dir' && e.media) {
-          send = ' <span class="muted" title="файл ещё не в каталоге — нажмите «Пересканировать»">не в каталоге</span>';
+      var curPath = (data && typeof data.path === 'string') ? data.path : (typeof path === 'string' ? path : '');
+      state.currentPath = curPath;
+      if (data && Array.isArray(data.roots)) { state.roots = data.roots.slice(); }
+      if (data && typeof data.restrictToRoots === 'boolean') { state.restrictToRoots = data.restrictToRoots; }
+      var parent = (data && data.parent !== undefined) ? data.parent : parentDir(curPath);
+      state.parentPath = parent;
+      var nav = [];
+      if (curPath) {
+        nav.push('<li><a href="#" class="dir-link" data-path="">↩ к папкам и дискам</a></li>');
+        if (parent !== null && parent !== undefined && normPath(parent) !== normPath(curPath)) {
+          nav.push('<li><a href="#" class="dir-link" data-path="' + escapeHtml(parent) + '">📁 .. (вверх)</a></li>');
         }
-        return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a>' + send + '</li>';
+      }
+      var items = entries.map(function (e) {
+        if (e.type === 'dir') {
+          return '<li><a href="#" class="dir-link" data-path="' + escapeHtml(e.path) + '">📁 ' +
+            escapeHtml(e.name) + '</a></li>';
+        }
+        var dlUrl = fileDownloadUrl(e.path || e.name);
+        var icon = (e.media || e.id) ? '🎬 ' : '📄 ';
+        var label = icon + escapeHtml(e.name) +
+          (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
+        var dlBtn = ' <a class="btn btn-sm" href="' + escapeHtml(dlUrl) + '" download="' +
+          escapeHtml(e.name) + '">скачать</a>';
+        var send = '';
+        if (e.media || e.id) {
+          var srcPayload = e.id
+            ? { type: 'file', id: e.id, path: e.path }
+            : { type: 'file', path: e.path };
+          send = ' <button class="btn btn-sm tv-send" data-send=\'' +
+            escapeHtml(JSON.stringify(srcPayload)) + '\'>на ТВ</button>';
+        }
+        return '<li><a class="file-dl-link" href="' + escapeHtml(dlUrl) + '" download="' +
+          escapeHtml(e.name) + '">' + label + '</a>' + dlBtn + send + '</li>';
       });
       var el = $('files-list');
       if (!el) { return; }
-      el.innerHTML = items.join('') ||
-        '<li class="empty"><span class="big">🗀</span>пусто — укажите путь или разрешённые корни в конфиге</li>';
-      var links = el.querySelectorAll('a');
+      var allItems = nav.concat(items);
+      el.innerHTML = allItems.join('') ||
+        '<li class="empty"><span class="big">🗀</span>папка пуста</li>';
+      var links = el.querySelectorAll('a.dir-link');
       for (var i = 0; i < links.length; i++) {
         links[i].onclick = function (ev) {
           ev.preventDefault();
           var a = ev.target.closest ? ev.target.closest('a') : ev.target;
-          if (a) { loadFiles(a.getAttribute('data-path')); }
+          var nextPath = a ? a.getAttribute('data-path') : null;
+          if (nextPath !== null) { loadFiles(nextPath); }
         };
       }
-    }).catch(function (e) { fail('не удалось получить список', e); });
+    }).catch(function (e) {
+      if (e && e.code === 'AUTH_FAILED') {
+        revealAuthPrompt();
+        var fl = $('files-list');
+        if (fl) {
+          fl.innerHTML = '<li class="empty">Нужен токен доступа — введите его в поле сверху</li>';
+        }
+        return;
+      }
+      fail('не удалось получить список', e);
+    });
   }
 
   function escapeHtml(s) {
@@ -498,6 +592,8 @@
     loadSchema();
     loadTorrents();
     loadRoots();
+    loadClientLog();
+    if (window.orc && window.orc.refreshTv) { window.orc.refreshTv(); }
     var pathEl = $('path');
     loadFiles(pathEl ? pathEl.value.trim() : '');
     toast('Токен сохранён', 'ok');
@@ -521,6 +617,33 @@
     loadFiles(pathEl ? pathEl.value.trim() : '');
   });
 
+  on('browse-up', 'click', function () {
+    var cur = state.currentPath || ($('path') ? $('path').value.trim() : '');
+    if (!cur) { loadFiles(''); return; }
+    var up = state.parentPath !== null && state.parentPath !== undefined
+      ? state.parentPath
+      : parentDir(cur);
+    loadFiles(up);
+  });
+
+  on('pin-root', 'click', function () {
+    var target = state.currentPath || ($('path') ? $('path').value.trim() : '');
+    if (!target) {
+      toast('Сначала откройте папку, которую хотите закрепить', 'warn');
+      return;
+    }
+    var list = state.roots ? state.roots.slice() : [];
+    var normTarget = normPath(target);
+    var exists = list.some(function (r) { return normPath(r) === normTarget; });
+    if (!exists) { list.push(target); }
+    var btn = $('pin-root');
+    busy(btn, api('/api/v1/config', { method: 'PUT', body: { files: { roots: list } } }))
+      .then(function (cfg) {
+        renderRoots(cfg);
+        toast('Папка закреплена', 'ok');
+      }, function (e) { fail('не удалось закрепить папку', e); });
+  });
+
   /* ---- папки с фильмами (files.roots) ----
      Раньше корни задавались только руками в config\orc.config.json. Без них скан
      находил 0 файлов, у файлов не было id, /play их не находил, а «Главная» на ТВ
@@ -541,12 +664,16 @@
 
   function renderRoots(cfg) {
     var roots = (cfg && cfg.files && cfg.files.roots) || [];
+    if (cfg && cfg.files && typeof cfg.files.restrictToRoots === 'boolean') {
+      state.restrictToRoots = cfg.files.restrictToRoots;
+    }
+    state.roots = roots.slice();
     var el = $('roots');
     if (el) { el.value = roots.join('\n'); }
     var box = $('roots-status');
     if (box) {
-      box.innerHTML = '<li class="muted">разрешённых папок: ' + roots.length +
-        (roots.length ? '' : ' — задайте путь и нажмите «Сохранить папки»') + '</li>';
+      box.innerHTML = '<li class="muted">закреплённых папок: ' + roots.length +
+        (roots.length ? '' : ' (можно открывать любую папку в поле выше)') + '</li>';
     }
     return roots;
   }
@@ -580,7 +707,10 @@
     }, function (e) {
       /* 401 — токен ещё не введён (или введён неверный): это не ошибка морды,
          а обычное состояние первого запуска. Тост здесь только мешал бы. */
-      if (e && e.code === 'AUTH_FAILED') { return null; }
+      if (e && e.code === 'AUTH_FAILED') {
+        revealAuthPrompt();
+        return null;
+      }
       fail('не удалось прочитать конфиг', e);
       return null;
     });
@@ -588,7 +718,7 @@
 
   on('roots-save', 'click', function () {
     var roots = rootsFromText($('roots') ? $('roots').value : '');
-    if (!roots.length) {
+    if (!roots.length && state.restrictToRoots) {
       toast('Укажите хотя бы одну папку с фильмами (например D:\\Movies)', 'warn');
       return;
     }
@@ -598,7 +728,8 @@
     busy(btn, api('/api/v1/config', { method: 'PUT', body: { files: { roots: roots } } }))
       .then(function (cfg) {
         renderRoots(cfg);
-        toast('Папки сохранены — нажмите «Пересканировать»', 'ok');
+        loadFiles('');
+        toast(roots.length ? 'Папки сохранены' : 'Список закреплённых папок очищен', 'ok');
       }, function (e) { fail('не удалось сохранить папки', e); });
   });
 
@@ -611,6 +742,29 @@
     });
   });
 
+  var scanPollGen = 0;
+  var scanPollTimer = null;
+
+  function pollScanJob(jobId, attempt, gen) {
+    if (!jobId || attempt > 40 || gen !== scanPollGen) { return; }
+    api('/api/v1/jobs/' + encodeURIComponent(jobId)).then(function (job) {
+      if (gen !== scanPollGen) { return; }
+      if (!job || (job.state !== 'running' && job.state !== 'queued')) {
+        if (job && job.state === 'done') {
+          var n = job.result && typeof job.result.files === 'number' ? job.result.files : null;
+          toast('Скан завершён' + (n !== null ? ': файлов ' + n : ''), 'ok');
+          var pathEl = $('path');
+          loadFiles(pathEl ? pathEl.value.trim() : '');
+          loadRoots();
+        } else if (job && job.state === 'failed') {
+          toast('Скан завершился с ошибкой: ' + (job.error || 'ошибка'), 'err');
+        }
+        return;
+      }
+      scanPollTimer = window.setTimeout(function () { pollScanJob(jobId, attempt + 1, gen); }, 350);
+    }, function () { /* игнорируем временный сбой опроса задачи */ });
+  }
+
   on('scan', 'click', function () {
     /* Пусто — значит сканируем сохранённые files.roots (их и правит блок выше).
        Несохранённые строки из поля папок сюда не попадают: orc отклонит путь вне
@@ -619,9 +773,29 @@
     var roots = pathEl && pathEl.value.trim() ? [pathEl.value.trim()] : [];
     var btn = $('scan');
     busy(btn, api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } }))
-      .then(function (res) { toast('Задача запущена: ' + (res && res.jobId ? res.jobId : '—'), 'ok'); },
-            function (e) { fail('не удалось запустить скан', e); });
+      .then(function (res) {
+        var jobId = res && res.jobId ? res.jobId : '';
+        toast('Задача запущена: ' + (jobId || '—'), 'ok');
+        if (jobId) {
+          if (scanPollTimer) { window.clearTimeout(scanPollTimer); scanPollTimer = null; }
+          scanPollGen += 1;
+          pollScanJob(jobId, 0, scanPollGen);
+        }
+      }, function (e) { fail('не удалось запустить скан', e); });
   });
+
+  function bindEnter(inputId, btnId) {
+    on(inputId, 'keydown', function (ev) {
+      if (!ev || (ev.key !== 'Enter' && ev.keyCode !== 13)) { return; }
+      if (ev.preventDefault) { ev.preventDefault(); }
+      var b = $(btnId);
+      if (b && !b.disabled && typeof b.click === 'function') { b.click(); }
+      else if (b && !b.disabled && typeof b.onclick === 'function') { b.onclick(); }
+    });
+  }
+  bindEnter('magnet', 'add-magnet');
+  bindEnter('path', 'browse');
+  bindEnter('token', 'save-token');
 
   var filterEl = $('torrent-filter');
   if (filterEl) { filterEl.oninput = renderTorrents; }
@@ -652,8 +826,16 @@
     }
     if (!sections.length) { return; }
     var current = sections[0];
-    for (i = 0; i < sections.length; i += 1) {
-      if (sections[i].el.getBoundingClientRect().top - 100 <= 0) { current = sections[i]; }
+    var docEl = document.documentElement || document.body;
+    var atBottom = typeof window.innerHeight === 'number' && typeof window.scrollY === 'number' &&
+      docEl && docEl.scrollHeight > window.innerHeight &&
+      (window.innerHeight + window.scrollY >= docEl.scrollHeight - 4);
+    if (atBottom) {
+      current = sections[sections.length - 1];
+    } else {
+      for (i = 0; i < sections.length; i += 1) {
+        if (sections[i].el.getBoundingClientRect().top - 100 <= 0) { current = sections[i]; }
+      }
     }
     for (i = 0; i < sections.length; i += 1) {
       if (sections[i].link === current.link) {
@@ -681,12 +863,16 @@
     buildTicker();
     setInterval(buildTicker, 5000);
     setInterval(loadHealth, 15000);
-    loadSchema().then(function () { return loadTorrents(); });
+    loadSchema().then(function () { return loadTorrents(!token()); });
     /* Живые цифры раздач: без периодического перезапроса панель навсегда
        показывала снимок первого ответа (нули поднятия из БД), а тикер лишь
        перерисовывал те же числа. Период как у ТВ — 3 с. */
     setInterval(function () {
       if (document.hidden === true) { return; }
+      state.torrentPollTick = (state.torrentPollTick + 1) % 5;
+      if ((state.torrserverDown || state.torrentErrorCode === 'UPSTREAM_DOWN') && state.torrentPollTick !== 0) {
+        return;
+      }
       loadTorrents(true);
     }, 3000);
     loadRoots();

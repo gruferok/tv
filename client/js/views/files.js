@@ -8,7 +8,7 @@
   var SORTS = ['name', 'date', 'size'];
 
   function pathStackOf(startPath) {
-    return [{ path: startPath || '', name: startPath ? startPath : 'Разрешённые папки' }];
+    return [{ path: startPath || '', name: startPath ? startPath : 'Папки и диски' }];
   }
 
   ORC.app.register('files', function (params) {
@@ -22,9 +22,17 @@
        (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
     var alive = false;
     var loadGen = 0;
+    var scanTimer = null;
+    var scanGen = 0;
+    var subtitleEl = null;
 
     function currentPath() {
       return stack[stack.length - 1].path;
+    }
+
+    function subtitleText() {
+      return 'сортировка: ' + SORTS[sortIndex] + ' · ' + (mediaOnly ? 'только видео' : 'все файлы') +
+        ' · TOOLS — сортировка, RED — все/видео, GREEN — пересканировать';
     }
 
     function buildScreen(layer) {
@@ -33,10 +41,8 @@
       var title = ORC.ui.el('div', 'screen-title', 'Файлы: ' + stack[stack.length - 1].name);
       screen.appendChild(title);
 
-      var meta = ORC.ui.el('div', 'screen-subtitle',
-        'сортировка: ' + SORTS[sortIndex] + ' · ' + (mediaOnly ? 'только видео' : 'все файлы') +
-        ' · TOOLS — сортировка, RED — все/видео, GREEN — пересканировать');
-      screen.appendChild(meta);
+      subtitleEl = ORC.ui.el('div', 'screen-subtitle', subtitleText());
+      screen.appendChild(subtitleEl);
 
       var box = ORC.ui.el('div', 'list');
       screen.appendChild(box);
@@ -45,13 +51,16 @@
       list = ORC.ui.List(box, {
         id: 'files',
         window: 16,
-        emptyText: 'Пусто (или папка вне разрешённых корней)',
+        emptyText: 'Папка пуста (нажмите RED для показа всех файлов)',
         render: function (item) {
           var node = ORC.ui.el('div', '');
-          node.appendChild(ORC.ui.el('span', '', (item.type === 'dir' ? '📁  ' : '🎬  ') + item.name));
-          var walk = item.path || item.name;
-          node.appendChild(ORC.ui.el('div', 'item-meta',
-            (item.size ? ORC.ui.formatSize(item.size) : 'папка') + ' · ' + walk));
+          var icon = item.type === 'dir' ? '📁  ' : (item.media ? '🎬  ' : '📄  ');
+          node.appendChild(ORC.ui.el('span', '', icon + item.name));
+          var walk = item.path || (item.isParent ? 'Папки и диски' : item.name);
+          var meta = item.isParent
+            ? 'родительская папка · ' + walk
+            : (item.size ? ORC.ui.formatSize(item.size) : (item.type === 'dir' ? 'папка' : 'файл')) + ' · ' + walk;
+          node.appendChild(ORC.ui.el('div', 'item-meta', meta));
           return node;
         },
         onEnter: function (item) { open(item); },
@@ -64,17 +73,26 @@
     function open(item) {
       if (!item) { return; }
       if (item.type === 'dir') {
+        if (item.isParent) {
+          if (stack.length > 1) {
+            stack.pop();
+          } else {
+            stack = pathStackOf(item.path || '');
+          }
+          buildScreen(document.getElementById('layer-view'));
+          return;
+        }
         stack.push({ path: item.path || item.name, name: item.name });
         buildScreen(document.getElementById('layer-view'));
         return;
       }
-      if (!item.id) {
-        /* id появляется после скана: скан заносит файл в каталог (media_source).
-           Раньше здесь был тупик — человек не знал, что нужно нажать GREEN. */
-        ORC.ui.toast('Файл ещё не в каталоге — нажмите GREEN (пересканировать)', 'warn');
+      var src = { type: 'file', path: item.path || '' };
+      if (item.id) { src.id = item.id; }
+      if (!src.id && !src.path) {
+        ORC.ui.toast('Не удалось определить путь к файлу', 'warn');
         return;
       }
-      ORC.playback.start({ type: 'file', id: item.id }, { title: item.name });
+      ORC.playback.start(src, { title: item.name });
     }
 
     function hotkeys(code) {
@@ -91,16 +109,15 @@
 
     function load() {
       var gen = ++loadGen;
+      if (subtitleEl) { subtitleEl.textContent = subtitleText(); }
       ORC.ui.spinner(true);
       return ORC.api.files(currentPath(), SORTS[sortIndex]).then(function (res) {
         ORC.ui.spinner(false);
         if (!alive || gen !== loadGen) { return; }
-        /* Нет разрешённых папок — это не «пусто», а «не настроено». Без этой
-           подсказки экран «Файлы» выглядел сломанным (пусто и ни слова). */
-        if (res && res.roots && !res.roots.length) {
-          ORC.ui.toast('Папки с фильмами не заданы: веб-морда на ПК → «Файлы» → «Сохранить папки»', 'warn', 8000);
-        }
         entries = (res && res.entries ? res.entries : []).slice();
+        if (res && res.roots && !res.roots.length && !entries.length) {
+          ORC.ui.toast('Папки не найдены: веб-панель на ПК → «Файлы» → «Сохранить папки»', 'warn', 8000);
+        }
         if (mediaOnly) {
           var filtered = [];
           var i;
@@ -110,6 +127,15 @@
           entries = filtered;
         }
         entries = sortEntries(entries);
+        if (currentPath()) {
+          entries.unshift({
+            type: 'dir',
+            isParent: true,
+            name: '.. (вверх)',
+            path: (res && typeof res.parent === 'string') ? res.parent : '',
+            media: false
+          });
+        }
         list.setItems(entries);
         if (entries.length) { list.focusIndex(0); }
       }).catch(function (err) {
@@ -132,11 +158,47 @@
       return copy;
     }
 
+    function clearScanTimer() {
+      if (scanTimer) { window.clearTimeout(scanTimer); scanTimer = null; }
+    }
+
+    function pollScanJob(jobId, attempt, gen) {
+      if (!alive || !jobId || attempt > 40 || !ORC.api.job || gen !== scanGen) { return; }
+      clearScanTimer();
+      scanTimer = window.setTimeout(function () {
+        scanTimer = null;
+        if (!alive || gen !== scanGen) { return; }
+        ORC.api.job(jobId).then(function (job) {
+          if (!alive || !job || gen !== scanGen) { return; }
+          if (job.state === 'done') {
+            var count = job.result && job.result.files !== undefined ? job.result.files : '';
+            ORC.ui.toast('Скан завершён' + (count !== '' ? ': файлов — ' + count : ''), 'info');
+            load();
+            return;
+          }
+          if (job.state === 'failed') {
+            ORC.ui.toast('Скан завершился с ошибкой: ' + (job.error || 'ошибка'), 'warn');
+            return;
+          }
+          if (job.state === 'running' || job.state === 'queued') {
+            pollScanJob(jobId, attempt + 1, gen);
+          }
+        }).catch(function () {});
+      }, 600);
+    }
+
     function refreshRoots() {
       var root = currentPath();
-      return ORC.api.scan(root ? [root] : [], 'incremental').then(function () {
+      return ORC.api.scan(root ? [root] : [], 'incremental').then(function (res) {
+        if (!alive) { return; }
         ORC.ui.toast('Пересканирую папку (задача поставлена)', 'info');
+        if (res && res.jobId) {
+          clearScanTimer();
+          scanGen += 1;
+          pollScanJob(res.jobId, 0, scanGen);
+        }
       }).catch(function (err) {
+        if (!alive) { return; }
         ORC.ui.toast('Скан не запустился: ' + ORC.err(err), 'warn');
       });
     }
@@ -150,6 +212,8 @@
       unmount: function () {
         alive = false;
         loadGen += 1;
+        scanGen += 1;
+        clearScanTimer();
         ORC.ui.spinner(false);
         ORC.focus.pop(list && list.group ? list.group.id : GROUP);
       },

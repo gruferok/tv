@@ -310,6 +310,29 @@ function run() {
     oldListener.onbufferingcomplete();
     check('поздние buffering-события не воскрешают состояние',
       player.state() === 'idle', player.state());
+
+    /* 7. stop() отменяет отложенный readyTimer, а NaN/отрицательный playtime
+       не портит позицию. */
+    reset();
+    player.start(SRC_A, {}).catch(function () {});
+    return tick();
+  }).then(function () {
+    respondPlay(0, 's_ready_guard');
+    return tick();
+  }).then(function () {
+    var beforeReadyTimers = timers.length;
+    if (pendingPrepare) { pendingPrepare.success(); }
+    return tick().then(function () {
+      listener.oncurrentplaytime(12000);
+      listener.oncurrentplaytime(NaN);
+      listener.oncurrentplaytime(-5000);
+      check('NaN и отрицательный playtime не ломают позицию (осталась 12 с)',
+        player.position() === 12, String(player.position()));
+      player.stop();
+      drainTimers(beforeReadyTimers);
+      check('отмена readyTimer при stop() не меняет состояние обратно в playing',
+        player.state() === 'idle', player.state());
+    });
   }).then(function () {
     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
   });

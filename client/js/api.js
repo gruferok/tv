@@ -95,6 +95,7 @@
           return;
         }
         if (xhr.status >= 200 && xhr.status < 300) {
+          ORC.api.authFailed = false;
           if (xhr.status === 204) { ok(null); return; }
           ok(parseBody(xhr));
           return;
@@ -155,6 +156,9 @@
   function fetchText(url, opts) {
     return new Promise(function (resolve, reject) {
       if (!url) { reject(new ApiError(0, 'BAD_URL', 'Пустой адрес ')); return; }
+      var settled = false;
+      function ok(val) { if (!settled) { settled = true; resolve(val); } }
+      function bad(err) { if (!settled) { settled = true; reject(err); } }
       var xhr = new XMLHttpRequest();
       var reqId = nextReqId();
       function finish() {
@@ -164,29 +168,31 @@
       try {
         xhr.open('GET', url, true);
       } catch (e) {
-        reject(new ApiError(0, 'BAD_URL', 'Неверный адрес: ' + url));
+        bad(new ApiError(0, 'BAD_URL', 'Неверный адрес: ' + url));
         return;
       }
       xhr.timeout = (opts && opts.timeout) || TIMEOUTS.playlist;
       xhr.setRequestHeader('X-Req-Id', reqId);
       if (token()) { xhr.setRequestHeader('Authorization', 'Bearer ' + token()); }
       xhr.onreadystatechange = function () {
-        if (xhr.readyState !== 4) { return; }
+        if (xhr.readyState !== 4 || settled) { return; }
         finish();
-        if (xhr.status >= 200 && xhr.status < 300) { resolve(xhr.responseText || ''); return; }
+        if (xhr.status >= 200 && xhr.status < 300) { ok(xhr.responseText || ''); return; }
         if (xhr.status === 0) {
-          reject(new ApiError(0, 'NETWORK', 'Нет связи (' + url + ')'));
+          bad(new ApiError(0, 'NETWORK', 'Нет связи (' + url + ')'));
           return;
         }
-        reject(new ApiError(xhr.status, 'HTTP_' + xhr.status, 'Ошибка ' + xhr.status + ' при загрузке ' + url));
+        bad(new ApiError(xhr.status, 'HTTP_' + xhr.status, 'Ошибка ' + xhr.status + ' при загрузке ' + url));
       };
       xhr.ontimeout = function () {
+        if (settled) { return; }
         finish();
-        reject(new ApiError(0, 'TIMEOUT', 'Превышен таймаут загрузки ' + url));
+        bad(new ApiError(0, 'TIMEOUT', 'Превышен таймаут загрузки ' + url));
       };
       xhr.onerror = function () {
+        if (settled) { return; }
         finish();
-        reject(new ApiError(0, 'NETWORK', 'Сетевая ошибка при загрузке ' + url));
+        bad(new ApiError(0, 'NETWORK', 'Сетевая ошибка при загрузке ' + url));
       };
       inflight.push(xhr);
       xhr.send(null);

@@ -105,11 +105,26 @@ export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
       },
     }),
   );
-  app.use('/tv', express.static(clientDir, { index: 'index.html' }));
+  app.use(
+    '/tv',
+    express.static(clientDir, {
+      index: 'index.html',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html') || filePath.endsWith(`${path.sep}version.json`) || filePath.endsWith('/version.json')) {
+          res.setHeader('Cache-Control', 'no-store');
+        }
+      },
+    }),
+  );
 
   app.use((req, res, next) => {
     if (req.path.startsWith('/api')) {
       next();
+      return;
+    }
+    if (req.path === '/tv' || req.path.startsWith('/tv/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(404).end();
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -141,8 +156,11 @@ const isEntrypoint =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isEntrypoint) {
-  const { app, deps } = createApp();
-  const port = Number(process.env.PORT) || 3000;
+  const { app, deps } = createApp({
+    ...process.env,
+    ORC_CONFIG_PATH: process.env.ORC_CONFIG_PATH || 'data/orc.config.json',
+  });
+  const port = Number(process.env.PORT || process.env.ORC_API_PORT) || 3000;
   const host = '0.0.0.0';
 
   const server = app.listen(port, host, () => {
@@ -156,9 +174,13 @@ if (isEntrypoint) {
 
   const shutdown = (sig: string) => {
     deps.log.info('получен сигнал завершения', { signal: sig });
+    deps.link.closeAll();
     server.close(() => {
       process.exit(0);
     });
+    if (typeof server.closeIdleConnections === 'function') {
+      server.closeIdleConnections();
+    }
     setTimeout(() => process.exit(0), 3000).unref();
   };
 

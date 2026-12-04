@@ -93,13 +93,13 @@
       ORC.keys.init();
       ORC.keys.on(onKey);
 
+      ORC.store.loadClientVersion();
       if (!ORC.store.isConfigured()) {
         ORC.ui.toast('Укажите адрес сервера orc (Настройки → Сервер)', 'warn', 8000);
         ORC.app.go('settings');
         if (ORC.boot && ORC.boot.done) { ORC.boot.done(); }
         return;
       }
-      ORC.store.loadClientVersion();
       var last = ORC.store.lastView();
       ORC.app.go(views[last] && last !== 'player' ? last : 'home');
       /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
@@ -252,9 +252,11 @@
         nodes.push(node);
       }
 
+      var returnNode = ORC.focus.current();
       var group = {
         id: 'menu',
         nodes: nodes,
+        returnNode: returnNode,
         onEnter: function (node) {
           var target = node.__target;
           ORC.app.toggleMenu(false);

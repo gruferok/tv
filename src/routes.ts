@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { APP_VERSION, type ConfigManager } from './config.js';
 import type { JobManager } from './jobs.js';
@@ -30,11 +31,24 @@ export interface AppDeps {
   };
 }
 
-const MEDIA_PREFIXES = ['/api/v1/hls/', '/api/v1/subs/', '/api/v1/art/', '/api/v1/file/'];
+const MEDIA_PREFIXES = [
+  '/api/v1/hls/',
+  '/api/v1/subs/',
+  '/api/v1/art/',
+  '/api/v1/file/',
+  '/hls/',
+  '/subs/',
+  '/art/',
+  '/file/',
+];
 const ALLOWED_TORRENT_ADD_KEYS = new Set(['magnet', 'title', 'saveToDb']);
 
 function isMediaPath(reqPath: string): boolean {
-  return MEDIA_PREFIXES.some((prefix) => reqPath.startsWith(prefix));
+  return (
+    reqPath === '/files/download' ||
+    reqPath === '/api/v1/files/download' ||
+    MEDIA_PREFIXES.some((prefix) => reqPath.startsWith(prefix))
+  );
 }
 
 function remoteHost(req: Request): string {
@@ -73,7 +87,7 @@ function extractToken(req: Request): string {
   if (auth.toLowerCase().startsWith('bearer ')) {
     return auth.slice(7).trim();
   }
-  if (req.method === 'GET' && isMediaPath(req.path)) {
+  if ((req.method === 'GET' || req.method === 'HEAD') && isMediaPath(req.path)) {
     const q = req.query.token;
     return typeof q === 'string' ? q.trim() : '';
   }
@@ -191,7 +205,7 @@ export function createApiRouter(deps: AppDeps): Router {
     sendJson(res, 200, {
       orc: 'ok',
       torrserver: 'ok',
-      core: 'unknown',
+      core: snap.core.enabled ? 'unknown' : 'disabled',
       dns: snap.dns.enabled ? 'unknown' : 'disabled',
       version: APP_VERSION,
       net: {
@@ -364,10 +378,14 @@ export function createApiRouter(deps: AppDeps): Router {
     try {
       const reqPath = typeof req.query.path === 'string' ? req.query.path : '';
       const sortBy = typeof req.query.sort === 'string' ? req.query.sort : 'name';
+      const resolvedPath = reqPath.trim() ? deps.store.normalizeBrowsePath(reqPath) : '';
       const entries = await deps.store.listFiles(reqPath, sortBy);
+      const snapFiles = deps.cfg.snapshot().files;
       sendJson(res, 200, {
-        path: reqPath,
-        roots: deps.cfg.snapshot().files.roots,
+        path: resolvedPath,
+        parent: deps.store.resolveParentPath(reqPath),
+        roots: snapFiles.roots,
+        restrictToRoots: snapFiles.restrictToRoots,
         entries,
       });
     } catch (err) {
@@ -390,8 +408,14 @@ export function createApiRouter(deps: AppDeps): Router {
         throw errBadRequest(`корень ${JSON.stringify(root)} вне разрешённых (config.files.roots)`);
       }
     }
-    const jobId = deps.jobs.submit('library_scan', (rep) =>
-      deps.store.scanRoots(roots, mode, rep),
+    const dedupeRoots = (roots.length > 0 ? roots : deps.cfg.snapshot().files.roots)
+      .slice()
+      .sort()
+      .join('|');
+    const jobId = deps.jobs.submit(
+      'library_scan',
+      (rep) => deps.store.scanRoots(roots, mode, rep),
+      `${mode}:${dedupeRoots}`,
     );
     sendJson(res, 202, { jobId });
   });
@@ -467,7 +491,11 @@ export function createApiRouter(deps: AppDeps): Router {
       string,
       unknown
     >;
-    const fileId = Number(body.fileId) || 0;
+    const rawFileId = body.fileId !== undefined ? Number(body.fileId) : 0;
+    if (!Number.isFinite(rawFileId) || rawFileId < 0) {
+      throw errBadRequest('параметр fileId должен быть неотрицательным числом');
+    }
+    const fileId = Math.floor(rawFileId);
     sendJson(res, 202, { hash: t.hash, fileId, preloading: true });
   });
 
@@ -505,6 +533,7 @@ export function createApiRouter(deps: AppDeps): Router {
       {
         type: source.type,
         id: typeof source.id === 'string' ? source.id : undefined,
+        path: typeof source.path === 'string' ? source.path : undefined,
         hash: typeof source.hash === 'string' ? source.hash : undefined,
         fileId: typeof source.fileId === 'number' ? source.fileId : undefined,
       },
@@ -535,12 +564,16 @@ export function createApiRouter(deps: AppDeps): Router {
     }
     const normalized = items
       .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
-      .map((x) => ({
-        session: typeof x.session === 'string' ? x.session : '',
-        positionSec: Number(x.positionSec) || 0,
-        durationSec: x.durationSec !== undefined ? Number(x.durationSec) || 0 : undefined,
-        state: typeof x.state === 'string' ? x.state : undefined,
-      }));
+      .map((x) => {
+        const pos = Number(x.positionSec);
+        const dur = x.durationSec !== undefined ? Number(x.durationSec) : NaN;
+        return {
+          session: typeof x.session === 'string' ? x.session : '',
+          positionSec: Number.isFinite(pos) ? pos : 0,
+          durationSec: Number.isFinite(dur) ? dur : undefined,
+          state: typeof x.state === 'string' ? x.state : undefined,
+        };
+      });
     const saved = deps.store.saveProgressBatch(normalized);
     sendJson(res, 200, { saved });
   });
@@ -601,16 +634,42 @@ export function createApiRouter(deps: AppDeps): Router {
     sendJson(res, 202, { accepted: true });
   });
 
-  router.get('/file/:id', (req, res) => {
-    const id = String(req.params.id || '');
-    const { filePath, size, mimeType } = deps.store.getStreamableFile(id);
+  const sendRangedFile = (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+    filePath: string,
+    size: number,
+    mimeType: string,
+  ) => {
     const range = req.get('range');
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', mimeType);
 
+    const pipeFile = (opts?: { start: number; end: number }) => {
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(filePath, opts);
+      stream.on('error', (err) => {
+        if (!res.headersSent) {
+          next(err);
+        } else {
+          res.destroy(err);
+        }
+      });
+      res.on('close', () => {
+        if (!stream.destroyed) {
+          stream.destroy();
+        }
+      });
+      stream.pipe(res);
+    };
+
     if (range) {
       const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-      if (!m) {
+      if (!m || size === 0) {
         res.status(416).setHeader('Content-Range', `bytes */${size}`).end();
         return;
       }
@@ -623,14 +682,40 @@ export function createApiRouter(deps: AppDeps): Router {
       res.status(206);
       res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
       res.setHeader('Content-Length', String(end - start + 1));
-      fs.createReadStream(filePath, { start, end }).pipe(res);
+      pipeFile({ start, end });
       return;
     }
 
     res.status(200);
     res.setHeader('Content-Length', String(size));
-    fs.createReadStream(filePath).pipe(res);
-  });
+    pipeFile();
+  };
+
+  const handleFileRequest = (req: Request, res: Response, next: NextFunction) => {
+    const id = String(req.params.id || '');
+    const { filePath, size, mimeType } = deps.store.getStreamableFile(id);
+    sendRangedFile(req, res, next, filePath, size, mimeType);
+  };
+
+  const handleFileDownload = (req: Request, res: Response, next: NextFunction) => {
+    const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!rawPath.trim()) {
+      throw errBadRequest('нужно указать параметр path');
+    }
+    const { filePath, fileName, size, mimeType } = deps.store.getDownloadableFile(rawPath);
+    const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
+    const safeAscii = fileName.replace(/["\\\r\n]/g, '_');
+    res.setHeader(
+      'Content-Disposition',
+      `${disposition}; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    );
+    sendRangedFile(req, res, next, filePath, size, mimeType);
+  };
+
+  router.head('/file/:id', handleFileRequest);
+  router.get('/file/:id', handleFileRequest);
+  router.head('/files/download', handleFileDownload);
+  router.get('/files/download', handleFileDownload);
 
   router.get('/hls/:session/{*file}', (_req, _res) => {
     throw errNotImplemented('HLS-транскодирование (требуется ffmpeg/TorrServer)');

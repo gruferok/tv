@@ -145,18 +145,20 @@
           <div class="kicker">файлы</div>
           <h3>Файлы на ПК</h3>
         </div>
-        <span class="aside">fs · roots</span>
+        <span class="aside">fs · любая папка</span>
       </header>
       <div class="row">
-        <input id="path" type="text" placeholder="D:\Movies (пусто — разрешённые корни)" aria-label="Путь">
+        <input id="path" type="text" placeholder="C:\Users\Miia\Videos или D:\Movies (пусто — диски и папки)" aria-label="Путь">
         <button id="browse" class="btn">Открыть</button>
+        <button id="browse-up" class="btn" title="Перейти на папку выше">Вверх</button>
+        <button id="pin-root" class="btn" title="Закрепить текущую папку в списке выше">Закрепить</button>
         <button id="scan" class="btn">Пересканировать</button>
       </div>
-      <!-- Папки с фильмами: одна строка — один корень. Это и есть files.roots
-           из конфига; без него скан находит 0 файлов, и на ТВ пустая «Главная». -->
-      <label class="kicker" for="roots">папки с фильмами (по одной в строке)</label>
+      <!-- Закреплённые папки с фильмами: одна строка — одна папка. Просматривать,
+           скачивать и отправлять на ТВ можно файлы из любой папки ПК. -->
+      <label class="kicker" for="roots">закреплённые папки (по одной в строке)</label>
       <textarea id="roots" rows="3" aria-label="Папки с фильмами"
-        placeholder="D:\Movies&#10;E:\Films"></textarea>
+        placeholder="C:\Users\Miia\Videos&#10;D:\Movies"></textarea>
       <div class="row">
         <button id="roots-save" class="btn">Сохранить папки</button>
         <button id="roots-check" class="btn">Проверить</button>

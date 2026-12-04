@@ -39,6 +39,14 @@
     ['Цветные', ['red', 'green', 'yellow', 'blue']],
     ['Цифры', ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']]
   ];
+  var KEY_TITLES = {
+    play: 'Воспроизведение', pause: 'Пауза', stop: 'Стоп',
+    rew: 'Перемотка назад', ff: 'Перемотка вперёд',
+    'return': 'Назад', exit: 'Выход', menu: 'Меню', info: 'Инфо',
+    tools: 'Инструменты', home: 'Домой', chup: 'Канал вверх', chdown: 'Канал вниз',
+    red: 'Красная кнопка', green: 'Зелёная кнопка',
+    yellow: 'Жёлтая кнопка', blue: 'Синяя кнопка'
+  };
 
   function $(id) { return document.getElementById(id); }
 
@@ -103,11 +111,11 @@
     });
   }
 
-  /* playSource(source) — «отправить на ТВ»: {type:'file',id} | {type:'torrent',hash,fileId}. */
+  /* playSource(source) — «отправить на ТВ»: {type:'file',id?,path?} | {type:'torrent',hash,fileId}. */
   function playSource(source) {
     if (!source) { return; }
-    if (source.type === 'file' && !source.id) {
-      fail(new Error('Файл не в каталоге: нажмите «Пересканировать» и повторите'));
+    if (source.type === 'file' && !source.id && !source.path) {
+      fail(new Error('Не указан идентификатор или путь к файлу'));
       return;
     }
     var start = $('tv-from-start') && $('tv-from-start').checked ? 0 : null;
@@ -236,7 +244,7 @@
     } else {
       if (now) {
         now.innerHTML = '<span class="muted">Ничего не играет. «Отправить на ТВ» — кнопка в ' +
-          'списках файлов и раздач ниже.</span>';
+          'списках файлов и раздач.</span>';
       }
       if (posEl) { posEl.textContent = '0:00'; }
       if (durEl) { durEl.textContent = '0:00'; }
@@ -297,21 +305,22 @@
 
   /* ---- авто-повтор удержания: «листать» длинным нажатием, как на пульте ---- */
 
+  function clearRepeat() {
+    if (state.repeat) { window.clearInterval(state.repeat); state.repeat = null; }
+  }
+
   function bindRepeat(node, fn) {
     if (!node) { return; }
     node.onmousedown = function () {
-      if (state.repeat) { window.clearInterval(state.repeat); }
+      clearRepeat();
       state.repeat = window.setInterval(function () { fn(); }, 300);
     };
-    var stop = function () {
-      if (state.repeat) { window.clearInterval(state.repeat); state.repeat = null; }
-    };
-    node.onmouseup = stop;
-    node.onmouseleave = stop;
-    node.onblur = stop;
-    node.onpointercancel = stop;
-    node.ontouchcancel = stop;
-    node.ontouchend = stop;
+    node.onmouseup = clearRepeat;
+    node.onmouseleave = clearRepeat;
+    node.onblur = clearRepeat;
+    node.onpointercancel = clearRepeat;
+    node.ontouchcancel = clearRepeat;
+    node.ontouchend = clearRepeat;
   }
 
   function buildPad() {
@@ -342,8 +351,10 @@
         h2 += '<div class="tv-keys-group">' + esc(KEY_GROUPS[g][0]) + '</div>';
         var group = KEY_GROUPS[g][1];
         for (i = 0; i < group.length; i += 1) {
-          h2 += '<button class="tv-key" data-key="' + group[i] + '">' +
-            esc(group[i]) + '</button>';
+          var kName = group[i];
+          var kTitle = KEY_TITLES[kName] || (/^\d$/.test(kName) ? ('Цифра ' + kName) : kName);
+          h2 += '<button class="tv-key" data-key="' + kName + '" title="' + esc(kTitle) +
+            '" aria-label="' + esc(kTitle) + '">' + esc(kName) + '</button>';
         }
       }
       keys.innerHTML = h2;
@@ -476,6 +487,19 @@
         txt('tv-log', JSON.stringify(info, null, 2));
       }, fail);
     });
+
+    function bindEnter(inputId, btnId) {
+      on(inputId, 'keydown', function (ev) {
+        if (!ev || (ev.key !== 'Enter' && ev.keyCode !== 13)) { return; }
+        if (ev.preventDefault) { ev.preventDefault(); }
+        var b = $(btnId);
+        if (b && !b.disabled && typeof b.click === 'function') { b.click(); }
+        else if (b && !b.disabled && typeof b.onclick === 'function') { b.onclick(); }
+      });
+    }
+    bindEnter('tv-text', 'tv-text-send');
+    bindEnter('tv-app-id', 'tv-app-launch');
+    bindEnter('tv-url', 'tv-browser-open');
   }
 
   /* ---- клавиатура как пульт ----
@@ -572,13 +596,18 @@
       }
     });
     document.addEventListener('visibilitychange', function () {
-      if (document.hidden === false && state.follow) { poll(false); }
+      if (document.hidden === true) { clearRepeat(); }
+      else if (document.hidden === false && state.follow) { poll(false); }
     });
   } else {
     window.setInterval(bindSendButtons, 1500);
     bindSendButtons();
   }
+  if (window.addEventListener) {
+    window.addEventListener('blur', clearRepeat);
+  }
 
-  /* Мост для морды: кнопки «отправить на ТВ» в списках. */
+  /* Мост для морды: кнопки «отправить на ТВ» в списках и немедленный опрос зеркала. */
   orc.sendToTv = playSource;
+  orc.refreshTv = function () { return poll(true); };
 }());

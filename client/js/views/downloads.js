@@ -208,10 +208,15 @@
     }
 
     function remove(t, withCache) {
+      ORC.ui.spinner(true);
       ORC.api.torrentDelete(t.hash, withCache).then(function () {
+        ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Раздача удалена' + (withCache ? ' вместе с кэшем' : ''), 'info');
         load();
       }).catch(function (err) {
+        ORC.ui.spinner(false);
+        if (!alive) { return; }
         ORC.ui.toast('Не удалось удалить: ' + ORC.err(err), 'error');
       });
     }

@@ -276,7 +276,28 @@ function runPlaying() {
       check('статистика: экран приложения',
             env.byId['stat-screen'].textContent === 'home',
             env.byId['stat-screen'].textContent);
+      check('кнопки пульта имеют доступные русские подписи (title/aria-label)',
+            env.byId['tv-keys'].innerHTML.indexOf('aria-label="Перемотка назад"') >= 0
+            && env.byId['tv-keys'].innerHTML.indexOf('title="Цифра 0"') >= 0,
+            env.byId['tv-keys'].innerHTML.slice(0, 160));
       resolve();
+    }, 80);
+  });
+}
+
+function runRefreshHook() {
+  var calls = [];
+  var env = makeEnv('live', calls);
+  return new Promise(function (resolve) {
+    setTimeout(function () {
+      var before = calls.filter(function (c) { return c.path === '/api/v1/tv/state'; }).length;
+      check('мост экспортирует orc.refreshTv()', typeof env.orc.refreshTv === 'function');
+      Promise.resolve(env.orc.refreshTv ? env.orc.refreshTv() : null).then(function () {
+        var after = calls.filter(function (c) { return c.path === '/api/v1/tv/state'; }).length;
+        check('orc.refreshTv() немедленно опрашивает зеркало ТВ', after > before,
+              before + ' → ' + after);
+        resolve();
+      });
     }, 80);
   });
 }
@@ -306,6 +327,28 @@ run('no-bridge', [
   return runPlaying();
 }).then(function () {
   return runKeyboard();
+}).then(function () {
+  return runRefreshHook();
+}).then(function () {
+  var calls = [];
+  var env = makeEnv('live', calls);
+  var toasts = [];
+  env.orc.toast = function (msg) { toasts.push(msg); };
+  return new Promise(function (resolve) {
+    setTimeout(function () {
+      Promise.resolve(env.orc.sendToTv({ type: 'file', path: 'C:\\WORKS\\clip.mkv' })).then(function () {
+        var sent = calls.filter(function (c) {
+          return c.path === '/api/v1/tv/commands' && c.body && c.body.action === 'play';
+        });
+        check('sendToTv отправляет файл по path без скана',
+              sent.length === 1 && sent[0].body.args && sent[0].body.args.source
+              && sent[0].body.args.source.path === 'C:\\WORKS\\clip.mkv'
+              && toasts.length >= 1,
+              JSON.stringify(sent));
+        resolve();
+      });
+    }, 80);
+  });
 }).then(function () {
   console.log(bad === 0 ? '\nПанель: все проверки пройдены (' + ok + ')'
                         : '\nЕСТЬ ПАДЕНИЯ (' + bad + ')');

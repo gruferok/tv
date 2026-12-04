@@ -56,7 +56,7 @@
         {
           id: 'server-url',
           title: 'Сервер: адрес',
-          meta: ORC.store.server().url || 'http://192.168.1.10:8000',
+          meta: ORC.store.server().url || 'http://192.168.1.10:8010',
           action: function () { editServer(); }
         },
         {
@@ -168,6 +168,8 @@
           meta: 'адрес, токен, субтитры, качество',
           action: function () {
             ORC.ui.confirm('Сброс настроек', 'Удалить адрес сервера, токен и все настройки на ТВ?', function () {
+              if (ORC.tvlink && ORC.tvlink.stop) { ORC.tvlink.stop(); }
+              profile = null;
               ORC.store.del(ORC.store.KEYS.SERVER);
               ORC.store.del(ORC.store.KEYS.SETTINGS);
               ORC.store.del(ORC.store.KEYS.RESUME);
@@ -223,17 +225,33 @@
       ORC.focus.focusFirst();
     }
 
+    function syncConnectionAfterSave() {
+      if (ORC.api) { ORC.api.authFailed = false; }
+      if (ORC.store.isConfigured()) {
+        if (ORC.store.settings().acceptRemote && ORC.tvlink && ORC.tvlink.start) {
+          ORC.tvlink.start();
+        }
+        loadProfile().then(function () {
+          if (alive) { render(document.getElementById('layer-view')); }
+        });
+      } else {
+        if (ORC.tvlink && ORC.tvlink.stop) { ORC.tvlink.stop(); }
+        profile = null;
+      }
+    }
+
     function editServer() {
       ORC.vkbd.open({
-        title: 'Адрес сервера orc (например 192.168.1.10:8000)',
+        title: 'Адрес сервера orc (например 192.168.1.10:8010)',
         value: ORC.store.server().url,
-        placeholder: '192.168.1.10:8000',
+        placeholder: '192.168.1.10:8010',
         onSubmit: function (value) {
           ORC.store.setServer(value, ORC.store.server().token);
           /* Пустой ввод — это «стереть адрес», а не «оставить как было». */
           ORC.ui.toast(ORC.store.server().url
             ? 'Адрес сохранён: ' + ORC.store.server().url
             : 'Адрес сервера очищен — укажите его заново', ORC.store.server().url ? 'info' : 'warn');
+          syncConnectionAfterSave();
           render(document.getElementById('layer-view'));
         }
       });
@@ -246,6 +264,7 @@
         onSubmit: function (value) {
           ORC.store.setServer(ORC.store.server().url, String(value).replace(/\s+/g, ''));
           ORC.ui.toast('Токен сохранён', 'info');
+          syncConnectionAfterSave();
           checkHealth();
           render(document.getElementById('layer-view'));
         }
@@ -287,7 +306,7 @@
         ORC.ui.spinner(false);
         if (!alive) { return null; }
         ORC.ui.toast('Связи нет (' + (ORC.store.server().url || 'адрес не задан') + '): ' +
-          ORC.err(err) + ' · проверьте службу orc и брандмауэр на ПК (порты 8000–8002)', 'error', 10000);
+          ORC.err(err) + ' · проверьте службу orc и брандмауэр на ПК (порт orc)', 'error', 10000);
       });
     }
 

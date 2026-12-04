@@ -116,6 +116,7 @@
     modal: function (opts) {
       var layer = document.getElementById('layer-modal');
       if (!layer) { return { close: function () {} }; }
+      var returnNode = ORC.focus.current();
       clear(layer);
       layer.className = '';
 
@@ -151,6 +152,7 @@
       var group = {
         id: 'modal',
         nodes: nodes,
+        returnNode: returnNode,
         onEnter: function (node) {
           var act = node.__action;
           close();
@@ -313,13 +315,14 @@
         id: 'list-' + opts.id,
         nodes: [],
         onEnter: function (node) {
+          if (!node) { return; }
           var idx = node.__index;
           if (opts.onEnter) { opts.onEnter(list.items[idx], idx); }
         },
         onKey: function (code, node) {
           if (!opts.onKey) { return false; }
-          var idx = node.__index;
-          return opts.onKey(code, list.items[idx], idx) === true;
+          var idx = node && node.__index !== undefined ? node.__index : -1;
+          return opts.onKey(code, idx >= 0 ? list.items[idx] : null, idx) === true;
         },
         onMove: function (dir) {
           /* После смены строки подтягиваем окно к текущему фокусу. */
@@ -402,13 +405,17 @@
         }
         track.style.webkitTransform = 'translateX(' + (-car.offset * car.itemWidth) + 'px)';
         track.style.transform = 'translateX(' + (-car.offset * car.itemWidth) + 'px)';
-        if (car.group) { ORC.focus.setNodes('car-' + opts.id, car.nodes); }
+        if (car.group) {
+          car.group.nodes = car.nodes;
+          ORC.focus.setNodes('car-' + opts.id, car.nodes);
+        }
       }
 
       car.group = {
         id: 'car-' + opts.id,
         nodes: [],
         onEnter: function (node) {
+          if (!node) { return; }
           if (opts.onEnter) { opts.onEnter(car.items[node.__index], node.__index); }
         },
         onMove: function () {

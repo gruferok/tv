@@ -52,6 +52,7 @@
   var lastTimeTick = 0;
   var seekWaiter = null;
   var prepareTimer = null;
+  var readyTimer = null;
   var avplayAvailable = null;
   var currentSource = null;
   var resolvedFileID = 0;
@@ -69,6 +70,7 @@
 
   function newGeneration() {
     playGen += 1;
+    if (readyTimer) { window.clearTimeout(readyTimer); readyTimer = null; }
     return playGen;
   }
 
@@ -259,7 +261,9 @@
       },
       oncurrentplaytime: function (ms) {
         if (stale()) { return; }
-        position = (ms || 0) / 1000;
+        var msNum = Number(ms);
+        if (!isFinite(msNum) || msNum < 0) { return; }
+        position = msNum / 1000;
         if (onFirstPlaytime) { onFirstPlaytime(); }
         if (seekWaiter) { seekWaiter(position); }
         /* на экране обновляем прогресс не чаще 1 Гц — экономим CPU ТВ */
@@ -318,7 +322,7 @@
   function resumeKey(source) {
     if (!source) { return ''; }
     if (source.type === 'torrent') { return 't:' + (source.hash || '') + ':' + (source.fileId || 0); }
-    return 'f:' + (source.id || '');
+    return 'f:' + (source.id || source.path || '');
   }
 
   /* ---- сеть: /play, heartbeat, прогресс ---- */
@@ -345,7 +349,9 @@
       if (isReady && waitedMs < READY_MAX_MS) {
         setState('preparing', 'Ждём первых секунд потока…');
         return new Promise(function (resolve, reject) {
-          window.setTimeout(function () {
+          if (readyTimer) { window.clearTimeout(readyTimer); readyTimer = null; }
+          readyTimer = window.setTimeout(function () {
+            readyTimer = null;
             if (gen !== undefined && !generationCurrent(gen)) { reject(cancelledError()); return; }
             resolve(playWithReadyRetry(source, startPositionSec, opts, waitedMs + READY_RETRY_MS, gen));
           }, READY_RETRY_MS);
@@ -359,12 +365,15 @@
     stopHeartbeat();
     heartbeatTimer = window.setInterval(function () {
       if (!session) { return; }
-      ORC.api.heartbeat(session, {
+      var hbSession = session;
+      var hbGen = playGen;
+      ORC.api.heartbeat(hbSession, {
         positionSec: position,
         bufferedSec: buffered,
         droppedFrames: dropped,
         state: state
       }).then(function (res) {
+        if (hbSession !== session || !generationCurrent(hbGen)) { return; }
         if (!res || res.action === 'none') { return; }
         if (res.action === 'switch_mode') {
           switchMode(res.reason || 'сервер просит другой режим');
@@ -373,6 +382,7 @@
           close('server');
         }
       }).catch(function (err) {
+        if (hbSession !== session || !generationCurrent(hbGen)) { return; }
         /* Нет связи — это не повод ронять просмотр, но пользователю сообщаем один раз. */
         if (ORC.api.authFailed) {
           ORC.ui.toast(ORC.err(err), 'error');

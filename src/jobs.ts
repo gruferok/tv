@@ -7,6 +7,7 @@ export type JobReporter = {
 
 export class JobManager {
   private readonly jobs = new Map<string, Job>();
+  private readonly dedupeKeys = new Map<string, string>();
   private readonly order: string[] = [];
   private readonly maxHistory: number;
 
@@ -17,7 +18,17 @@ export class JobManager {
   public submit(
     kind: string,
     runner: (rep: JobReporter) => Promise<unknown>,
+    dedupeKey?: string,
   ): string {
+    const fullKey = dedupeKey ? `${kind}:${dedupeKey}` : '';
+    if (fullKey) {
+      const existingId = this.dedupeKeys.get(fullKey);
+      const existing = existingId ? this.jobs.get(existingId) : undefined;
+      if (existing && (existing.state === 'running' || existing.state === 'queued')) {
+        return existing.id;
+      }
+    }
+
     const id = `job_${crypto.randomBytes(6).toString('hex')}`;
     const now = new Date().toISOString();
     const job: Job = {
@@ -30,6 +41,9 @@ export class JobManager {
       updatedAt: now,
     };
     this.jobs.set(id, job);
+    if (fullKey) {
+      this.dedupeKeys.set(fullKey, id);
+    }
     this.order.push(id);
     if (this.order.length > this.maxHistory) {
       const oldest = this.order.shift();
@@ -52,8 +66,12 @@ export class JobManager {
       },
     };
 
-    void runner(rep)
+    void Promise.resolve()
+      .then(() => runner(rep))
       .then((result) => {
+        if (fullKey && this.dedupeKeys.get(fullKey) === id) {
+          this.dedupeKeys.delete(fullKey);
+        }
         const current = this.jobs.get(id);
         if (!current) {
           return;
@@ -65,6 +83,9 @@ export class JobManager {
         current.updatedAt = new Date().toISOString();
       })
       .catch((err: unknown) => {
+        if (fullKey && this.dedupeKeys.get(fullKey) === id) {
+          this.dedupeKeys.delete(fullKey);
+        }
         const current = this.jobs.get(id);
         if (!current) {
           return;

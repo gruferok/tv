@@ -107,6 +107,7 @@
       items.push({
         kind: 'file',
         id: files[i].id,
+        path: files[i].path || '',
         title: files[i].name,
         poster: '',
         badge: files[i].size ? ORC.ui.formatSize(files[i].size) : ''
@@ -161,7 +162,10 @@
     function open(item) {
       if (!item) { return; }
       if (item.kind === 'file') {
-        ORC.playback.start({ type: 'file', id: item.id }, { title: item.title, startPositionSec: item.positionSec || 0 });
+        var fileSource = { type: 'file' };
+        if (item.id) { fileSource.id = item.id; }
+        if (item.path) { fileSource.path = item.path; }
+        ORC.playback.start(fileSource, { title: item.title, startPositionSec: item.positionSec || 0 });
         return;
       }
       if (item.kind === 'torrent') {
@@ -219,7 +223,7 @@
         screen.appendChild(ORC.ui.el('div', 'screen-hint',
           'Адрес: ' + (serverUrl || 'не задан') + ' · ' + ORC.err(loadError)));
         screen.appendChild(ORC.ui.el('div', 'screen-hint',
-          'Проверьте на ПК: служба orc запущена, брандмауэр пропускает порты 8000–8002 ' +
+          'Проверьте на ПК: служба orc запущена, брандмауэр пропускает порт orc ' +
           'из локальной сети, а адрес ПК совпадает с Настройки → Сервер. OK или INFO — повторить.'));
       } else if (!sections.length) {
         /* Пустой экран без причины — это и был баг: человек видел «Главная» и
@@ -229,7 +233,7 @@
           why || 'Пока пусто: нет раздач, файлов и истории. Откройте «Загрузки», чтобы добавить торрент.'));
         if (why) {
           screen.appendChild(ORC.ui.el('div', 'screen-hint',
-            'Настройки → «Диагностика» в приложении и веб-морда на ПК (http://localhost:8000) покажут подробности.'));
+            'Настройки → «Диагностика» в приложении и веб-панель orc на ПК покажут подробности.'));
         }
       }
       layer.appendChild(screen);
@@ -273,7 +277,7 @@
         if (!alive) { return; }
         sections = list || [];
         render(layer);
-        pushSection(0);
+        pushSection(active);
       });
     }
 
@@ -297,11 +301,13 @@
       title: 'Главная',
       mount: function (layer) {
         alive = true;
+        active = 0;
         render(layer);
         load(layer);
       },
       unmount: function () {
         alive = false;
+        ORC.ui.spinner(false);
         ORC.focus.pop(GROUP);
       },
       refresh: function () {

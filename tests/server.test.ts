@@ -85,6 +85,8 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(health.status, 200);
     assert.equal(health.body.orc, 'ok');
     assert.equal(health.body.torrserver, 'ok');
+    assert.equal(health.body.core, 'disabled');
+    assert.equal(health.body.dns, 'disabled');
     assert.ok(health.body.net.link_mbps > 0);
 
     const schema = await reqJson(`${srv.baseUrl}/api/v1/meta/schema`);
@@ -111,28 +113,100 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(badBudget.status, 400);
     assert.equal(badBudget.body.error.code, 'BAD_REQUEST');
 
-    const badEmptyRoots = await reqJson(`${srv.baseUrl}/api/v1/config`, {
+    const initCfg = await reqJson(`${srv.baseUrl}/api/v1/config`);
+    assert.equal(initCfg.status, 200);
+    assert.equal(initCfg.body.files.restrictToRoots, false);
+
+    // Empty roots is allowed when restrictToRoots is false
+    const emptyRootsUnrestricted = await reqJson(`${srv.baseUrl}/api/v1/config`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ files: { roots: [] } }),
     });
-    assert.equal(badEmptyRoots.status, 400);
+    assert.equal(emptyRootsUnrestricted.status, 200);
+    assert.deepEqual(emptyRootsUnrestricted.body.files.roots, []);
 
+    // Enabling strict mode with empty roots must be rejected
+    const badStrictEmpty = await reqJson(`${srv.baseUrl}/api/v1/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: { restrictToRoots: true, roots: [] } }),
+    });
+    assert.equal(badStrictEmpty.status, 400);
+
+    // Restore mediaRoot for subsequent tests
     const okUpdate = await reqJson(`${srv.baseUrl}/api/v1/config`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playback: { linkBudgetPercent: 70 } }),
+      body: JSON.stringify({ files: { roots: [mediaRoot], restrictToRoots: false }, playback: { linkBudgetPercent: 70 } }),
     });
     assert.equal(okUpdate.status, 200);
     assert.equal(okUpdate.body.playback.linkBudgetPercent, 70);
   });
 
-  it('scans allowed media roots, blocks traversal, and streams file with Range support', async () => {
-    const traversal = await reqJson(
+  it('browses any folder, downloads/plays unscanned files directly, and streams with Range support', async () => {
+    // Quick locations (root listing)
+    const quickRes = await reqJson(`${srv.baseUrl}/api/v1/files`);
+    assert.equal(quickRes.status, 200);
+    assert.equal(quickRes.body.restrictToRoots, false);
+    assert.ok(quickRes.body.entries.some((e: any) => e.path === path.resolve(mediaRoot)));
+
+    // Browsing outside mediaRoot works freely by default
+    const outsideBrowse = await reqJson(
       `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(outsideDir)}`,
     );
-    assert.equal(traversal.status, 400);
-    assert.equal(traversal.body.error.code, 'BAD_REQUEST');
+    assert.equal(outsideBrowse.status, 200);
+    assert.equal(outsideBrowse.body.parent, path.dirname(path.resolve(outsideDir)));
+    const outsideFile = outsideBrowse.body.entries.find((e: any) => e.name === 'private.mkv');
+    assert.ok(outsideFile);
+    assert.equal(outsideFile.media, true);
+
+    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST (never 500)
+    const fileAsDir = await reqJson(
+      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
+    );
+    assert.equal(fileAsDir.status, 400);
+    assert.equal(fileAsDir.body.error.code, 'BAD_REQUEST');
+
+    // Direct download (GET, HEAD, Range 206) works from any folder
+    const dlPath = path.join(outsideDir, 'private.mkv');
+    const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`);
+    assert.equal(dlFull.status, 200);
+    assert.match(dlFull.headers.get('content-disposition') || '', /^attachment;/);
+    assert.equal(await dlFull.text(), 'TOPSECRET');
+
+    const dlHead = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`, {
+      method: 'HEAD',
+    });
+    assert.equal(dlHead.status, 200);
+    assert.equal(dlHead.headers.get('content-length'), '9');
+
+    const dlRange = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`, {
+      headers: { Range: 'bytes=3-8' },
+    });
+    assert.equal(dlRange.status, 206);
+    assert.equal(dlRange.headers.get('content-range'), 'bytes 3-8/9');
+    assert.equal(await dlRange.text(), 'SECRET');
+
+    // Download endpoint rejects directory paths with 400
+    const dlDir = await reqJson(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(outsideDir)}`);
+    assert.equal(dlDir.status, 400);
+    assert.equal(dlDir.body.error.code, 'BAD_REQUEST');
+
+    // Play unscanned file directly by path without running library scan
+    const directPlayByPath = await reqJson(`${srv.baseUrl}/api/v1/play`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: { type: 'file', path: dlPath } }),
+    });
+    assert.equal(directPlayByPath.status, 200);
+    assert.equal(directPlayByPath.body.mode, 'direct');
+    assert.ok(directPlayByPath.body.stream.includes('/api/v1/file/'));
+    await fetch(`${srv.baseUrl}/api/v1/play/${directPlayByPath.body.session}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ positionSec: 0, reason: 'test' }),
+    });
 
     const scan = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
       method: 'POST',
@@ -164,7 +238,7 @@ describe('orc Node.js/Express API & security', () => {
 
     const home = await reqJson(`${srv.baseUrl}/api/v1/home`);
     assert.equal(home.status, 200);
-    assert.equal(home.body.status.sources, 1);
+    assert.equal(home.body.status.sources, 2);
     assert.ok(home.body.sections.some((s: any) => s.id === 'files'));
 
     // Start playback and test Range streaming
@@ -182,6 +256,67 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(rangeRes.status, 206);
     assert.equal(rangeRes.headers.get('content-range'), 'bytes 4-9/16');
     assert.equal(await rangeRes.text(), '456789');
+
+    // HEAD request for media file (used by player preflight / seek probes)
+    const headRes = await fetch(`${srv.baseUrl}/api/v1/file/${mediaFile.id}`, {
+      method: 'HEAD',
+      headers: { Range: 'bytes=0-3' },
+    });
+    assert.equal(headRes.status, 206);
+    assert.equal(headRes.headers.get('content-range'), 'bytes 0-3/16');
+    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(await headRes.text(), '');
+
+    // 0-byte media file Range must return 416 rather than invalid Content-Range
+    const emptyFilePath = path.join(mediaRoot, 'Empty.2025.mp4');
+    fs.writeFileSync(emptyFilePath, '');
+    const rescan1 = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roots: [mediaRoot], mode: 'full' }),
+    });
+    const rescan2 = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roots: [mediaRoot], mode: 'full' }),
+    });
+    assert.equal(rescan1.status, 202);
+    assert.equal(rescan2.status, 202);
+    assert.equal(rescan2.body.jobId, rescan1.body.jobId);
+
+    for (let i = 0; i < 20; i += 1) {
+      const jr = await reqJson(`${srv.baseUrl}/api/v1/jobs/${rescan1.body.jobId}`);
+      if (jr.body.state === 'done' || jr.body.state === 'failed') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const filesRes2 = await reqJson(
+      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(mediaRoot, '.'))}&sort=name`,
+    );
+    assert.equal(filesRes2.body.path, path.resolve(mediaRoot));
+    const emptyFile = filesRes2.body.entries.find((e: any) => e.name === 'Empty.2025.mp4');
+    assert.ok(emptyFile && emptyFile.id);
+    const emptyRangeRes = await fetch(`${srv.baseUrl}/api/v1/file/${emptyFile.id}`, {
+      headers: { Range: 'bytes=0-1' },
+    });
+    assert.equal(emptyRangeRes.status, 416);
+
+    // Delete file and rescan -> stale catalog entry must be pruned
+    fs.unlinkSync(emptyFilePath);
+    const rescanPrune = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roots: [mediaRoot], mode: 'incremental' }),
+    });
+    assert.equal(rescanPrune.status, 202);
+    for (let i = 0; i < 20; i += 1) {
+      const jr = await reqJson(`${srv.baseUrl}/api/v1/jobs/${rescanPrune.body.jobId}`);
+      if (jr.body.state === 'done' || jr.body.state === 'failed') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const homeAfterPrune = await reqJson(`${srv.baseUrl}/api/v1/home`);
+    assert.equal(homeAfterPrune.body.status.sources, 2);
+    const deletedStream = await fetch(`${srv.baseUrl}/api/v1/file/${emptyFile.id}`);
+    assert.equal(deletedStream.status, 404);
 
     // Progress + continue + stop + history
     const prog = await reqJson(`${srv.baseUrl}/api/v1/progress`, {
@@ -238,6 +373,16 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(created.status, 201);
     assert.equal(created.body.title, 'Big Buck Bunny');
 
+    const badPreload = await reqJson(
+      `${srv.baseUrl}/api/v1/torrents/${created.body.hash}/preload`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: -5 }),
+      },
+    );
+    assert.equal(badPreload.status, 400);
+
     const preload = await reqJson(
       `${srv.baseUrl}/api/v1/torrents/${created.body.hash}/preload`,
       {
@@ -262,12 +407,27 @@ describe('orc Node.js/Express API & security', () => {
     });
     assert.equal(badState.status, 400);
 
+    const manyTracks = Array.from({ length: 80 }, (_, idx) => ({
+      idx,
+      lang: idx === 0 ? 'ru' : 'en',
+      title: `Track ${idx}`,
+      extra: 'drop-me',
+    }));
     const postState = await reqJson(`${srv.baseUrl}/api/v1/tv/state`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         app: { version: '1.0', screen: 'home' },
         ui: { focusLabel: 'Dune', listIndex: 0, listTotal: 1, menu: 'hidden' },
+        play: {
+          active: true,
+          state: 'playing',
+          positionSec: 10,
+          durationSec: 100,
+          subsTracks: manyTracks,
+          audioTracks: manyTracks.map((t) => ({ idx: t.idx, lang: t.lang, channels: -2, chosen: t.idx === 0 })),
+          bufferedSec: 5,
+        },
         net: { rttMs: 12, orcReachable: true },
         accepting: true,
       }),
@@ -279,6 +439,10 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(getState.body.has, true);
     assert.equal(getState.body.stale, false);
     assert.equal(getState.body.state.app.screen, 'home');
+    assert.equal(getState.body.state.play.subsTracks.length, 64);
+    assert.equal(getState.body.state.play.audioTracks.length, 64);
+    assert.equal((getState.body.state.play.subsTracks[0] as any).extra, undefined);
+    assert.equal(getState.body.state.play.audioTracks[0].channels, 0);
 
     const pollPromise = reqJson(`${srv.baseUrl}/api/v1/tv/commands?since=0`);
     await new Promise((r) => setTimeout(r, 30));
@@ -294,6 +458,41 @@ describe('orc Node.js/Express API & security', () => {
     assert.equal(poll.body.commands.length, 1);
     assert.equal(poll.body.commands[0].key, 'enter');
     assert.ok(poll.body.epoch);
+  });
+
+  it('excludes /tv missing assets from web fallback, disables cache on tv version.json, normalizes config extensions, and wakes long-polls on closeAll()', async () => {
+    const missingTv = await fetch(`${srv.baseUrl}/tv/does-not-exist.js`);
+    assert.equal(missingTv.status, 404);
+    assert.equal(missingTv.headers.get('cache-control'), 'no-store');
+    const missingBody = await missingTv.text();
+    assert.doesNotMatch(missingBody, /AI-терминал|orc\.config\.json/);
+
+    const tvVer = await fetch(`${srv.baseUrl}/tv/version.json`);
+    assert.equal(tvVer.status, 200);
+    assert.equal(tvVer.headers.get('cache-control'), 'no-store');
+
+    const badExtEmpty = await reqJson(`${srv.baseUrl}/api/v1/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: { extensions: [' . ', ''] } }),
+    });
+    assert.equal(badExtEmpty.status, 400);
+    assert.equal(badExtEmpty.body.error.code, 'BAD_REQUEST');
+
+    const dedupExt = await reqJson(`${srv.baseUrl}/api/v1/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: { extensions: ['mkv', '.MKV', ' .mp4 '] } }),
+    });
+    assert.equal(dedupExt.status, 200);
+    assert.deepEqual(dedupExt.body.files.extensions, ['.mkv', '.mp4']);
+
+    const pollPromise = reqJson(`${srv.baseUrl}/api/v1/tv/commands?since=999`);
+    await new Promise((r) => setTimeout(r, 25));
+    srv.deps.link.closeAll();
+    const closedPoll = await pollPromise;
+    assert.equal(closedPoll.status, 200);
+    assert.deepEqual(closedPoll.body.commands, []);
   });
 
   it('redacts secrets in client logs, enforces auth after token rotation, and returns 501 for stubs', async () => {
@@ -347,5 +546,139 @@ describe('orc Node.js/Express API & security', () => {
       headers: { Authorization: `Bearer ${tok}` },
     });
     assert.equal(authCfg.status, 200);
+
+    // Query token (?token=...) works on media streaming GET & HEAD endpoints
+    const filesAuthed = await reqJson(
+      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(mediaRoot)}&sort=name`,
+      { headers: { Authorization: `Bearer ${tok}` } },
+    );
+    const targetMedia = filesAuthed.body.entries.find(
+      (e: any) => e.name === 'Dune.Part.Two.2024.mp4',
+    );
+    assert.ok(targetMedia && targetMedia.id);
+
+    const mediaQueryGet = await fetch(
+      `${srv.baseUrl}/api/v1/file/${targetMedia.id}?token=${encodeURIComponent(tok)}`,
+    );
+    assert.equal(mediaQueryGet.status, 200);
+    assert.equal(await mediaQueryGet.text(), '0123456789ABCDEF');
+
+    const mediaQueryHead = await fetch(
+      `${srv.baseUrl}/api/v1/file/${targetMedia.id}?token=${encodeURIComponent(tok)}`,
+      { method: 'HEAD' },
+    );
+    assert.equal(mediaQueryHead.status, 200);
+    assert.equal(mediaQueryHead.headers.get('content-length'), '16');
+
+    const dlQueryGet = await fetch(
+      `${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(path.join(mediaRoot, 'Dune.Part.Two.2024.mp4'))}&token=${encodeURIComponent(tok)}`,
+    );
+    assert.equal(dlQueryGet.status, 200);
+    assert.equal(await dlQueryGet.text(), '0123456789ABCDEF');
+  });
+
+  it('enforces strict root isolation when ORC_RESTRICT_FILES_TO_ROOTS=true', async () => {
+    const strictSrv = await startTestServer({
+      ORC_AUTH_DISABLED: 'true',
+      ORC_FILES_ROOTS: mediaRoot,
+      ORC_RESTRICT_FILES_TO_ROOTS: 'true',
+    });
+    try {
+      const badBrowse = await reqJson(
+        `${strictSrv.baseUrl}/api/v1/files?path=${encodeURIComponent(outsideDir)}`,
+      );
+      assert.equal(badBrowse.status, 400);
+      assert.equal(badBrowse.body.error.code, 'BAD_REQUEST');
+
+      const badDownload = await reqJson(
+        `${strictSrv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
+      );
+      assert.equal(badDownload.status, 400);
+      assert.equal(badDownload.body.error.code, 'BAD_REQUEST');
+
+      const badPlay = await reqJson(`${strictSrv.baseUrl}/api/v1/play`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: { type: 'file', path: path.join(outsideDir, 'private.mkv') },
+        }),
+      });
+      assert.equal(badPlay.status, 400);
+      assert.equal(badPlay.body.error.code, 'BAD_REQUEST');
+    } finally {
+      await strictSrv.close();
+    }
+  });
+
+  it('persists config updates and rotated token across restarts and rate-limits client logs', async () => {
+    const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orc-persist-'));
+    const configPath = path.join(persistDir, 'orc.config.json');
+    const customRoot = path.join(persistDir, 'media');
+    fs.mkdirSync(customRoot, { recursive: true });
+
+    let srv1 = await startTestServer({
+      ORC_AUTH_DISABLED: 'true',
+      ORC_CONFIG_PATH: configPath,
+      ORC_FILES_ROOTS: mediaRoot,
+    });
+    try {
+      const putRes = await reqJson(`${srv1.baseUrl}/api/v1/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          files: { roots: [customRoot] },
+          playback: { linkBudgetPercent: 65 },
+        }),
+      });
+      assert.equal(putRes.status, 200);
+
+      const rotRes = await reqJson(`${srv1.baseUrl}/api/v1/auth/token/rotate`, {
+        method: 'POST',
+      });
+      assert.equal(rotRes.status, 200);
+      const persistedToken = rotRes.body.token;
+      assert.ok(persistedToken);
+
+      // Rate-limit client logs to 30/min per IP (31st returns stored: false)
+      for (let i = 0; i < 30; i += 1) {
+        const okLog = await reqJson(`${srv1.baseUrl}/api/v1/client-log`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stage: 'boot', message: `m${i}` }),
+        });
+        assert.equal(okLog.body.stored, true);
+      }
+      const limitedLog = await reqJson(`${srv1.baseUrl}/api/v1/client-log`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage: 'boot', message: 'overflow' }),
+      });
+      assert.equal(limitedLog.status, 202);
+      assert.equal(limitedLog.body.stored, false);
+
+      await srv1.close();
+
+      // Start fresh instance pointing to the same ORC_CONFIG_PATH
+      const srv2 = await startTestServer({
+        ORC_AUTH_DISABLED: 'true',
+        ORC_CONFIG_PATH: configPath,
+      });
+      try {
+        // Token rotation persisted -> unauthenticated config access is rejected
+        const unauth = await reqJson(`${srv2.baseUrl}/api/v1/config`);
+        assert.equal(unauth.status, 401);
+
+        const authed = await reqJson(`${srv2.baseUrl}/api/v1/config`, {
+          headers: { Authorization: `Bearer ${persistedToken}` },
+        });
+        assert.equal(authed.status, 200);
+        assert.deepEqual(authed.body.files.roots, [customRoot]);
+        assert.equal(authed.body.playback.linkBudgetPercent, 65);
+      } finally {
+        await srv2.close();
+      }
+    } finally {
+      fs.rmSync(persistDir, { recursive: true, force: true });
+    }
   });
 });

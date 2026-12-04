@@ -129,7 +129,7 @@
       var same = s.type === 'torrent'
         ? (current && s.hash === current.hash &&
             (s.fileId === undefined || Number(s.fileId || 0) === Number(current.fileId || 0)))
-        : (s.id && s.id === (current && current.id));
+        : (current && ((s.id && s.id === current.id) || (s.path && s.path === current.path)));
       if (same) { idx = i; break; }
     }
     var next = queue[(idx + step + queue.length) % queue.length];
@@ -163,11 +163,11 @@
        plan содержит только поток, режим и дорожки. */
     var pos = ORC.player.position() || 0;
     var src = (ORC.player.source && ORC.player.source()) || {};
-    if (!src.type && !src.id && !src.hash) {
+    if (!src.type && !src.id && !src.path && !src.hash) {
       ORC.ui.toast('Нечем перезапустить поток: откройте источник заново', 'warn');
       return false;
     }
-    var source = { type: src.type || 'file', id: src.id, hash: src.hash, fileId: src.fileId };
+    var source = { type: src.type || 'file', id: src.id, path: src.path, hash: src.hash, fileId: src.fileId };
     ORC.player.start(source, { startPositionSec: pos, audioTrack: idx }).catch(function (err) {
       ORC.ui.toast(ORC.err(err) || 'Не удалось сменить дорожку', 'error');
     });

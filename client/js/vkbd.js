@@ -25,7 +25,8 @@
     open: false,
     opts: null,
     group: null,
-    inputNode: null
+    inputNode: null,
+    returnNode: null
   };
 
   function layerModal() { return document.getElementById('layer-modal'); }
@@ -86,6 +87,7 @@
     state.group = {
       id: 'vkbd',
       nodes: nodes,
+      returnNode: state.returnNode,
       trap: true,
       onEnter: function (node) { applyKey(node.__char, node.__service); },
       onKey: function (code) {
@@ -129,6 +131,7 @@
     var opts = state.opts;
     state.open = false;
     ORC.focus.pop('vkbd');
+    state.returnNode = null;
     var layer = layerModal();
     if (layer) {
       ORC.ui.clear(layer);
@@ -145,6 +148,7 @@
       state.opts = opts || {};
       state.value = opts && opts.value !== undefined ? String(opts.value) : '';
       state.layout = /[А-Яа-я]/.test(state.value) ? 'cyr' : 'lat';
+      state.returnNode = ORC.focus.current();
       state.open = true;
       render();
     },

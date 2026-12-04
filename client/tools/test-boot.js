@@ -576,6 +576,37 @@ try {
 check('боковое меню открывается по MENU', spawnErr === null && W.app.menuOpen() === true, spawnErr);
 check('в меню есть пункты', warm.layer('layer-menu').textContent.indexOf('Настройки') >= 0);
 
+W.app.key(10009, {}); /* RETURN: закрыть меню */
+W.app.go('settings');
+warm.flush();
+var settingsGroup = W.focus.currentGroup();
+var targetNode = settingsGroup && settingsGroup.nodes && settingsGroup.nodes.length > 1
+  ? settingsGroup.nodes[1] : W.focus.current();
+W.focus.focusNode(targetNode);
+W.app.key(18, {}); /* MENU */
+check('меню открылось из Настроек', W.app.menuOpen() === true);
+W.app.key(10009, {}); /* RETURN */
+check('закрытие меню возвращает фокус на прежний элемент',
+  W.app.menuOpen() === false && W.focus.current() === targetNode);
+
+var modalRef = W.ui.modal({ title: 'Проверка', text: 'Фокус', actions: [{ label: 'Закрыть', primary: true }] });
+check('модалка перехватила фокус', W.focus.currentGroup() && W.focus.currentGroup().id === 'modal');
+modalRef.close();
+check('закрытие модалки возвращает фокус на прежний элемент', W.focus.current() === targetNode);
+
+W.vkbd.open({ title: 'Тест', value: '' });
+check('клавиатура открыта', W.vkbd.isOpen() === true);
+W.vkbd.close();
+check('закрытие клавиатуры возвращает фокус на прежний элемент',
+  W.vkbd.isOpen() === false && W.focus.current() === targetNode);
+
+W.app.go('home');
+W.app.go('settings');
+check('уход с Главной во время загрузки гасит спиннер',
+  warm.layer('spinner').className === 'hidden',
+  'класс: ' + warm.layer('spinner').className);
+warm.flush();
+
 /* ---- 5б. сервер настроен, но недоступен (брандмауэр/сеть) ---- */
 
 console.log('== сервер недоступен: экран всё равно есть ==');
@@ -849,6 +880,23 @@ if (RS.store) {
    дотекают между макротасками. Поэтому итог подводим после нескольких
    кругов setImmediate, на каждом подталкивая отложенные ответы «сервера». */
 
+/* Проверяем сброс authFailed после успешного 2xx ответа и обновление
+   подзаголовка сортировки в files.js по нажатию TOOLS. */
+var authResetPromise = null;
+if (W.api) {
+  W.api.authFailed = true;
+  authResetPromise = W.api.health();
+  warm.flush();
+}
+var filesSubtitleAfterToggle = '';
+if (W.app && W.keys && W.keys.CODES) {
+  W.app.go('files');
+  warm.flush();
+  W.app.key(W.keys.CODES.TOOLS, {});
+  warm.flush();
+  filesSubtitleAfterToggle = warm.layer('layer-view').textContent;
+}
+
 function asyncChecks() {
   console.log('== главная при недоступном orc: причина видна текстом ==');
   var offlineText = offline.layer('layer-view').textContent;
@@ -866,6 +914,13 @@ function asyncChecks() {
       return String(r.body || '').indexOf('"home"') >= 0;
     }).length > 0,
     'отчётов client-log: ' + clientLogCalls(offline).length);
+  if (authResetPromise && W.api) {
+    check('api.authFailed сбрасывается после успешного 2xx ответа',
+      W.api.authFailed === false, String(W.api.authFailed));
+  }
+  check('files.js обновляет подзаголовок сортировки при смене TOOLS',
+    filesSubtitleAfterToggle.indexOf('сортировка: date') >= 0,
+    filesSubtitleAfterToggle.slice(0, 120));
 }
 
 var drainRounds = 0;
@@ -873,6 +928,7 @@ var drainRounds = 0;
   drainRounds += 1;
   offline.flush();
   freshInstall.flush();
+  warm.flush();
   if (drainRounds < 8) { setImmediate(drain); return; }
   asyncChecks();
   console.log('');

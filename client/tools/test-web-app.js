@@ -45,12 +45,19 @@ var IDS = ['token', 'save-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime'
   'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
   'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
   'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',
-  'browse', 'scan', 'files-list', 'net-status', 'net-out', 'toast', 'auth-panel',
+  'browse', 'browse-up', 'pin-root', 'scan', 'files-list', 'roots', 'roots-status',
+  'roots-save', 'roots-check', 'net-status', 'net-out', 'toast', 'auth-panel',
   'clientlog-table', 'clientlog-age', 'clientlog-hint', 'clientlog-refresh'];
 
 var FILES = {
+  path: 'D:/m',
+  parent: 'D:\\',
+  roots: ['D:/m'],
+  restrictToRoots: false,
   entries: [
-    { name: 'Фильм.mkv', type: 'file', path: 'D:/m/Фильм.mkv', size: 74231234567, id: 'f_1' },
+    { name: 'Фильм.mkv', type: 'file', path: 'D:/m/Фильм.mkv', size: 74231234567, id: 'f_1', media: true },
+    { name: 'БезСкана.mp4', type: 'file', path: 'D:/m/БезСкана.mp4', size: 2048, media: true },
+    { name: 'notes.txt', type: 'file', path: 'D:/m/notes.txt', size: 120, media: false },
     { name: 'Папка', type: 'dir', path: 'D:/m/Папка' }
   ]
 };
@@ -144,6 +151,15 @@ function makeEnv(handlers) {
     if (p.indexOf('/api/v1/meta/schema') === 0) {
       return jsonOk({ ports: { api: 8000, hls: 8001, files: 8002, dns: 53 },
                   authDisabled: false });
+    }
+    if (handlers.authFailed && (p.indexOf('/api/v1/torrents') === 0 ||
+        p.indexOf('/api/v1/files') === 0 || p.indexOf('/api/v1/config') === 0)) {
+      return Promise.resolve({
+        ok: false, status: 401,
+        json: function () {
+          return Promise.resolve({ error: { code: 'AUTH_FAILED', message: 'нужен токен' } });
+        }
+      });
     }
     if (p.indexOf('/api/v1/torrents') === 0) {
       if (handlers.torrentsError) {
@@ -254,6 +270,19 @@ Promise.resolve()
       check('мост для раздела «ТВ» отдан',
             typeof env.window.orc.toast === 'function'
             && typeof env.window.orc.api === 'function');
+      var fl = env.byId['files-list'].innerHTML;
+      check('в списке файлов есть переход «.. (вверх)» и папки с dir-link',
+            fl.indexOf('.. (вверх)') >= 0 && fl.indexOf('class="dir-link" data-path="D:/m/Папка"') >= 0,
+            fl.slice(0, 200));
+      check('файлы рендерятся как file-dl-link со ссылкой скачивания, а не dir-link',
+            fl.indexOf('class="file-dl-link" href="/api/v1/files/download?path=D%3A%2Fm%2F%D0%A4%D0%B8%D0%BB%D1%8C%D0%BC.mkv"') >= 0
+            && fl.indexOf('dir-link" data-path="D:/m/Фильм.mkv"') < 0,
+            fl.slice(0, 260));
+      check('несканированный медиафайл получает кнопку «на ТВ» по path, а notes.txt — нет',
+            fl.indexOf('БезСкана.mp4') >= 0
+            && fl.indexOf('&quot;path&quot;:&quot;D:/m/БезСкана.mp4&quot;') >= 0
+            && fl.indexOf('&quot;path&quot;:&quot;D:/m/notes.txt&quot;') < 0,
+            fl);
     });
   })
 
@@ -339,11 +368,11 @@ Promise.resolve()
   .then(function () {
     var env = makeEnv({ torrentsError: true });
     return tick().then(function () {
-      check('ошибка списка раздач видна в таблице, а не маскируется под пустой список',
-            env.byId['torrents-tbody'].innerHTML.indexOf('ошибка загрузки раздач') >= 0,
+      check('ошибка TorrServer (UPSTREAM_DOWN) честно объясняет, что локальные файлы работают',
+            env.byId['torrents-tbody'].innerHTML.indexOf('TorrServer не запущен — торренты отключены') >= 0,
             env.byId['torrents-tbody'].innerHTML);
-      check('причина/код TorrServer видны в строке состояния раздач',
-            env.byId['torrents-total'].textContent.indexOf('TorrServer не отвечает (UPSTREAM_DOWN)') >= 0,
+      check('в строке состояния раздач отмечен выключенный TorrServer',
+            env.byId['torrents-total'].textContent.indexOf('TorrServer не запущен') >= 0,
             env.byId['torrents-total'].textContent);
     });
   })
@@ -360,16 +389,48 @@ Promise.resolve()
     });
   })
 
-  /* --- сбой службы --- */
+  /* --- необязательный TorrServer не запущен (HTTP 503 от /health) --- */
   .then(function () {
     var env = makeEnv({
       health: function () {
-        return jsonOk({ orc: 'ok', torrserver: 'down', core: 'unknown',
-                        dns: 'disabled', version: '1.4.0' });
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          json: function () {
+            return Promise.resolve({
+              orc: 'ok', torrserver: 'down', core: 'disabled',
+              dns: 'disabled', version: '1.4.0'
+            });
+          }
+        });
       }
     });
     return tick().then(function () {
-      check('упавшая служба — статус «есть проблемы»',
+      check('при выключенном TorrServer статус — «файлы работают (без торрентов)»',
+            env.byId['status'].textContent === 'файлы работают (без торрентов)',
+            env.byId['status'].textContent);
+      check('и жёлтый класс строки (warn, без паники)',
+            env.byId['status'].className === 'v warn',
+            env.byId['status'].className);
+      check('sys-state — degraded',
+            env.byId['sys-state'].textContent === 'degraded'
+            && env.byId['sys-state'].className === 'v warn',
+            env.byId['sys-state'].textContent);
+      check('рядом с TorrServer пояснено про локальные файлы',
+            env.byId['health-tbody'].innerHTML.indexOf('не запущен — локальные файлы работают') >= 0);
+    });
+  })
+
+  /* --- критический сбой службы --- */
+  .then(function () {
+    var env = makeEnv({
+      health: function () {
+        return jsonOk({ orc: 'ok', torrserver: 'down', core: 'down',
+                        dns: 'disabled', version: '1.4.0', extra: 'unknown' });
+      }
+    });
+    return tick().then(function () {
+      check('упавшая критическая служба — статус «есть проблемы»',
             env.byId['status'].textContent === 'есть проблемы',
             env.byId['status'].textContent);
       check('и красный класс строки (down)',
@@ -381,8 +442,6 @@ Promise.resolve()
             env.byId['sys-state'].textContent);
       check('down — пилюля bad',
             env.byId['health-tbody'].innerHTML.indexOf('pill bad') >= 0);
-      check('unknown — предупреждающая пилюля',
-            env.byId['health-tbody'].innerHTML.indexOf('pill warn') >= 0);
       check('disabled — нейтральная, а не предупреждение',
             env.byId['health-tbody'].innerHTML.indexOf('pill ">disabled') >= 0,
             env.byId['health-tbody'].innerHTML.slice(0, 160));
@@ -563,6 +622,34 @@ Promise.resolve()
             env.byId['scan'].disabled === false);
       check('и aria-busy снят после ответа',
             env.byId['scan'].getAttribute('aria-busy') === null);
+    });
+  })
+
+  /* --- холодный старт без токена и сохранение токена --- */
+  .then(function () {
+    var env = makeEnv({ authFailed: true });
+    return tick().then(function () {
+      check('холодный старт без токена не спамит красным тостом',
+            env.byId['toast'].className.indexOf('err') < 0,
+            env.byId['toast'].className);
+      check('в списке файлов показана вежливая подсказка про токен',
+            env.byId['files-list'].innerHTML.indexOf('Нужен токен доступа') >= 0,
+            env.byId['files-list'].innerHTML);
+      var refreshedTv = 0;
+      env.window.orc.refreshTv = function () { refreshedTv += 1; };
+      var logBefore = env.calls.filter(function (c) {
+        return c.path.indexOf('/api/v1/client-log') === 0;
+      }).length;
+      env.byId['token'].value = 'secret-1';
+      env.byId['save-token'].onclick();
+      return tick().then(function () {
+        var logAfter = env.calls.filter(function (c) {
+          return c.path.indexOf('/api/v1/client-log') === 0;
+        }).length;
+        check('сохранение токена обновляет зеркало ТВ', refreshedTv === 1, String(refreshedTv));
+        check('сохранение токена обновляет журнал ТВ-клиента', logAfter > logBefore,
+              logBefore + ' → ' + logAfter);
+      });
     });
   })
 

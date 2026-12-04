@@ -1,0 +1,3370 @@
+diff --git a/client/js/api.js b/client/js/api.js
+index 964c7b4..f19ef1c 100644
+--- a/client/js/api.js
++++ b/client/js/api.js
+@@ -95,6 +95,7 @@
+           return;
+         }
+         if (xhr.status >= 200 && xhr.status < 300) {
++          ORC.api.authFailed = false;
+           if (xhr.status === 204) { ok(null); return; }
+           ok(parseBody(xhr));
+           return;
+@@ -155,6 +156,9 @@
+   function fetchText(url, opts) {
+     return new Promise(function (resolve, reject) {
+       if (!url) { reject(new ApiError(0, 'BAD_URL', 'Пустой адрес ')); return; }
++      var settled = false;
++      function ok(val) { if (!settled) { settled = true; resolve(val); } }
++      function bad(err) { if (!settled) { settled = true; reject(err); } }
+       var xhr = new XMLHttpRequest();
+       var reqId = nextReqId();
+       function finish() {
+@@ -164,29 +168,31 @@
+       try {
+         xhr.open('GET', url, true);
+       } catch (e) {
+-        reject(new ApiError(0, 'BAD_URL', 'Неверный адрес: ' + url));
++        bad(new ApiError(0, 'BAD_URL', 'Неверный адрес: ' + url));
+         return;
+       }
+       xhr.timeout = (opts && opts.timeout) || TIMEOUTS.playlist;
+       xhr.setRequestHeader('X-Req-Id', reqId);
+       if (token()) { xhr.setRequestHeader('Authorization', 'Bearer ' + token()); }
+       xhr.onreadystatechange = function () {
+-        if (xhr.readyState !== 4) { return; }
++        if (xhr.readyState !== 4 || settled) { return; }
+         finish();
+-        if (xhr.status >= 200 && xhr.status < 300) { resolve(xhr.responseText || ''); return; }
++        if (xhr.status >= 200 && xhr.status < 300) { ok(xhr.responseText || ''); return; }
+         if (xhr.status === 0) {
+-          reject(new ApiError(0, 'NETWORK', 'Нет связи (' + url + ')'));
++          bad(new ApiError(0, 'NETWORK', 'Нет связи (' + url + ')'));
+           return;
+         }
+-        reject(new ApiError(xhr.status, 'HTTP_' + xhr.status, 'Ошибка ' + xhr.status + ' при загрузке ' + url));
++        bad(new ApiError(xhr.status, 'HTTP_' + xhr.status, 'Ошибка ' + xhr.status + ' при загрузке ' + url));
+       };
+       xhr.ontimeout = function () {
++        if (settled) { return; }
+         finish();
+-        reject(new ApiError(0, 'TIMEOUT', 'Превышен таймаут загрузки ' + url));
++        bad(new ApiError(0, 'TIMEOUT', 'Превышен таймаут загрузки ' + url));
+       };
+       xhr.onerror = function () {
++        if (settled) { return; }
+         finish();
+-        reject(new ApiError(0, 'NETWORK', 'Сетевая ошибка при загрузке ' + url));
++        bad(new ApiError(0, 'NETWORK', 'Сетевая ошибка при загрузке ' + url));
+       };
+       inflight.push(xhr);
+       xhr.send(null);
+diff --git a/client/js/app.js b/client/js/app.js
+index 6ff3727..6f7af86 100644
+--- a/client/js/app.js
++++ b/client/js/app.js
+@@ -93,13 +93,13 @@
+       ORC.keys.init();
+       ORC.keys.on(onKey);
+ 
++      ORC.store.loadClientVersion();
+       if (!ORC.store.isConfigured()) {
+         ORC.ui.toast('Укажите адрес сервера orc (Настройки → Сервер)', 'warn', 8000);
+         ORC.app.go('settings');
+         if (ORC.boot && ORC.boot.done) { ORC.boot.done(); }
+         return;
+       }
+-      ORC.store.loadClientVersion();
+       var last = ORC.store.lastView();
+       ORC.app.go(views[last] && last !== 'player' ? last : 'home');
+       /* Канал «панель ↔ приложение» (docs/12 §5): команды с ПК + зеркало состояния. */
+@@ -252,9 +252,11 @@
+         nodes.push(node);
+       }
+ 
++      var returnNode = ORC.focus.current();
+       var group = {
+         id: 'menu',
+         nodes: nodes,
++        returnNode: returnNode,
+         onEnter: function (node) {
+           var target = node.__target;
+           ORC.app.toggleMenu(false);
+diff --git a/client/js/player.js b/client/js/player.js
+index ac96944..50a51ea 100644
+--- a/client/js/player.js
++++ b/client/js/player.js
+@@ -52,6 +52,7 @@
+   var lastTimeTick = 0;
+   var seekWaiter = null;
+   var prepareTimer = null;
++  var readyTimer = null;
+   var avplayAvailable = null;
+   var currentSource = null;
+   var resolvedFileID = 0;
+@@ -69,6 +70,7 @@
+ 
+   function newGeneration() {
+     playGen += 1;
++    if (readyTimer) { window.clearTimeout(readyTimer); readyTimer = null; }
+     return playGen;
+   }
+ 
+@@ -259,7 +261,9 @@
+       },
+       oncurrentplaytime: function (ms) {
+         if (stale()) { return; }
+-        position = (ms || 0) / 1000;
++        var msNum = Number(ms);
++        if (!isFinite(msNum) || msNum < 0) { return; }
++        position = msNum / 1000;
+         if (onFirstPlaytime) { onFirstPlaytime(); }
+         if (seekWaiter) { seekWaiter(position); }
+         /* на экране обновляем прогресс не чаще 1 Гц — экономим CPU ТВ */
+@@ -318,7 +322,7 @@
+   function resumeKey(source) {
+     if (!source) { return ''; }
+     if (source.type === 'torrent') { return 't:' + (source.hash || '') + ':' + (source.fileId || 0); }
+-    return 'f:' + (source.id || '');
++    return 'f:' + (source.id || source.path || '');
+   }
+ 
+   /* ---- сеть: /play, heartbeat, прогресс ---- */
+@@ -345,7 +349,9 @@
+       if (isReady && waitedMs < READY_MAX_MS) {
+         setState('preparing', 'Ждём первых секунд потока…');
+         return new Promise(function (resolve, reject) {
+-          window.setTimeout(function () {
++          if (readyTimer) { window.clearTimeout(readyTimer); readyTimer = null; }
++          readyTimer = window.setTimeout(function () {
++            readyTimer = null;
+             if (gen !== undefined && !generationCurrent(gen)) { reject(cancelledError()); return; }
+             resolve(playWithReadyRetry(source, startPositionSec, opts, waitedMs + READY_RETRY_MS, gen));
+           }, READY_RETRY_MS);
+@@ -359,12 +365,15 @@
+     stopHeartbeat();
+     heartbeatTimer = window.setInterval(function () {
+       if (!session) { return; }
+-      ORC.api.heartbeat(session, {
++      var hbSession = session;
++      var hbGen = playGen;
++      ORC.api.heartbeat(hbSession, {
+         positionSec: position,
+         bufferedSec: buffered,
+         droppedFrames: dropped,
+         state: state
+       }).then(function (res) {
++        if (hbSession !== session || !generationCurrent(hbGen)) { return; }
+         if (!res || res.action === 'none') { return; }
+         if (res.action === 'switch_mode') {
+           switchMode(res.reason || 'сервер просит другой режим');
+@@ -373,6 +382,7 @@
+           close('server');
+         }
+       }).catch(function (err) {
++        if (hbSession !== session || !generationCurrent(hbGen)) { return; }
+         /* Нет связи — это не повод ронять просмотр, но пользователю сообщаем один раз. */
+         if (ORC.api.authFailed) {
+           ORC.ui.toast(ORC.err(err), 'error');
+diff --git a/client/js/tvlink.js b/client/js/tvlink.js
+index 1ec2bf4..a154f26 100644
+--- a/client/js/tvlink.js
++++ b/client/js/tvlink.js
+@@ -129,7 +129,7 @@
+       var same = s.type === 'torrent'
+         ? (current && s.hash === current.hash &&
+             (s.fileId === undefined || Number(s.fileId || 0) === Number(current.fileId || 0)))
+-        : (s.id && s.id === (current && current.id));
++        : (current && ((s.id && s.id === current.id) || (s.path && s.path === current.path)));
+       if (same) { idx = i; break; }
+     }
+     var next = queue[(idx + step + queue.length) % queue.length];
+@@ -163,11 +163,11 @@
+        plan содержит только поток, режим и дорожки. */
+     var pos = ORC.player.position() || 0;
+     var src = (ORC.player.source && ORC.player.source()) || {};
+-    if (!src.type && !src.id && !src.hash) {
++    if (!src.type && !src.id && !src.path && !src.hash) {
+       ORC.ui.toast('Нечем перезапустить поток: откройте источник заново', 'warn');
+       return false;
+     }
+-    var source = { type: src.type || 'file', id: src.id, hash: src.hash, fileId: src.fileId };
++    var source = { type: src.type || 'file', id: src.id, path: src.path, hash: src.hash, fileId: src.fileId };
+     ORC.player.start(source, { startPositionSec: pos, audioTrack: idx }).catch(function (err) {
+       ORC.ui.toast(ORC.err(err) || 'Не удалось сменить дорожку', 'error');
+     });
+diff --git a/client/js/ui.js b/client/js/ui.js
+index 8e0e9ea..b1020bf 100644
+--- a/client/js/ui.js
++++ b/client/js/ui.js
+@@ -116,6 +116,7 @@
+     modal: function (opts) {
+       var layer = document.getElementById('layer-modal');
+       if (!layer) { return { close: function () {} }; }
++      var returnNode = ORC.focus.current();
+       clear(layer);
+       layer.className = '';
+ 
+@@ -151,6 +152,7 @@
+       var group = {
+         id: 'modal',
+         nodes: nodes,
++        returnNode: returnNode,
+         onEnter: function (node) {
+           var act = node.__action;
+           close();
+@@ -313,13 +315,14 @@
+         id: 'list-' + opts.id,
+         nodes: [],
+         onEnter: function (node) {
++          if (!node) { return; }
+           var idx = node.__index;
+           if (opts.onEnter) { opts.onEnter(list.items[idx], idx); }
+         },
+         onKey: function (code, node) {
+           if (!opts.onKey) { return false; }
+-          var idx = node.__index;
+-          return opts.onKey(code, list.items[idx], idx) === true;
++          var idx = node && node.__index !== undefined ? node.__index : -1;
++          return opts.onKey(code, idx >= 0 ? list.items[idx] : null, idx) === true;
+         },
+         onMove: function (dir) {
+           /* После смены строки подтягиваем окно к текущему фокусу. */
+@@ -402,13 +405,17 @@
+         }
+         track.style.webkitTransform = 'translateX(' + (-car.offset * car.itemWidth) + 'px)';
+         track.style.transform = 'translateX(' + (-car.offset * car.itemWidth) + 'px)';
+-        if (car.group) { ORC.focus.setNodes('car-' + opts.id, car.nodes); }
++        if (car.group) {
++          car.group.nodes = car.nodes;
++          ORC.focus.setNodes('car-' + opts.id, car.nodes);
++        }
+       }
+ 
+       car.group = {
+         id: 'car-' + opts.id,
+         nodes: [],
+         onEnter: function (node) {
++          if (!node) { return; }
+           if (opts.onEnter) { opts.onEnter(car.items[node.__index], node.__index); }
+         },
+         onMove: function () {
+diff --git a/client/js/views/catalog.js b/client/js/views/catalog.js
+index ea1f4bd..33ba6f5 100644
+--- a/client/js/views/catalog.js
++++ b/client/js/views/catalog.js
+@@ -39,7 +39,7 @@
+       paint();
+     }
+ 
+-    function paint() {
++    function paint(focusIdx) {
+       if (!container) { return; }
+       ORC.ui.clear(container);
+       nodes = [];
+@@ -76,11 +76,16 @@
+         }
+       };
+       ORC.focus.push(group);
+-      ORC.focus.focusFirst();
++      if (focusIdx && focusIdx > 0 && focusIdx < nodes.length) {
++        ORC.focus.focusNode(nodes[focusIdx]);
++      } else {
++        ORC.focus.focusFirst();
++      }
+     }
+ 
+     function load(nextPage) {
+       page = nextPage || 1;
++      var prevCount = page > 1 ? items.length : 0;
+       var gen = ++loadGen;
+       ORC.ui.spinner(true);
+       return ORC.api.catalog(kind().id, page).then(function (res) {
+@@ -89,7 +94,7 @@
+         var list = res && res.length !== undefined ? res : (res && res.items) || [];
+         items = page > 1 ? items.concat(list) : list;
+         note = '';
+-        paint();
++        paint(prevCount);
+       }).catch(function (err) {
+         ORC.ui.spinner(false);
+         if (!alive || gen !== loadGen) { return; }
+diff --git a/client/js/views/downloads.js b/client/js/views/downloads.js
+index f633c53..2bea620 100644
+--- a/client/js/views/downloads.js
++++ b/client/js/views/downloads.js
+@@ -208,10 +208,15 @@
+     }
+ 
+     function remove(t, withCache) {
++      ORC.ui.spinner(true);
+       ORC.api.torrentDelete(t.hash, withCache).then(function () {
++        ORC.ui.spinner(false);
++        if (!alive) { return; }
+         ORC.ui.toast('Раздача удалена' + (withCache ? ' вместе с кэшем' : ''), 'info');
+         load();
+       }).catch(function (err) {
++        ORC.ui.spinner(false);
++        if (!alive) { return; }
+         ORC.ui.toast('Не удалось удалить: ' + ORC.err(err), 'error');
+       });
+     }
+diff --git a/client/js/views/files.js b/client/js/views/files.js
+index 88954a1..62d7404 100644
+--- a/client/js/views/files.js
++++ b/client/js/views/files.js
+@@ -8,7 +8,7 @@
+   var SORTS = ['name', 'date', 'size'];
+ 
+   function pathStackOf(startPath) {
+-    return [{ path: startPath || '', name: startPath ? startPath : 'Разрешённые папки' }];
++    return [{ path: startPath || '', name: startPath ? startPath : 'Папки и диски' }];
+   }
+ 
+   ORC.app.register('files', function (params) {
+@@ -22,21 +22,27 @@
+        (ревью: гонка монтирования, харнесс tools/test-view-lifecycle.js). */
+     var alive = false;
+     var loadGen = 0;
++    var scanTimer = null;
++    var scanGen = 0;
++    var subtitleEl = null;
+ 
+     function currentPath() {
+       return stack[stack.length - 1].path;
+     }
+ 
++    function subtitleText() {
++      return 'сортировка: ' + SORTS[sortIndex] + ' · ' + (mediaOnly ? 'только видео' : 'все файлы') +
++        ' · TOOLS — сортировка, RED — все/видео, GREEN — пересканировать';
++    }
++
+     function buildScreen(layer) {
+       ORC.ui.clear(layer);
+       var screen = ORC.ui.el('div', 'screen');
+       var title = ORC.ui.el('div', 'screen-title', 'Файлы: ' + stack[stack.length - 1].name);
+       screen.appendChild(title);
+ 
+-      var meta = ORC.ui.el('div', 'screen-subtitle',
+-        'сортировка: ' + SORTS[sortIndex] + ' · ' + (mediaOnly ? 'только видео' : 'все файлы') +
+-        ' · TOOLS — сортировка, RED — все/видео, GREEN — пересканировать');
+-      screen.appendChild(meta);
++      subtitleEl = ORC.ui.el('div', 'screen-subtitle', subtitleText());
++      screen.appendChild(subtitleEl);
+ 
+       var box = ORC.ui.el('div', 'list');
+       screen.appendChild(box);
+@@ -45,13 +51,16 @@
+       list = ORC.ui.List(box, {
+         id: 'files',
+         window: 16,
+-        emptyText: 'Пусто (или папка вне разрешённых корней)',
++        emptyText: 'Папка пуста (нажмите RED для показа всех файлов)',
+         render: function (item) {
+           var node = ORC.ui.el('div', '');
+-          node.appendChild(ORC.ui.el('span', '', (item.type === 'dir' ? '📁  ' : '🎬  ') + item.name));
+-          var walk = item.path || item.name;
+-          node.appendChild(ORC.ui.el('div', 'item-meta',
+-            (item.size ? ORC.ui.formatSize(item.size) : 'папка') + ' · ' + walk));
++          var icon = item.type === 'dir' ? '📁  ' : (item.media ? '🎬  ' : '📄  ');
++          node.appendChild(ORC.ui.el('span', '', icon + item.name));
++          var walk = item.path || (item.isParent ? 'Папки и диски' : item.name);
++          var meta = item.isParent
++            ? 'родительская папка · ' + walk
++            : (item.size ? ORC.ui.formatSize(item.size) : (item.type === 'dir' ? 'папка' : 'файл')) + ' · ' + walk;
++          node.appendChild(ORC.ui.el('div', 'item-meta', meta));
+           return node;
+         },
+         onEnter: function (item) { open(item); },
+@@ -64,17 +73,26 @@
+     function open(item) {
+       if (!item) { return; }
+       if (item.type === 'dir') {
++        if (item.isParent) {
++          if (stack.length > 1) {
++            stack.pop();
++          } else {
++            stack = pathStackOf(item.path || '');
++          }
++          buildScreen(document.getElementById('layer-view'));
++          return;
++        }
+         stack.push({ path: item.path || item.name, name: item.name });
+         buildScreen(document.getElementById('layer-view'));
+         return;
+       }
+-      if (!item.id) {
+-        /* id появляется после скана: скан заносит файл в каталог (media_source).
+-           Раньше здесь был тупик — человек не знал, что нужно нажать GREEN. */
+-        ORC.ui.toast('Файл ещё не в каталоге — нажмите GREEN (пересканировать)', 'warn');
++      var src = { type: 'file', path: item.path || '' };
++      if (item.id) { src.id = item.id; }
++      if (!src.id && !src.path) {
++        ORC.ui.toast('Не удалось определить путь к файлу', 'warn');
+         return;
+       }
+-      ORC.playback.start({ type: 'file', id: item.id }, { title: item.name });
++      ORC.playback.start(src, { title: item.name });
+     }
+ 
+     function hotkeys(code) {
+@@ -91,16 +109,15 @@
+ 
+     function load() {
+       var gen = ++loadGen;
++      if (subtitleEl) { subtitleEl.textContent = subtitleText(); }
+       ORC.ui.spinner(true);
+       return ORC.api.files(currentPath(), SORTS[sortIndex]).then(function (res) {
+         ORC.ui.spinner(false);
+         if (!alive || gen !== loadGen) { return; }
+-        /* Нет разрешённых папок — это не «пусто», а «не настроено». Без этой
+-           подсказки экран «Файлы» выглядел сломанным (пусто и ни слова). */
+-        if (res && res.roots && !res.roots.length) {
+-          ORC.ui.toast('Папки с фильмами не заданы: веб-морда на ПК → «Файлы» → «Сохранить папки»', 'warn', 8000);
+-        }
+         entries = (res && res.entries ? res.entries : []).slice();
++        if (res && res.roots && !res.roots.length && !entries.length) {
++          ORC.ui.toast('Папки не найдены: веб-панель на ПК → «Файлы» → «Сохранить папки»', 'warn', 8000);
++        }
+         if (mediaOnly) {
+           var filtered = [];
+           var i;
+@@ -110,6 +127,15 @@
+           entries = filtered;
+         }
+         entries = sortEntries(entries);
++        if (currentPath()) {
++          entries.unshift({
++            type: 'dir',
++            isParent: true,
++            name: '.. (вверх)',
++            path: (res && typeof res.parent === 'string') ? res.parent : '',
++            media: false
++          });
++        }
+         list.setItems(entries);
+         if (entries.length) { list.focusIndex(0); }
+       }).catch(function (err) {
+@@ -132,11 +158,47 @@
+       return copy;
+     }
+ 
++    function clearScanTimer() {
++      if (scanTimer) { window.clearTimeout(scanTimer); scanTimer = null; }
++    }
++
++    function pollScanJob(jobId, attempt, gen) {
++      if (!alive || !jobId || attempt > 40 || !ORC.api.job || gen !== scanGen) { return; }
++      clearScanTimer();
++      scanTimer = window.setTimeout(function () {
++        scanTimer = null;
++        if (!alive || gen !== scanGen) { return; }
++        ORC.api.job(jobId).then(function (job) {
++          if (!alive || !job || gen !== scanGen) { return; }
++          if (job.state === 'done') {
++            var count = job.result && job.result.files !== undefined ? job.result.files : '';
++            ORC.ui.toast('Скан завершён' + (count !== '' ? ': файлов — ' + count : ''), 'info');
++            load();
++            return;
++          }
++          if (job.state === 'failed') {
++            ORC.ui.toast('Скан завершился с ошибкой: ' + (job.error || 'ошибка'), 'warn');
++            return;
++          }
++          if (job.state === 'running' || job.state === 'queued') {
++            pollScanJob(jobId, attempt + 1, gen);
++          }
++        }).catch(function () {});
++      }, 600);
++    }
++
+     function refreshRoots() {
+       var root = currentPath();
+-      return ORC.api.scan(root ? [root] : [], 'incremental').then(function () {
++      return ORC.api.scan(root ? [root] : [], 'incremental').then(function (res) {
++        if (!alive) { return; }
+         ORC.ui.toast('Пересканирую папку (задача поставлена)', 'info');
++        if (res && res.jobId) {
++          clearScanTimer();
++          scanGen += 1;
++          pollScanJob(res.jobId, 0, scanGen);
++        }
+       }).catch(function (err) {
++        if (!alive) { return; }
+         ORC.ui.toast('Скан не запустился: ' + ORC.err(err), 'warn');
+       });
+     }
+@@ -150,6 +212,8 @@
+       unmount: function () {
+         alive = false;
+         loadGen += 1;
++        scanGen += 1;
++        clearScanTimer();
+         ORC.ui.spinner(false);
+         ORC.focus.pop(list && list.group ? list.group.id : GROUP);
+       },
+diff --git a/client/js/views/home.js b/client/js/views/home.js
+index 71fe532..05c64ba 100644
+--- a/client/js/views/home.js
++++ b/client/js/views/home.js
+@@ -107,6 +107,7 @@
+       items.push({
+         kind: 'file',
+         id: files[i].id,
++        path: files[i].path || '',
+         title: files[i].name,
+         poster: '',
+         badge: files[i].size ? ORC.ui.formatSize(files[i].size) : ''
+@@ -161,7 +162,10 @@
+     function open(item) {
+       if (!item) { return; }
+       if (item.kind === 'file') {
+-        ORC.playback.start({ type: 'file', id: item.id }, { title: item.title, startPositionSec: item.positionSec || 0 });
++        var fileSource = { type: 'file' };
++        if (item.id) { fileSource.id = item.id; }
++        if (item.path) { fileSource.path = item.path; }
++        ORC.playback.start(fileSource, { title: item.title, startPositionSec: item.positionSec || 0 });
+         return;
+       }
+       if (item.kind === 'torrent') {
+@@ -219,7 +223,7 @@
+         screen.appendChild(ORC.ui.el('div', 'screen-hint',
+           'Адрес: ' + (serverUrl || 'не задан') + ' · ' + ORC.err(loadError)));
+         screen.appendChild(ORC.ui.el('div', 'screen-hint',
+-          'Проверьте на ПК: служба orc запущена, брандмауэр пропускает порты 8000–8002 ' +
++          'Проверьте на ПК: служба orc запущена, брандмауэр пропускает порт orc ' +
+           'из локальной сети, а адрес ПК совпадает с Настройки → Сервер. OK или INFO — повторить.'));
+       } else if (!sections.length) {
+         /* Пустой экран без причины — это и был баг: человек видел «Главная» и
+@@ -229,7 +233,7 @@
+           why || 'Пока пусто: нет раздач, файлов и истории. Откройте «Загрузки», чтобы добавить торрент.'));
+         if (why) {
+           screen.appendChild(ORC.ui.el('div', 'screen-hint',
+-            'Настройки → «Диагностика» в приложении и веб-морда на ПК (http://localhost:8000) покажут подробности.'));
++            'Настройки → «Диагностика» в приложении и веб-панель orc на ПК покажут подробности.'));
+         }
+       }
+       layer.appendChild(screen);
+@@ -273,7 +277,7 @@
+         if (!alive) { return; }
+         sections = list || [];
+         render(layer);
+-        pushSection(0);
++        pushSection(active);
+       });
+     }
+ 
+@@ -297,11 +301,13 @@
+       title: 'Главная',
+       mount: function (layer) {
+         alive = true;
++        active = 0;
+         render(layer);
+         load(layer);
+       },
+       unmount: function () {
+         alive = false;
++        ORC.ui.spinner(false);
+         ORC.focus.pop(GROUP);
+       },
+       refresh: function () {
+diff --git a/client/js/views/search.js b/client/js/views/search.js
+index 9f3e6a0..2c20df7 100644
+--- a/client/js/views/search.js
++++ b/client/js/views/search.js
+@@ -179,8 +179,13 @@
+       refresh: function () { if (query) { return doSearch(); } return null; },
+       onKey: function (code) {
+         var C = ORC.keys.CODES;
+-        if (code === C.LEFT) { tabIndex = (tabIndex + TABS.length - 1) % TABS.length; render(document.getElementById('layer-view')); return true; }
+-        if (code === C.RIGHT) { tabIndex = (tabIndex + 1) % TABS.length; render(document.getElementById('layer-view')); return true; }
++        if (code === C.LEFT || code === C.RIGHT) {
++          tabIndex = code === C.LEFT
++            ? (tabIndex + TABS.length - 1) % TABS.length
++            : (tabIndex + 1) % TABS.length;
++          if (query) { doSearch(); } else { render(document.getElementById('layer-view')); }
++          return true;
++        }
+         if (code === C.GREEN) { askQuery(); return true; }
+         return false;
+       }
+diff --git a/client/js/views/settings.js b/client/js/views/settings.js
+index 43f9a6a..a0e7fb9 100644
+--- a/client/js/views/settings.js
++++ b/client/js/views/settings.js
+@@ -56,7 +56,7 @@
+         {
+           id: 'server-url',
+           title: 'Сервер: адрес',
+-          meta: ORC.store.server().url || 'http://192.168.1.10:8000',
++          meta: ORC.store.server().url || 'http://192.168.1.10:8010',
+           action: function () { editServer(); }
+         },
+         {
+@@ -168,6 +168,8 @@
+           meta: 'адрес, токен, субтитры, качество',
+           action: function () {
+             ORC.ui.confirm('Сброс настроек', 'Удалить адрес сервера, токен и все настройки на ТВ?', function () {
++              if (ORC.tvlink && ORC.tvlink.stop) { ORC.tvlink.stop(); }
++              profile = null;
+               ORC.store.del(ORC.store.KEYS.SERVER);
+               ORC.store.del(ORC.store.KEYS.SETTINGS);
+               ORC.store.del(ORC.store.KEYS.RESUME);
+@@ -223,17 +225,33 @@
+       ORC.focus.focusFirst();
+     }
+ 
++    function syncConnectionAfterSave() {
++      if (ORC.api) { ORC.api.authFailed = false; }
++      if (ORC.store.isConfigured()) {
++        if (ORC.store.settings().acceptRemote && ORC.tvlink && ORC.tvlink.start) {
++          ORC.tvlink.start();
++        }
++        loadProfile().then(function () {
++          if (alive) { render(document.getElementById('layer-view')); }
++        });
++      } else {
++        if (ORC.tvlink && ORC.tvlink.stop) { ORC.tvlink.stop(); }
++        profile = null;
++      }
++    }
++
+     function editServer() {
+       ORC.vkbd.open({
+-        title: 'Адрес сервера orc (например 192.168.1.10:8000)',
++        title: 'Адрес сервера orc (например 192.168.1.10:8010)',
+         value: ORC.store.server().url,
+-        placeholder: '192.168.1.10:8000',
++        placeholder: '192.168.1.10:8010',
+         onSubmit: function (value) {
+           ORC.store.setServer(value, ORC.store.server().token);
+           /* Пустой ввод — это «стереть адрес», а не «оставить как было». */
+           ORC.ui.toast(ORC.store.server().url
+             ? 'Адрес сохранён: ' + ORC.store.server().url
+             : 'Адрес сервера очищен — укажите его заново', ORC.store.server().url ? 'info' : 'warn');
++          syncConnectionAfterSave();
+           render(document.getElementById('layer-view'));
+         }
+       });
+@@ -246,6 +264,7 @@
+         onSubmit: function (value) {
+           ORC.store.setServer(ORC.store.server().url, String(value).replace(/\s+/g, ''));
+           ORC.ui.toast('Токен сохранён', 'info');
++          syncConnectionAfterSave();
+           checkHealth();
+           render(document.getElementById('layer-view'));
+         }
+@@ -287,7 +306,7 @@
+         ORC.ui.spinner(false);
+         if (!alive) { return null; }
+         ORC.ui.toast('Связи нет (' + (ORC.store.server().url || 'адрес не задан') + '): ' +
+-          ORC.err(err) + ' · проверьте службу orc и брандмауэр на ПК (порты 8000–8002)', 'error', 10000);
++          ORC.err(err) + ' · проверьте службу orc и брандмауэр на ПК (порт orc)', 'error', 10000);
+       });
+     }
+ 
+diff --git a/client/js/vkbd.js b/client/js/vkbd.js
+index 61bb25d..a72c4e7 100644
+--- a/client/js/vkbd.js
++++ b/client/js/vkbd.js
+@@ -25,7 +25,8 @@
+     open: false,
+     opts: null,
+     group: null,
+-    inputNode: null
++    inputNode: null,
++    returnNode: null
+   };
+ 
+   function layerModal() { return document.getElementById('layer-modal'); }
+@@ -86,6 +87,7 @@
+     state.group = {
+       id: 'vkbd',
+       nodes: nodes,
++      returnNode: state.returnNode,
+       trap: true,
+       onEnter: function (node) { applyKey(node.__char, node.__service); },
+       onKey: function (code) {
+@@ -129,6 +131,7 @@
+     var opts = state.opts;
+     state.open = false;
+     ORC.focus.pop('vkbd');
++    state.returnNode = null;
+     var layer = layerModal();
+     if (layer) {
+       ORC.ui.clear(layer);
+@@ -145,6 +148,7 @@
+       state.opts = opts || {};
+       state.value = opts && opts.value !== undefined ? String(opts.value) : '';
+       state.layout = /[А-Яа-я]/.test(state.value) ? 'cyr' : 'lat';
++      state.returnNode = ORC.focus.current();
+       state.open = true;
+       render();
+     },
+diff --git a/client/tools/test-boot.js b/client/tools/test-boot.js
+index 2144430..1fa1090 100644
+--- a/client/tools/test-boot.js
++++ b/client/tools/test-boot.js
+@@ -576,6 +576,37 @@ try {
+ check('боковое меню открывается по MENU', spawnErr === null && W.app.menuOpen() === true, spawnErr);
+ check('в меню есть пункты', warm.layer('layer-menu').textContent.indexOf('Настройки') >= 0);
+ 
++W.app.key(10009, {}); /* RETURN: закрыть меню */
++W.app.go('settings');
++warm.flush();
++var settingsGroup = W.focus.currentGroup();
++var targetNode = settingsGroup && settingsGroup.nodes && settingsGroup.nodes.length > 1
++  ? settingsGroup.nodes[1] : W.focus.current();
++W.focus.focusNode(targetNode);
++W.app.key(18, {}); /* MENU */
++check('меню открылось из Настроек', W.app.menuOpen() === true);
++W.app.key(10009, {}); /* RETURN */
++check('закрытие меню возвращает фокус на прежний элемент',
++  W.app.menuOpen() === false && W.focus.current() === targetNode);
++
++var modalRef = W.ui.modal({ title: 'Проверка', text: 'Фокус', actions: [{ label: 'Закрыть', primary: true }] });
++check('модалка перехватила фокус', W.focus.currentGroup() && W.focus.currentGroup().id === 'modal');
++modalRef.close();
++check('закрытие модалки возвращает фокус на прежний элемент', W.focus.current() === targetNode);
++
++W.vkbd.open({ title: 'Тест', value: '' });
++check('клавиатура открыта', W.vkbd.isOpen() === true);
++W.vkbd.close();
++check('закрытие клавиатуры возвращает фокус на прежний элемент',
++  W.vkbd.isOpen() === false && W.focus.current() === targetNode);
++
++W.app.go('home');
++W.app.go('settings');
++check('уход с Главной во время загрузки гасит спиннер',
++  warm.layer('spinner').className === 'hidden',
++  'класс: ' + warm.layer('spinner').className);
++warm.flush();
++
+ /* ---- 5б. сервер настроен, но недоступен (брандмауэр/сеть) ---- */
+ 
+ console.log('== сервер недоступен: экран всё равно есть ==');
+@@ -849,6 +880,23 @@ if (RS.store) {
+    дотекают между макротасками. Поэтому итог подводим после нескольких
+    кругов setImmediate, на каждом подталкивая отложенные ответы «сервера». */
+ 
++/* Проверяем сброс authFailed после успешного 2xx ответа и обновление
++   подзаголовка сортировки в files.js по нажатию TOOLS. */
++var authResetPromise = null;
++if (W.api) {
++  W.api.authFailed = true;
++  authResetPromise = W.api.health();
++  warm.flush();
++}
++var filesSubtitleAfterToggle = '';
++if (W.app && W.keys && W.keys.CODES) {
++  W.app.go('files');
++  warm.flush();
++  W.app.key(W.keys.CODES.TOOLS, {});
++  warm.flush();
++  filesSubtitleAfterToggle = warm.layer('layer-view').textContent;
++}
++
+ function asyncChecks() {
+   console.log('== главная при недоступном orc: причина видна текстом ==');
+   var offlineText = offline.layer('layer-view').textContent;
+@@ -866,6 +914,13 @@ function asyncChecks() {
+       return String(r.body || '').indexOf('"home"') >= 0;
+     }).length > 0,
+     'отчётов client-log: ' + clientLogCalls(offline).length);
++  if (authResetPromise && W.api) {
++    check('api.authFailed сбрасывается после успешного 2xx ответа',
++      W.api.authFailed === false, String(W.api.authFailed));
++  }
++  check('files.js обновляет подзаголовок сортировки при смене TOOLS',
++    filesSubtitleAfterToggle.indexOf('сортировка: date') >= 0,
++    filesSubtitleAfterToggle.slice(0, 120));
+ }
+ 
+ var drainRounds = 0;
+@@ -873,6 +928,7 @@ var drainRounds = 0;
+   drainRounds += 1;
+   offline.flush();
+   freshInstall.flush();
++  warm.flush();
+   if (drainRounds < 8) { setImmediate(drain); return; }
+   asyncChecks();
+   console.log('');
+diff --git a/client/tools/test-player-lifecycle.js b/client/tools/test-player-lifecycle.js
+index 0c12eef..0a39639 100644
+--- a/client/tools/test-player-lifecycle.js
++++ b/client/tools/test-player-lifecycle.js
+@@ -310,6 +310,29 @@ function run() {
+     oldListener.onbufferingcomplete();
+     check('поздние buffering-события не воскрешают состояние',
+       player.state() === 'idle', player.state());
++
++    /* 7. stop() отменяет отложенный readyTimer, а NaN/отрицательный playtime
++       не портит позицию. */
++    reset();
++    player.start(SRC_A, {}).catch(function () {});
++    return tick();
++  }).then(function () {
++    respondPlay(0, 's_ready_guard');
++    return tick();
++  }).then(function () {
++    var beforeReadyTimers = timers.length;
++    if (pendingPrepare) { pendingPrepare.success(); }
++    return tick().then(function () {
++      listener.oncurrentplaytime(12000);
++      listener.oncurrentplaytime(NaN);
++      listener.oncurrentplaytime(-5000);
++      check('NaN и отрицательный playtime не ломают позицию (осталась 12 с)',
++        player.position() === 12, String(player.position()));
++      player.stop();
++      drainTimers(beforeReadyTimers);
++      check('отмена readyTimer при stop() не меняет состояние обратно в playing',
++        player.state() === 'idle', player.state());
++    });
+   }).then(function () {
+     console.log(process.exitCode ? '\nЕСТЬ ПАДЕНИЯ' : '\nПлеер: жизненный цикл — ' + checks + ' проверок пройдено');
+   });
+diff --git a/client/tools/test-tv-panel.js b/client/tools/test-tv-panel.js
+index a445385..e463c00 100644
+--- a/client/tools/test-tv-panel.js
++++ b/client/tools/test-tv-panel.js
+@@ -276,11 +276,32 @@ function runPlaying() {
+       check('статистика: экран приложения',
+             env.byId['stat-screen'].textContent === 'home',
+             env.byId['stat-screen'].textContent);
++      check('кнопки пульта имеют доступные русские подписи (title/aria-label)',
++            env.byId['tv-keys'].innerHTML.indexOf('aria-label="Перемотка назад"') >= 0
++            && env.byId['tv-keys'].innerHTML.indexOf('title="Цифра 0"') >= 0,
++            env.byId['tv-keys'].innerHTML.slice(0, 160));
+       resolve();
+     }, 80);
+   });
+ }
+ 
++function runRefreshHook() {
++  var calls = [];
++  var env = makeEnv('live', calls);
++  return new Promise(function (resolve) {
++    setTimeout(function () {
++      var before = calls.filter(function (c) { return c.path === '/api/v1/tv/state'; }).length;
++      check('мост экспортирует orc.refreshTv()', typeof env.orc.refreshTv === 'function');
++      Promise.resolve(env.orc.refreshTv ? env.orc.refreshTv() : null).then(function () {
++        var after = calls.filter(function (c) { return c.path === '/api/v1/tv/state'; }).length;
++        check('orc.refreshTv() немедленно опрашивает зеркало ТВ', after > before,
++              before + ' → ' + after);
++        resolve();
++      });
++    }, 80);
++  });
++}
++
+ run('no-bridge', [
+   ['нет моста от морды → «Морда не загрузилась»', function (l) {
+     return l.indexOf('Морда не загрузилась') >= 0;
+@@ -306,6 +327,28 @@ run('no-bridge', [
+   return runPlaying();
+ }).then(function () {
+   return runKeyboard();
++}).then(function () {
++  return runRefreshHook();
++}).then(function () {
++  var calls = [];
++  var env = makeEnv('live', calls);
++  var toasts = [];
++  env.orc.toast = function (msg) { toasts.push(msg); };
++  return new Promise(function (resolve) {
++    setTimeout(function () {
++      Promise.resolve(env.orc.sendToTv({ type: 'file', path: 'C:\\WORKS\\clip.mkv' })).then(function () {
++        var sent = calls.filter(function (c) {
++          return c.path === '/api/v1/tv/commands' && c.body && c.body.action === 'play';
++        });
++        check('sendToTv отправляет файл по path без скана',
++              sent.length === 1 && sent[0].body.args && sent[0].body.args.source
++              && sent[0].body.args.source.path === 'C:\\WORKS\\clip.mkv'
++              && toasts.length >= 1,
++              JSON.stringify(sent));
++        resolve();
++      });
++    }, 80);
++  });
+ }).then(function () {
+   console.log(bad === 0 ? '\nПанель: все проверки пройдены (' + ok + ')'
+                         : '\nЕСТЬ ПАДЕНИЯ (' + bad + ')');
+diff --git a/client/tools/test-web-app.js b/client/tools/test-web-app.js
+index a83b740..ef1995c 100644
+--- a/client/tools/test-web-app.js
++++ b/client/tools/test-web-app.js
+@@ -45,12 +45,19 @@ var IDS = ['token', 'save-token', 'status', 'sys-state', 'sys-ver', 'sys-uptime'
+   'sys-latency', 'sys-clock', 'stat-link', 'stat-uptime', 'stat-torrents', 'stat-down',
+   'stat-screen', 'ticker-track', 'version', 'ports', 'health-table', 'health-age',
+   'torrents-table', 'torrents-total', 'torrent-filter', 'magnet', 'add-magnet', 'path',
+-  'browse', 'scan', 'files-list', 'net-status', 'net-out', 'toast', 'auth-panel',
++  'browse', 'browse-up', 'pin-root', 'scan', 'files-list', 'roots', 'roots-status',
++  'roots-save', 'roots-check', 'net-status', 'net-out', 'toast', 'auth-panel',
+   'clientlog-table', 'clientlog-age', 'clientlog-hint', 'clientlog-refresh'];
+ 
+ var FILES = {
++  path: 'D:/m',
++  parent: 'D:\\',
++  roots: ['D:/m'],
++  restrictToRoots: false,
+   entries: [
+-    { name: 'Фильм.mkv', type: 'file', path: 'D:/m/Фильм.mkv', size: 74231234567, id: 'f_1' },
++    { name: 'Фильм.mkv', type: 'file', path: 'D:/m/Фильм.mkv', size: 74231234567, id: 'f_1', media: true },
++    { name: 'БезСкана.mp4', type: 'file', path: 'D:/m/БезСкана.mp4', size: 2048, media: true },
++    { name: 'notes.txt', type: 'file', path: 'D:/m/notes.txt', size: 120, media: false },
+     { name: 'Папка', type: 'dir', path: 'D:/m/Папка' }
+   ]
+ };
+@@ -145,6 +152,15 @@ function makeEnv(handlers) {
+       return jsonOk({ ports: { api: 8000, hls: 8001, files: 8002, dns: 53 },
+                   authDisabled: false });
+     }
++    if (handlers.authFailed && (p.indexOf('/api/v1/torrents') === 0 ||
++        p.indexOf('/api/v1/files') === 0 || p.indexOf('/api/v1/config') === 0)) {
++      return Promise.resolve({
++        ok: false, status: 401,
++        json: function () {
++          return Promise.resolve({ error: { code: 'AUTH_FAILED', message: 'нужен токен' } });
++        }
++      });
++    }
+     if (p.indexOf('/api/v1/torrents') === 0) {
+       if (handlers.torrentsError) {
+         return Promise.resolve({
+@@ -254,6 +270,19 @@ Promise.resolve()
+       check('мост для раздела «ТВ» отдан',
+             typeof env.window.orc.toast === 'function'
+             && typeof env.window.orc.api === 'function');
++      var fl = env.byId['files-list'].innerHTML;
++      check('в списке файлов есть переход «.. (вверх)» и папки с dir-link',
++            fl.indexOf('.. (вверх)') >= 0 && fl.indexOf('class="dir-link" data-path="D:/m/Папка"') >= 0,
++            fl.slice(0, 200));
++      check('файлы рендерятся как file-dl-link со ссылкой скачивания, а не dir-link',
++            fl.indexOf('class="file-dl-link" href="/api/v1/files/download?path=D%3A%2Fm%2F%D0%A4%D0%B8%D0%BB%D1%8C%D0%BC.mkv"') >= 0
++            && fl.indexOf('dir-link" data-path="D:/m/Фильм.mkv"') < 0,
++            fl.slice(0, 260));
++      check('несканированный медиафайл получает кнопку «на ТВ» по path, а notes.txt — нет',
++            fl.indexOf('БезСкана.mp4') >= 0
++            && fl.indexOf('&quot;path&quot;:&quot;D:/m/БезСкана.mp4&quot;') >= 0
++            && fl.indexOf('&quot;path&quot;:&quot;D:/m/notes.txt&quot;') < 0,
++            fl);
+     });
+   })
+ 
+@@ -339,11 +368,11 @@ Promise.resolve()
+   .then(function () {
+     var env = makeEnv({ torrentsError: true });
+     return tick().then(function () {
+-      check('ошибка списка раздач видна в таблице, а не маскируется под пустой список',
+-            env.byId['torrents-tbody'].innerHTML.indexOf('ошибка загрузки раздач') >= 0,
++      check('ошибка TorrServer (UPSTREAM_DOWN) честно объясняет, что локальные файлы работают',
++            env.byId['torrents-tbody'].innerHTML.indexOf('TorrServer не запущен — торренты отключены') >= 0,
+             env.byId['torrents-tbody'].innerHTML);
+-      check('причина/код TorrServer видны в строке состояния раздач',
+-            env.byId['torrents-total'].textContent.indexOf('TorrServer не отвечает (UPSTREAM_DOWN)') >= 0,
++      check('в строке состояния раздач отмечен выключенный TorrServer',
++            env.byId['torrents-total'].textContent.indexOf('TorrServer не запущен') >= 0,
+             env.byId['torrents-total'].textContent);
+     });
+   })
+@@ -360,16 +389,48 @@ Promise.resolve()
+     });
+   })
+ 
+-  /* --- сбой службы --- */
++  /* --- необязательный TorrServer не запущен (HTTP 503 от /health) --- */
++  .then(function () {
++    var env = makeEnv({
++      health: function () {
++        return Promise.resolve({
++          ok: false,
++          status: 503,
++          json: function () {
++            return Promise.resolve({
++              orc: 'ok', torrserver: 'down', core: 'disabled',
++              dns: 'disabled', version: '1.4.0'
++            });
++          }
++        });
++      }
++    });
++    return tick().then(function () {
++      check('при выключенном TorrServer статус — «файлы работают (без торрентов)»',
++            env.byId['status'].textContent === 'файлы работают (без торрентов)',
++            env.byId['status'].textContent);
++      check('и жёлтый класс строки (warn, без паники)',
++            env.byId['status'].className === 'v warn',
++            env.byId['status'].className);
++      check('sys-state — degraded',
++            env.byId['sys-state'].textContent === 'degraded'
++            && env.byId['sys-state'].className === 'v warn',
++            env.byId['sys-state'].textContent);
++      check('рядом с TorrServer пояснено про локальные файлы',
++            env.byId['health-tbody'].innerHTML.indexOf('не запущен — локальные файлы работают') >= 0);
++    });
++  })
++
++  /* --- критический сбой службы --- */
+   .then(function () {
+     var env = makeEnv({
+       health: function () {
+-        return jsonOk({ orc: 'ok', torrserver: 'down', core: 'unknown',
+-                        dns: 'disabled', version: '1.4.0' });
++        return jsonOk({ orc: 'ok', torrserver: 'down', core: 'down',
++                        dns: 'disabled', version: '1.4.0', extra: 'unknown' });
+       }
+     });
+     return tick().then(function () {
+-      check('упавшая служба — статус «есть проблемы»',
++      check('упавшая критическая служба — статус «есть проблемы»',
+             env.byId['status'].textContent === 'есть проблемы',
+             env.byId['status'].textContent);
+       check('и красный класс строки (down)',
+@@ -381,8 +442,6 @@ Promise.resolve()
+             env.byId['sys-state'].textContent);
+       check('down — пилюля bad',
+             env.byId['health-tbody'].innerHTML.indexOf('pill bad') >= 0);
+-      check('unknown — предупреждающая пилюля',
+-            env.byId['health-tbody'].innerHTML.indexOf('pill warn') >= 0);
+       check('disabled — нейтральная, а не предупреждение',
+             env.byId['health-tbody'].innerHTML.indexOf('pill ">disabled') >= 0,
+             env.byId['health-tbody'].innerHTML.slice(0, 160));
+@@ -566,6 +625,34 @@ Promise.resolve()
+     });
+   })
+ 
++  /* --- холодный старт без токена и сохранение токена --- */
++  .then(function () {
++    var env = makeEnv({ authFailed: true });
++    return tick().then(function () {
++      check('холодный старт без токена не спамит красным тостом',
++            env.byId['toast'].className.indexOf('err') < 0,
++            env.byId['toast'].className);
++      check('в списке файлов показана вежливая подсказка про токен',
++            env.byId['files-list'].innerHTML.indexOf('Нужен токен доступа') >= 0,
++            env.byId['files-list'].innerHTML);
++      var refreshedTv = 0;
++      env.window.orc.refreshTv = function () { refreshedTv += 1; };
++      var logBefore = env.calls.filter(function (c) {
++        return c.path.indexOf('/api/v1/client-log') === 0;
++      }).length;
++      env.byId['token'].value = 'secret-1';
++      env.byId['save-token'].onclick();
++      return tick().then(function () {
++        var logAfter = env.calls.filter(function (c) {
++          return c.path.indexOf('/api/v1/client-log') === 0;
++        }).length;
++        check('сохранение токена обновляет зеркало ТВ', refreshedTv === 1, String(refreshedTv));
++        check('сохранение токена обновляет журнал ТВ-клиента', logAfter > logBefore,
++              logBefore + ' → ' + logAfter);
++      });
++    });
++  })
++
+   /* --- итог --- */
+   .then(function () {
+     console.log(bad === 0 ? '\nМорда: все проверки пройдены (' + ok + ')'
+diff --git a/server.ts b/server.ts
+index 5e1bacd..ea1c552 100644
+--- a/server.ts
++++ b/server.ts
+@@ -105,13 +105,28 @@ export function createApp(env: NodeJS.ProcessEnv = process.env): AppInstance {
+       },
+     }),
+   );
+-  app.use('/tv', express.static(clientDir, { index: 'index.html' }));
++  app.use(
++    '/tv',
++    express.static(clientDir, {
++      index: 'index.html',
++      setHeaders: (res, filePath) => {
++        if (filePath.endsWith('.html') || filePath.endsWith(`${path.sep}version.json`) || filePath.endsWith('/version.json')) {
++          res.setHeader('Cache-Control', 'no-store');
++        }
++      },
++    }),
++  );
+ 
+   app.use((req, res, next) => {
+     if (req.path.startsWith('/api')) {
+       next();
+       return;
+     }
++    if (req.path === '/tv' || req.path.startsWith('/tv/')) {
++      res.setHeader('Cache-Control', 'no-store');
++      res.status(404).end();
++      return;
++    }
+     res.setHeader('Cache-Control', 'no-store');
+     res.sendFile(path.join(webDir, 'index.html'));
+   });
+@@ -141,8 +156,11 @@ const isEntrypoint =
+   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+ 
+ if (isEntrypoint) {
+-  const { app, deps } = createApp();
+-  const port = Number(process.env.PORT) || 3000;
++  const { app, deps } = createApp({
++    ...process.env,
++    ORC_CONFIG_PATH: process.env.ORC_CONFIG_PATH || 'data/orc.config.json',
++  });
++  const port = Number(process.env.PORT || process.env.ORC_API_PORT) || 3000;
+   const host = '0.0.0.0';
+ 
+   const server = app.listen(port, host, () => {
+@@ -156,9 +174,13 @@ if (isEntrypoint) {
+ 
+   const shutdown = (sig: string) => {
+     deps.log.info('получен сигнал завершения', { signal: sig });
++    deps.link.closeAll();
+     server.close(() => {
+       process.exit(0);
+     });
++    if (typeof server.closeIdleConnections === 'function') {
++      server.closeIdleConnections();
++    }
+     setTimeout(() => process.exit(0), 3000).unref();
+   };
+ 
+diff --git a/src/config.ts b/src/config.ts
+index 05667ee..e480a80 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -1,4 +1,5 @@
+ import crypto from 'node:crypto';
++import fs from 'node:fs';
+ import path from 'node:path';
+ import type { TVProfile } from './types.js';
+ import { errBadRequest } from './types.js';
+@@ -23,6 +24,7 @@ export interface OrcConfig {
+   };
+   files: {
+     roots: string[];
++    restrictToRoots: boolean;
+     extensions: string[];
+     excludeGlobs: string[];
+   };
+@@ -81,9 +83,10 @@ const VALID_LOG_LEVELS = new Set<LogLevel>(['debug', 'info', 'warn', 'error']);
+ 
+ export class ConfigManager {
+   private cfg: OrcConfig;
++  private readonly persistPath: string | null;
+ 
+   constructor(env: NodeJS.ProcessEnv = process.env) {
+-    const port = parsePort(env.PORT, 3000);
++    const port = parsePort(env.PORT || env.ORC_API_PORT, 3000);
+     const token = (env.ORC_AUTH_TOKEN || '').trim();
+     const disabled =
+       env.ORC_AUTH_DISABLED === 'false'
+@@ -92,11 +95,16 @@ export class ConfigManager {
+           ? true
+           : token === '';
+     const allowLanOnly = env.ORC_ALLOW_LAN_ONLY === 'true';
++    const restrictToRoots = env.ORC_RESTRICT_FILES_TO_ROOTS === 'true';
+     const initialRoots = (env.ORC_FILES_ROOTS || '')
+       .split(',')
+       .map((s) => s.trim())
+       .filter(Boolean)
+-      .map((r) => path.resolve(r));
++      .map((r) => normalizeConfigPath(r));
++
++    const rawCfgPath = (env.ORC_CONFIG_PATH || '').trim();
++    this.persistPath =
++      rawCfgPath && rawCfgPath.toLowerCase() !== 'none' ? path.resolve(rawCfgPath) : null;
+ 
+     this.cfg = {
+       version: 1,
+@@ -115,7 +123,24 @@ export class ConfigManager {
+       },
+       files: {
+         roots: initialRoots,
+-        extensions: ['.mkv', '.mp4', '.avi', '.ts', '.m4v', '.mov', '.webm'],
++        restrictToRoots,
++        extensions: [
++          '.mkv',
++          '.mp4',
++          '.avi',
++          '.ts',
++          '.m4v',
++          '.mov',
++          '.webm',
++          '.mpg',
++          '.mpeg',
++          '.m2ts',
++          '.mts',
++          '.wmv',
++          '.flv',
++          '.vob',
++          '.3gp',
++        ],
+         excludeGlobs: ['.*', '@eaDir', '$RECYCLE.BIN', 'System Volume Information'],
+       },
+       catalog: {
+@@ -168,6 +193,93 @@ export class ConfigManager {
+         allowLanOnly,
+       },
+     };
++
++    this.loadFromDisk();
++  }
++
++  private loadFromDisk(): void {
++    if (!this.persistPath) {
++      return;
++    }
++    let raw: string;
++    try {
++      raw = fs.readFileSync(this.persistPath, 'utf8');
++    } catch {
++      return;
++    }
++    let parsed: unknown;
++    try {
++      parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
++    } catch {
++      return;
++    }
++    if (!isRecord(parsed)) {
++      return;
++    }
++    const patch: Record<string, unknown> = {};
++    if (isRecord(parsed.files)) {
++      const filesPatch = { ...parsed.files };
++      if (Array.isArray(filesPatch.roots) && filesPatch.roots.length === 0 && !filesPatch.restrictToRoots) {
++        delete filesPatch.roots;
++      }
++      if (Object.keys(filesPatch).length > 0) {
++        patch.files = filesPatch;
++      }
++    }
++    if (isRecord(parsed.playback)) {
++      patch.playback = parsed.playback;
++    }
++    if (isRecord(parsed.log)) {
++      patch.log = parsed.log;
++    }
++    if (Object.keys(patch).length > 0) {
++      try {
++        const applied = this.applyPatch(patch);
++        this.cfg = applied.next;
++      } catch {
++        // Ignore malformed persisted user fields and keep defaults
++      }
++    }
++    if (isRecord(parsed.auth)) {
++      if (typeof parsed.auth.token === 'string' && parsed.auth.token.trim()) {
++        this.cfg.auth.token = parsed.auth.token.trim();
++      }
++      if (typeof parsed.auth.disabled === 'boolean') {
++        this.cfg.auth.disabled = parsed.auth.disabled;
++      }
++      if (typeof parsed.auth.allowLanOnly === 'boolean') {
++        this.cfg.auth.allowLanOnly = parsed.auth.allowLanOnly;
++      }
++    }
++  }
++
++  private saveToDisk(targetCfg: OrcConfig = this.cfg): void {
++    if (!this.persistPath) {
++      return;
++    }
++    const dir = path.dirname(this.persistPath);
++    fs.mkdirSync(dir, { recursive: true });
++    const payload = {
++      version: targetCfg.version,
++      files: targetCfg.files,
++      playback: targetCfg.playback,
++      log: targetCfg.log,
++      auth: targetCfg.auth,
++    };
++    const tmpPath = `${this.persistPath}.${process.pid}.${Date.now()}.tmp`;
++    try {
++      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
++      fs.renameSync(tmpPath, this.persistPath);
++    } catch (err) {
++      try {
++        if (fs.existsSync(tmpPath)) {
++          fs.unlinkSync(tmpPath);
++        }
++      } catch {
++        // Ignore cleanup failure after write/rename error
++      }
++      throw err;
++    }
+   }
+ 
+   public snapshot(): OrcConfig {
+@@ -184,8 +296,11 @@ export class ConfigManager {
+ 
+   public rotateToken(): string {
+     const nextToken = crypto.randomBytes(24).toString('hex');
+-    this.cfg.auth.token = nextToken;
+-    this.cfg.auth.disabled = false;
++    const next = this.snapshot();
++    next.auth.token = nextToken;
++    next.auth.disabled = false;
++    this.saveToDisk(next);
++    this.cfg = next;
+     return nextToken;
+   }
+ 
+@@ -224,6 +339,7 @@ export class ConfigManager {
+       core: { ...c.core },
+       files: {
+         roots: [...c.files.roots],
++        restrictToRoots: c.files.restrictToRoots,
+         extensions: [...c.files.extensions],
+         excludeGlobs: [...c.files.excludeGlobs],
+       },
+@@ -253,6 +369,20 @@ export class ConfigManager {
+   public update(patch: Record<string, unknown>): {
+     filesChanged: boolean;
+     playbackChanged: boolean;
++  } {
++    const applied = this.applyPatch(patch);
++    this.saveToDisk(applied.next);
++    this.cfg = applied.next;
++    return {
++      filesChanged: applied.filesChanged,
++      playbackChanged: applied.playbackChanged,
++    };
++  }
++
++  private applyPatch(patch: Record<string, unknown>): {
++    next: OrcConfig;
++    filesChanged: boolean;
++    playbackChanged: boolean;
+   } {
+     const allowedTop = new Set(['files', 'playback', 'log']);
+     for (const key of Object.keys(patch)) {
+@@ -269,6 +399,10 @@ export class ConfigManager {
+       if (!isRecord(patch.files)) {
+         throw errBadRequest('files должен быть объектом');
+       }
++      if ('restrictToRoots' in patch.files) {
++        next.files.restrictToRoots = Boolean(patch.files.restrictToRoots);
++        filesChanged = true;
++      }
+       if ('roots' in patch.files) {
+         if (!Array.isArray(patch.files.roots)) {
+           throw errBadRequest('files.roots должен быть массивом путей');
+@@ -281,21 +415,34 @@ export class ConfigManager {
+             return item.trim();
+           })
+           .filter(Boolean);
+-        if (cleaned.length === 0) {
+-          throw errBadRequest('files.roots не может быть пустым — иначе «полка» станет недоступной');
++        if (cleaned.length === 0 && next.files.restrictToRoots) {
++          throw errBadRequest('files.roots не может быть пустым при включённом ограничении корней');
+         }
+-        next.files.roots = Array.from(new Set(cleaned.map((p) => path.resolve(p))));
++        next.files.roots = Array.from(new Set(cleaned.map((p) => normalizeConfigPath(p))));
+         filesChanged = true;
+       }
+-      if (Array.isArray(patch.files.extensions) && patch.files.extensions.length > 0) {
+-        next.files.extensions = patch.files.extensions
+-          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+-          .map((s) => (s.startsWith('.') ? s.toLowerCase() : `.${s.toLowerCase()}`));
++      if ('extensions' in patch.files) {
++        if (!Array.isArray(patch.files.extensions)) {
++          throw errBadRequest('files.extensions должен быть массивом расширений');
++        }
++        const exts = Array.from(
++          new Set(
++            patch.files.extensions
++              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
++              .map((s) => s.trim().toLowerCase())
++              .map((s) => (s.startsWith('.') ? s : `.${s}`))
++              .filter((s) => s.length > 1),
++          ),
++        );
++        if (exts.length === 0) {
++          throw errBadRequest('files.extensions не может быть пустым');
++        }
++        next.files.extensions = exts;
+         filesChanged = true;
+       }
+       if (Array.isArray(patch.files.excludeGlobs)) {
+-        next.files.excludeGlobs = patch.files.excludeGlobs.filter(
+-          (s): s is string => typeof s === 'string',
++        next.files.excludeGlobs = Array.from(
++          new Set(patch.files.excludeGlobs.filter((s): s is string => typeof s === 'string')),
+         );
+         filesChanged = true;
+       }
+@@ -355,8 +502,7 @@ export class ConfigManager {
+       }
+     }
+ 
+-    this.cfg = next;
+-    return { filesChanged, playbackChanged };
++    return { next, filesChanged, playbackChanged };
+   }
+ }
+ 
+@@ -365,6 +511,12 @@ function parsePort(raw: string | undefined, fallback: number): number {
+   return Number.isInteger(n) && n > 0 && n < 65536 ? n : fallback;
+ }
+ 
++function normalizeConfigPath(raw: string): string {
++  const trimmed = raw.trim();
++  const normalized = /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
++  return path.resolve(normalized);
++}
++
+ function isRecord(value: unknown): value is Record<string, unknown> {
+   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+ }
+diff --git a/src/jobs.ts b/src/jobs.ts
+index 81131a3..0dcc65e 100644
+--- a/src/jobs.ts
++++ b/src/jobs.ts
+@@ -7,6 +7,7 @@ export type JobReporter = {
+ 
+ export class JobManager {
+   private readonly jobs = new Map<string, Job>();
++  private readonly dedupeKeys = new Map<string, string>();
+   private readonly order: string[] = [];
+   private readonly maxHistory: number;
+ 
+@@ -17,7 +18,17 @@ export class JobManager {
+   public submit(
+     kind: string,
+     runner: (rep: JobReporter) => Promise<unknown>,
++    dedupeKey?: string,
+   ): string {
++    const fullKey = dedupeKey ? `${kind}:${dedupeKey}` : '';
++    if (fullKey) {
++      const existingId = this.dedupeKeys.get(fullKey);
++      const existing = existingId ? this.jobs.get(existingId) : undefined;
++      if (existing && (existing.state === 'running' || existing.state === 'queued')) {
++        return existing.id;
++      }
++    }
++
+     const id = `job_${crypto.randomBytes(6).toString('hex')}`;
+     const now = new Date().toISOString();
+     const job: Job = {
+@@ -30,6 +41,9 @@ export class JobManager {
+       updatedAt: now,
+     };
+     this.jobs.set(id, job);
++    if (fullKey) {
++      this.dedupeKeys.set(fullKey, id);
++    }
+     this.order.push(id);
+     if (this.order.length > this.maxHistory) {
+       const oldest = this.order.shift();
+@@ -52,8 +66,12 @@ export class JobManager {
+       },
+     };
+ 
+-    void runner(rep)
++    void Promise.resolve()
++      .then(() => runner(rep))
+       .then((result) => {
++        if (fullKey && this.dedupeKeys.get(fullKey) === id) {
++          this.dedupeKeys.delete(fullKey);
++        }
+         const current = this.jobs.get(id);
+         if (!current) {
+           return;
+@@ -65,6 +83,9 @@ export class JobManager {
+         current.updatedAt = new Date().toISOString();
+       })
+       .catch((err: unknown) => {
++        if (fullKey && this.dedupeKeys.get(fullKey) === id) {
++          this.dedupeKeys.delete(fullKey);
++        }
+         const current = this.jobs.get(id);
+         if (!current) {
+           return;
+diff --git a/src/routes.ts b/src/routes.ts
+index cd65f64..c24410f 100644
+--- a/src/routes.ts
++++ b/src/routes.ts
+@@ -1,5 +1,6 @@
+ import crypto from 'node:crypto';
+ import fs from 'node:fs';
++import path from 'node:path';
+ import express, { type NextFunction, type Request, type Response, type Router } from 'express';
+ import { APP_VERSION, type ConfigManager } from './config.js';
+ import type { JobManager } from './jobs.js';
+@@ -30,11 +31,24 @@ export interface AppDeps {
+   };
+ }
+ 
+-const MEDIA_PREFIXES = ['/api/v1/hls/', '/api/v1/subs/', '/api/v1/art/', '/api/v1/file/'];
++const MEDIA_PREFIXES = [
++  '/api/v1/hls/',
++  '/api/v1/subs/',
++  '/api/v1/art/',
++  '/api/v1/file/',
++  '/hls/',
++  '/subs/',
++  '/art/',
++  '/file/',
++];
+ const ALLOWED_TORRENT_ADD_KEYS = new Set(['magnet', 'title', 'saveToDb']);
+ 
+ function isMediaPath(reqPath: string): boolean {
+-  return MEDIA_PREFIXES.some((prefix) => reqPath.startsWith(prefix));
++  return (
++    reqPath === '/files/download' ||
++    reqPath === '/api/v1/files/download' ||
++    MEDIA_PREFIXES.some((prefix) => reqPath.startsWith(prefix))
++  );
+ }
+ 
+ function remoteHost(req: Request): string {
+@@ -73,7 +87,7 @@ function extractToken(req: Request): string {
+   if (auth.toLowerCase().startsWith('bearer ')) {
+     return auth.slice(7).trim();
+   }
+-  if (req.method === 'GET' && isMediaPath(req.path)) {
++  if ((req.method === 'GET' || req.method === 'HEAD') && isMediaPath(req.path)) {
+     const q = req.query.token;
+     return typeof q === 'string' ? q.trim() : '';
+   }
+@@ -191,7 +205,7 @@ export function createApiRouter(deps: AppDeps): Router {
+     sendJson(res, 200, {
+       orc: 'ok',
+       torrserver: 'ok',
+-      core: 'unknown',
++      core: snap.core.enabled ? 'unknown' : 'disabled',
+       dns: snap.dns.enabled ? 'unknown' : 'disabled',
+       version: APP_VERSION,
+       net: {
+@@ -364,10 +378,14 @@ export function createApiRouter(deps: AppDeps): Router {
+     try {
+       const reqPath = typeof req.query.path === 'string' ? req.query.path : '';
+       const sortBy = typeof req.query.sort === 'string' ? req.query.sort : 'name';
++      const resolvedPath = reqPath.trim() ? deps.store.normalizeBrowsePath(reqPath) : '';
+       const entries = await deps.store.listFiles(reqPath, sortBy);
++      const snapFiles = deps.cfg.snapshot().files;
+       sendJson(res, 200, {
+-        path: reqPath,
+-        roots: deps.cfg.snapshot().files.roots,
++        path: resolvedPath,
++        parent: deps.store.resolveParentPath(reqPath),
++        roots: snapFiles.roots,
++        restrictToRoots: snapFiles.restrictToRoots,
+         entries,
+       });
+     } catch (err) {
+@@ -390,8 +408,14 @@ export function createApiRouter(deps: AppDeps): Router {
+         throw errBadRequest(`корень ${JSON.stringify(root)} вне разрешённых (config.files.roots)`);
+       }
+     }
+-    const jobId = deps.jobs.submit('library_scan', (rep) =>
+-      deps.store.scanRoots(roots, mode, rep),
++    const dedupeRoots = (roots.length > 0 ? roots : deps.cfg.snapshot().files.roots)
++      .slice()
++      .sort()
++      .join('|');
++    const jobId = deps.jobs.submit(
++      'library_scan',
++      (rep) => deps.store.scanRoots(roots, mode, rep),
++      `${mode}:${dedupeRoots}`,
+     );
+     sendJson(res, 202, { jobId });
+   });
+@@ -467,7 +491,11 @@ export function createApiRouter(deps: AppDeps): Router {
+       string,
+       unknown
+     >;
+-    const fileId = Number(body.fileId) || 0;
++    const rawFileId = body.fileId !== undefined ? Number(body.fileId) : 0;
++    if (!Number.isFinite(rawFileId) || rawFileId < 0) {
++      throw errBadRequest('параметр fileId должен быть неотрицательным числом');
++    }
++    const fileId = Math.floor(rawFileId);
+     sendJson(res, 202, { hash: t.hash, fileId, preloading: true });
+   });
+ 
+@@ -505,6 +533,7 @@ export function createApiRouter(deps: AppDeps): Router {
+       {
+         type: source.type,
+         id: typeof source.id === 'string' ? source.id : undefined,
++        path: typeof source.path === 'string' ? source.path : undefined,
+         hash: typeof source.hash === 'string' ? source.hash : undefined,
+         fileId: typeof source.fileId === 'number' ? source.fileId : undefined,
+       },
+@@ -535,12 +564,16 @@ export function createApiRouter(deps: AppDeps): Router {
+     }
+     const normalized = items
+       .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+-      .map((x) => ({
+-        session: typeof x.session === 'string' ? x.session : '',
+-        positionSec: Number(x.positionSec) || 0,
+-        durationSec: x.durationSec !== undefined ? Number(x.durationSec) || 0 : undefined,
+-        state: typeof x.state === 'string' ? x.state : undefined,
+-      }));
++      .map((x) => {
++        const pos = Number(x.positionSec);
++        const dur = x.durationSec !== undefined ? Number(x.durationSec) : NaN;
++        return {
++          session: typeof x.session === 'string' ? x.session : '',
++          positionSec: Number.isFinite(pos) ? pos : 0,
++          durationSec: Number.isFinite(dur) ? dur : undefined,
++          state: typeof x.state === 'string' ? x.state : undefined,
++        };
++      });
+     const saved = deps.store.saveProgressBatch(normalized);
+     sendJson(res, 200, { saved });
+   });
+@@ -601,16 +634,42 @@ export function createApiRouter(deps: AppDeps): Router {
+     sendJson(res, 202, { accepted: true });
+   });
+ 
+-  router.get('/file/:id', (req, res) => {
+-    const id = String(req.params.id || '');
+-    const { filePath, size, mimeType } = deps.store.getStreamableFile(id);
++  const sendRangedFile = (
++    req: Request,
++    res: Response,
++    next: NextFunction,
++    filePath: string,
++    size: number,
++    mimeType: string,
++  ) => {
+     const range = req.get('range');
+     res.setHeader('Accept-Ranges', 'bytes');
+     res.setHeader('Content-Type', mimeType);
+ 
++    const pipeFile = (opts?: { start: number; end: number }) => {
++      if (req.method === 'HEAD') {
++        res.end();
++        return;
++      }
++      const stream = fs.createReadStream(filePath, opts);
++      stream.on('error', (err) => {
++        if (!res.headersSent) {
++          next(err);
++        } else {
++          res.destroy(err);
++        }
++      });
++      res.on('close', () => {
++        if (!stream.destroyed) {
++          stream.destroy();
++        }
++      });
++      stream.pipe(res);
++    };
++
+     if (range) {
+       const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+-      if (!m) {
++      if (!m || size === 0) {
+         res.status(416).setHeader('Content-Range', `bytes */${size}`).end();
+         return;
+       }
+@@ -623,14 +682,40 @@ export function createApiRouter(deps: AppDeps): Router {
+       res.status(206);
+       res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+       res.setHeader('Content-Length', String(end - start + 1));
+-      fs.createReadStream(filePath, { start, end }).pipe(res);
++      pipeFile({ start, end });
+       return;
+     }
+ 
+     res.status(200);
+     res.setHeader('Content-Length', String(size));
+-    fs.createReadStream(filePath).pipe(res);
+-  });
++    pipeFile();
++  };
++
++  const handleFileRequest = (req: Request, res: Response, next: NextFunction) => {
++    const id = String(req.params.id || '');
++    const { filePath, size, mimeType } = deps.store.getStreamableFile(id);
++    sendRangedFile(req, res, next, filePath, size, mimeType);
++  };
++
++  const handleFileDownload = (req: Request, res: Response, next: NextFunction) => {
++    const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
++    if (!rawPath.trim()) {
++      throw errBadRequest('нужно указать параметр path');
++    }
++    const { filePath, fileName, size, mimeType } = deps.store.getDownloadableFile(rawPath);
++    const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
++    const safeAscii = fileName.replace(/["\\\r\n]/g, '_');
++    res.setHeader(
++      'Content-Disposition',
++      `${disposition}; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
++    );
++    sendRangedFile(req, res, next, filePath, size, mimeType);
++  };
++
++  router.head('/file/:id', handleFileRequest);
++  router.get('/file/:id', handleFileRequest);
++  router.head('/files/download', handleFileDownload);
++  router.get('/files/download', handleFileDownload);
+ 
+   router.get('/hls/:session/{*file}', (_req, _res) => {
+     throw errNotImplemented('HLS-транскодирование (требуется ffmpeg/TorrServer)');
+diff --git a/src/store.ts b/src/store.ts
+index 026bb5b..b0554a0 100644
+--- a/src/store.ts
++++ b/src/store.ts
+@@ -1,5 +1,6 @@
+ import crypto from 'node:crypto';
+ import fs from 'node:fs';
++import os from 'node:os';
+ import path from 'node:path';
+ import type { ConfigManager } from './config.js';
+ import type { JobReporter } from './jobs.js';
+@@ -26,7 +27,15 @@ const VIDEO_MIME: Record<string, string> = {
+   '.webm': 'video/webm',
+   '.avi': 'video/x-msvideo',
+   '.ts': 'video/mp2t',
++  '.m2ts': 'video/mp2t',
++  '.mts': 'video/mp2t',
+   '.mov': 'video/quicktime',
++  '.mpg': 'video/mpeg',
++  '.mpeg': 'video/mpeg',
++  '.wmv': 'video/x-ms-wmv',
++  '.flv': 'video/x-flv',
++  '.vob': 'video/mpeg',
++  '.3gp': 'video/3gpp',
+ };
+ 
+ const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+@@ -150,7 +159,7 @@ export class MediaStore {
+   private resolvedRoots(): string[] {
+     const roots = this.cfg.snapshot().files.roots;
+     return roots.map((root) => {
+-      const abs = path.resolve(root);
++      const abs = this.normalizeBrowsePath(root);
+       try {
+         return fs.realpathSync(abs);
+       } catch {
+@@ -159,15 +168,44 @@ export class MediaStore {
+     });
+   }
+ 
++  public normalizeBrowsePath(rawPath: string): string {
++    const trimmed = String(rawPath || '').trim();
++    if (!trimmed || trimmed.includes('\0')) {
++      throw errBadRequest('некорректный путь');
++    }
++    const driveFixed = /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
++    return path.resolve(driveFixed);
++  }
++
++  public resolveParentPath(reqPath: string): string | null {
++    const trimmed = String(reqPath || '').trim();
++    if (!trimmed) {
++      return null;
++    }
++    const resolved = this.normalizeBrowsePath(trimmed);
++    const parent = path.dirname(resolved);
++    if (!parent || parent === resolved) {
++      return '';
++    }
++    if (!this.cfg.snapshot().files.restrictToRoots || this.isPathAllowed(parent)) {
++      return parent;
++    }
++    return '';
++  }
++
+   public isPathAllowed(candidatePath: string): boolean {
+-    if (!candidatePath || !candidatePath.trim()) {
++    if (!candidatePath || !candidatePath.trim() || candidatePath.includes('\0')) {
+       return false;
+     }
++    const filesCfg = this.cfg.snapshot().files;
++    if (!filesCfg.restrictToRoots) {
++      return true;
++    }
+     const roots = this.resolvedRoots();
+     if (roots.length === 0) {
+       return false;
+     }
+-    const resolved = path.resolve(candidatePath);
++    const resolved = this.normalizeBrowsePath(candidatePath);
+     let real = resolved;
+     try {
+       real = fs.realpathSync(resolved);
+@@ -187,24 +225,104 @@ export class MediaStore {
+     return this.cfg.snapshot().files.extensions.includes(ext);
+   }
+ 
+-  public async listFiles(reqPath: string, sortBy = 'name'): Promise<FileEntryDTO[]> {
+-    const roots = this.cfg.snapshot().files.roots;
+-    if (!reqPath) {
+-      return roots.map((root) => ({
++  private async listQuickLocations(): Promise<FileEntryDTO[]> {
++    const filesCfg = this.cfg.snapshot().files;
++    const seen = new Set<string>();
++    const out: FileEntryDTO[] = [];
++
++    const pushDir = (dirPath: string, label?: string) => {
++      const normalized = this.normalizeBrowsePath(dirPath);
++      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
++      if (seen.has(key)) {
++        return;
++      }
++      seen.add(key);
++      out.push({
+         type: 'dir',
+-        name: path.basename(root) || root,
+-        path: root,
++        name: label || path.basename(normalized) || normalized,
++        path: normalized,
+         media: false,
+-      }));
++      });
++    };
++
++    for (const root of filesCfg.roots) {
++      if (root && root.trim()) {
++        pushDir(root);
++      }
+     }
+-    if (roots.length === 0) {
+-      throw errBadRequest('не заданы папки с фильмами (files.roots)');
++
++    if (filesCfg.restrictToRoots) {
++      return out;
+     }
+-    const resolved = path.resolve(reqPath);
++
++    const home = os.homedir();
++    if (home) {
++      const homeCandidates: Array<{ sub?: string; label: string }> = [
++        { label: `Домашняя папка (${path.basename(home) || home})` },
++        { sub: 'Videos', label: 'Видео (Videos)' },
++        { sub: 'Downloads', label: 'Загрузки (Downloads)' },
++        { sub: 'Movies', label: 'Фильмы (Movies)' },
++        { sub: 'Desktop', label: 'Рабочий стол (Desktop)' },
++      ];
++      for (const item of homeCandidates) {
++        const candidate = item.sub ? path.join(home, item.sub) : home;
++        try {
++          const st = await fs.promises.stat(candidate);
++          if (st.isDirectory()) {
++            pushDir(candidate, item.label);
++          }
++        } catch {
++          // Optional folder not present
++        }
++      }
++    }
++
++    if (process.platform === 'win32') {
++      const letters = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
++      await Promise.all(
++        letters.map(async (letter) => {
++          const drive = `${letter}:\\`;
++          try {
++            const st = await fs.promises.stat(drive);
++            if (st.isDirectory()) {
++              pushDir(drive, `Диск ${letter}:`);
++            }
++          } catch {
++            // Drive absent or offline
++          }
++        }),
++      );
++    } else {
++      pushDir('/', 'Корень диска (/)');
++    }
++
++    return out;
++  }
++
++  public async listFiles(reqPath: string, sortBy = 'name'): Promise<FileEntryDTO[]> {
++    const trimmed = String(reqPath || '').trim();
++    if (!trimmed) {
++      return this.listQuickLocations();
++    }
++    const resolved = this.normalizeBrowsePath(trimmed);
+     if (!this.isPathAllowed(resolved)) {
+       throw errBadRequest('путь находится вне разрешённых папок (files.roots)');
+     }
+ 
++    let targetStat: fs.Stats;
++    try {
++      targetStat = await fs.promises.stat(resolved);
++    } catch (err) {
++      const code = (err as NodeJS.ErrnoException).code;
++      if (code === 'ENOENT' || code === 'ENOTDIR') {
++        throw errNotFound('каталог');
++      }
++      throw errBadRequest(`не удалось открыть каталог: ${(err as Error).message}`);
++    }
++    if (!targetStat.isDirectory()) {
++      throw errBadRequest('указанный путь является файлом, а не папкой');
++    }
++
+     let dirents: fs.Dirent[];
+     try {
+       dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
+@@ -231,12 +349,13 @@ export class MediaStore {
+       } catch {
+         continue;
+       }
++      const mtime = safeIsoDate(stat.mtime);
+       if (stat.isDirectory()) {
+         entries.push({
+           type: 'dir',
+           name: d.name,
+           path: fullPath,
+-          mtime: stat.mtime.toISOString(),
++          ...(mtime ? { mtime } : {}),
+           media: false,
+         });
+       } else if (stat.isFile()) {
+@@ -248,7 +367,7 @@ export class MediaStore {
+           path: fullPath,
+           ...(existingId ? { id: existingId } : {}),
+           size: stat.size,
+-          mtime: stat.mtime.toISOString(),
++          ...(mtime ? { mtime } : {}),
+           media: isMedia,
+         });
+       }
+@@ -353,6 +472,37 @@ export class MediaStore {
+       await walk(path.resolve(root), 0);
+     }
+ 
++    const fullConfigScan = requestedRoots.length === 0;
++    const scannedRealRoots = roots.map((r) => {
++      const abs = path.resolve(r);
++      try {
++        return fs.realpathSync(abs);
++      } catch {
++        return abs;
++      }
++    });
++    const discoveredSet = new Set(discoveredFiles.map((f) => path.resolve(f.filePath)));
++    for (const [sid, src] of Array.from(this.mediaSources.entries())) {
++      if (src.type !== 'file') {
++        continue;
++      }
++      const resolvedSrc = path.resolve(src.path);
++      const inScannedRoot = scannedRealRoots.some((sr) => isWithinRoot(resolvedSrc, sr));
++      const outsideConfigured = fullConfigScan && !this.isPathAllowed(resolvedSrc);
++      if ((inScannedRoot && !discoveredSet.has(resolvedSrc)) || outsideConfigured) {
++        this.mediaSources.delete(sid);
++        if (this.sourceIdByPath.get(resolvedSrc) === sid) {
++          this.sourceIdByPath.delete(resolvedSrc);
++        }
++        const usedElsewhere =
++          Array.from(this.mediaSources.values()).some((s) => s.mediaItemId === src.mediaItemId) ||
++          this.playbackHistory.some((h) => h.mediaItemId === src.mediaItemId);
++        if (!usedElsewhere) {
++          this.mediaItems.delete(src.mediaItemId);
++        }
++      }
++    }
++
+     const total = Math.max(1, discoveredFiles.length);
+     let indexed = 0;
+     for (let i = 0; i < discoveredFiles.length; i += 1) {
+@@ -452,6 +602,38 @@ export class MediaStore {
+     };
+   }
+ 
++  public getDownloadableFile(rawPath: string): {
++    filePath: string;
++    fileName: string;
++    size: number;
++    mimeType: string;
++  } {
++    const resolved = this.normalizeBrowsePath(rawPath);
++    if (!this.isPathAllowed(resolved)) {
++      throw errBadRequest('файл находится вне разрешённых папок (files.roots)');
++    }
++    let stat: fs.Stats;
++    try {
++      stat = fs.statSync(resolved);
++    } catch (err) {
++      const code = (err as NodeJS.ErrnoException).code;
++      if (code === 'ENOENT' || code === 'ENOTDIR') {
++        throw errNotFound(`файл ${path.basename(resolved)}`);
++      }
++      throw errBadRequest(`не удалось открыть файл: ${(err as Error).message}`);
++    }
++    if (!stat.isFile()) {
++      throw errBadRequest('указанный путь не является файлом');
++    }
++    const ext = path.extname(resolved).toLowerCase();
++    return {
++      filePath: resolved,
++      fileName: path.basename(resolved) || 'file',
++      size: stat.size,
++      mimeType: VIDEO_MIME[ext] || 'application/octet-stream',
++    };
++  }
++
+   // ---- Torrents ----
+ 
+   public listTorrents(): TorrentInfo[] {
+@@ -525,7 +707,7 @@ export class MediaStore {
+   // ---- Playback & Library ----
+ 
+   public startPlay(
+-    source: { type: string; id?: string; hash?: string; fileId?: number },
++    source: { type: string; id?: string; path?: string; hash?: string; fileId?: number },
+     opts: {
+       host: string;
+       authQuery: string;
+@@ -548,12 +730,46 @@ export class MediaStore {
+ 
+     if (source.type === 'file') {
+       const id = (source.id || '').trim();
+-      if (!id) {
+-        throw errBadRequest('нужно source.id для файла');
+-      }
+-      const src = this.mediaSources.get(id);
+-      if (!src || src.type !== 'file') {
+-        throw errNotFound(`источник ${id}`);
++      const rawPath = (source.path || '').trim();
++      let src: MediaSource | undefined;
++      if (id) {
++        src = this.mediaSources.get(id);
++        if (!src && rawPath) {
++          const resolved = this.normalizeBrowsePath(rawPath);
++          if (!this.isPathAllowed(resolved)) {
++            throw errBadRequest('файл вне разрешённых папок (files.roots)');
++          }
++          let stat: fs.Stats;
++          try {
++            stat = fs.statSync(resolved);
++          } catch {
++            throw errNotFound(`файл ${path.basename(resolved)}`);
++          }
++          if (!stat.isFile()) {
++            throw errBadRequest('указанный путь не является файлом');
++          }
++          src = this.registerFileSource(resolved, stat.size);
++        }
++        if (!src || src.type !== 'file') {
++          throw errNotFound(`источник ${id}`);
++        }
++      } else if (rawPath) {
++        const resolved = this.normalizeBrowsePath(rawPath);
++        if (!this.isPathAllowed(resolved)) {
++          throw errBadRequest('файл вне разрешённых папок (files.roots)');
++        }
++        let stat: fs.Stats;
++        try {
++          stat = fs.statSync(resolved);
++        } catch {
++          throw errNotFound(`файл ${path.basename(resolved)}`);
++        }
++        if (!stat.isFile()) {
++          throw errBadRequest('указанный путь не является файлом');
++        }
++        src = this.registerFileSource(resolved, stat.size);
++      } else {
++        throw errBadRequest('нужно source.id или source.path для файла');
+       }
+       if (!this.isPathAllowed(src.path)) {
+         throw errBadRequest('файл вне разрешённых папок (files.roots)');
+@@ -648,14 +864,17 @@ export class MediaStore {
+     if (!sess) {
+       throw errNotFound(`сессия ${sessionId}`);
+     }
+-    if (payload.positionSec !== undefined && Number(payload.positionSec) > 0) {
+-      sess.positionSec = Number(payload.positionSec);
++    const pos = Number(payload.positionSec);
++    if (payload.positionSec !== undefined && Number.isFinite(pos) && pos > 0) {
++      sess.positionSec = pos;
+     }
+     if (payload.bufferedSec !== undefined) {
+-      sess.bufferedSec = Math.max(0, Number(payload.bufferedSec) || 0);
++      const buf = Number(payload.bufferedSec);
++      sess.bufferedSec = Number.isFinite(buf) ? Math.max(0, buf) : 0;
+     }
+     if (payload.droppedFrames !== undefined) {
+-      sess.droppedFrames = Math.max(0, Math.round(Number(payload.droppedFrames) || 0));
++      const df = Number(payload.droppedFrames);
++      sess.droppedFrames = Number.isFinite(df) ? Math.max(0, Math.round(df)) : 0;
+     }
+     if (payload.state) {
+       sess.state = String(payload.state);
+@@ -672,13 +891,15 @@ export class MediaStore {
+       if (!item.session) {
+         continue;
+       }
++      const pos = Number(item.positionSec);
++      const dur = item.durationSec !== undefined ? Number(item.durationSec) : NaN;
+       const active = this.activeSessions.get(item.session);
+       if (active) {
+-        if (item.positionSec > 0) {
+-          active.positionSec = item.positionSec;
++        if (Number.isFinite(pos) && pos > 0) {
++          active.positionSec = pos;
+         }
+-        if (item.durationSec && item.durationSec > 0) {
+-          active.durationSec = item.durationSec;
++        if (Number.isFinite(dur) && dur > 0) {
++          active.durationSec = dur;
+         }
+         if (item.state) {
+           active.state = item.state;
+@@ -689,11 +910,11 @@ export class MediaStore {
+       }
+       const hist = this.playbackHistory.find((h) => h.session === item.session);
+       if (hist) {
+-        if (item.positionSec > 0) {
+-          hist.positionSec = item.positionSec;
++        if (Number.isFinite(pos) && pos > 0) {
++          hist.positionSec = pos;
+         }
+-        if (item.durationSec && item.durationSec > 0) {
+-          hist.durationSec = item.durationSec;
++        if (Number.isFinite(dur) && dur > 0) {
++          hist.durationSec = dur;
+         }
+         if (item.state) {
+           hist.state = item.state;
+@@ -706,9 +927,10 @@ export class MediaStore {
+ 
+   public stopPlay(sessionId: string, positionSec?: number): void {
+     const sess = this.activeSessions.get(sessionId);
++    const pos = Number(positionSec);
+     if (sess) {
+-      if (positionSec !== undefined && Number(positionSec) > 0) {
+-        sess.positionSec = Number(positionSec);
++      if (positionSec !== undefined && Number.isFinite(pos) && pos > 0) {
++        sess.positionSec = pos;
+       }
+       sess.state = 'stopped';
+       sess.endedAt = new Date().toISOString();
+@@ -717,8 +939,8 @@ export class MediaStore {
+     } else {
+       const hist = this.playbackHistory.find((h) => h.session === sessionId);
+       if (hist) {
+-        if (positionSec !== undefined && Number(positionSec) > 0) {
+-          hist.positionSec = Number(positionSec);
++        if (positionSec !== undefined && Number.isFinite(pos) && pos > 0) {
++          hist.positionSec = pos;
+         }
+         hist.state = 'stopped';
+         if (!hist.endedAt) {
+@@ -891,12 +1113,15 @@ export class MediaStore {
+       sections.push({ id: 'files', title: 'Файлы на ПК', items: fileSources });
+     }
+ 
++    const { restrictToRoots } = this.cfg.snapshot().files;
+     const hints: string[] = [];
+     const sourcesCount = this.countFileSources();
+-    if (roots.length === 0) {
++    if (roots.length === 0 && restrictToRoots) {
+       hints.push('не заданы папки с фильмами: веб-морда → «Файлы» → папки (files.roots)');
+-    } else if (sourcesCount === 0) {
++    } else if (roots.length > 0 && sourcesCount === 0) {
+       hints.push('папки заданы, но каталог пуст: нажмите «Пересканировать» в веб-морде');
++    } else if (sourcesCount === 0) {
++      hints.push('откройте «Файлы» — можно просматривать и запускать видео из любой папки');
+     }
+ 
+     return {
+@@ -925,6 +1150,13 @@ export class MediaStore {
+     }
+ 
+     const nowMs = Date.now();
++    if (this.clientLogRates.size > 64) {
++      for (const [host, entry] of this.clientLogRates.entries()) {
++        if (nowMs - entry.windowStart >= 60_000) {
++          this.clientLogRates.delete(host);
++        }
++      }
++    }
+     const rate = this.clientLogRates.get(clientHost);
+     if (!rate || nowMs - rate.windowStart >= 60_000) {
+       this.clientLogRates.set(clientHost, { windowStart: nowMs, count: 1 });
+@@ -987,6 +1219,14 @@ function sanitizeDetail(detail: string): string {
+   return cleaned;
+ }
+ 
++function safeIsoDate(d: Date | undefined): string | undefined {
++  if (!d) {
++    return undefined;
++  }
++  const ts = d.getTime();
++  return Number.isFinite(ts) ? d.toISOString() : undefined;
++}
++
+ function formatClock(sec: number): string {
+   const total = Math.max(0, Math.floor(sec));
+   const h = Math.floor(total / 3600);
+diff --git a/src/tvlink.ts b/src/tvlink.ts
+index af98753..179e930 100644
+--- a/src/tvlink.ts
++++ b/src/tvlink.ts
+@@ -117,6 +117,33 @@ export function validateTVStatePayload(body: unknown): TVState {
+   };
+ 
+   if (play) {
++    const subsTracks = Array.isArray(play.subsTracks)
++      ? play.subsTracks.slice(0, 64).map((t, i) => {
++          const item = isObj(t) ? t : {};
++          const title = item.title !== undefined ? str(item.title).slice(0, 120) : undefined;
++          return {
++            idx: item.idx !== undefined ? Math.round(num(item.idx)) : i,
++            lang: str(item.lang).slice(0, 32),
++            ...(title !== undefined ? { title } : {}),
++          };
++        })
++      : undefined;
++
++    const audioTracks = Array.isArray(play.audioTracks)
++      ? play.audioTracks.slice(0, 64).map((t, i) => {
++          const item = isObj(t) ? t : {};
++          return {
++            idx: item.idx !== undefined ? Math.round(num(item.idx)) : i,
++            ...(item.lang !== undefined ? { lang: str(item.lang).slice(0, 32) } : {}),
++            ...(item.codec !== undefined ? { codec: str(item.codec).slice(0, 32) } : {}),
++            ...(item.channels !== undefined
++              ? { channels: Math.max(0, Math.round(num(item.channels))) }
++              : {}),
++            ...(item.chosen !== undefined ? { chosen: Boolean(item.chosen) } : {}),
++          };
++        })
++      : undefined;
++
+     state.play = {
+       active: Boolean(play.active),
+       ...(play.session !== undefined ? { session: str(play.session) } : {}),
+@@ -128,8 +155,8 @@ export function validateTVStatePayload(body: unknown): TVState {
+       ...(play.mode !== undefined ? { mode: str(play.mode) } : {}),
+       ...(play.audio !== undefined ? { audio: str(play.audio) } : {}),
+       ...(play.subs !== undefined ? { subs: str(play.subs) } : {}),
+-      ...(Array.isArray(play.subsTracks) ? { subsTracks: play.subsTracks } : {}),
+-      ...(Array.isArray(play.audioTracks) ? { audioTracks: play.audioTracks } : {}),
++      ...(subsTracks !== undefined ? { subsTracks } : {}),
++      ...(audioTracks !== undefined ? { audioTracks } : {}),
+       bufferedSec: Math.round(num(play.bufferedSec)),
+     };
+   }
+@@ -150,6 +177,7 @@ export class TVLinkHub {
+   private lastStateMs = 0;
+   private lastStateISO = '';
+   private waiters = new Set<() => void>();
++  private closeWaiters = new Set<() => void>();
+ 
+   constructor(lg?: Logger, ttlSec = 300, maxQueue = 200) {
+     this.lg = lg;
+@@ -167,6 +195,15 @@ export class TVLinkHub {
+     return this.seq;
+   }
+ 
++  public closeAll(): void {
++    const callbacks = Array.from(this.closeWaiters);
++    this.closeWaiters.clear();
++    this.waiters.clear();
++    for (const close of callbacks) {
++      close();
++    }
++  }
++
+   public pushKey(key: string, holdMs = 0): TVCommand {
+     if (!APP_KEYS.has(key)) {
+       throw errBadRequest(
+@@ -261,6 +298,7 @@ export class TVLinkHub {
+         settled = true;
+         clearTimeout(timer);
+         this.waiters.delete(onChange);
++        this.closeWaiters.delete(onAbort);
+         signal?.removeEventListener('abort', onAbort);
+       };
+ 
+@@ -283,6 +321,7 @@ export class TVLinkHub {
+       }, waitMs);
+ 
+       this.waiters.add(onChange);
++      this.closeWaiters.add(onAbort);
+       signal?.addEventListener('abort', onAbort, { once: true });
+     });
+   }
+diff --git a/tests/server.test.ts b/tests/server.test.ts
+index 72d7686..b8f9b60 100644
+--- a/tests/server.test.ts
++++ b/tests/server.test.ts
+@@ -85,6 +85,8 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(health.status, 200);
+     assert.equal(health.body.orc, 'ok');
+     assert.equal(health.body.torrserver, 'ok');
++    assert.equal(health.body.core, 'disabled');
++    assert.equal(health.body.dns, 'disabled');
+     assert.ok(health.body.net.link_mbps > 0);
+ 
+     const schema = await reqJson(`${srv.baseUrl}/api/v1/meta/schema`);
+@@ -111,28 +113,100 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(badBudget.status, 400);
+     assert.equal(badBudget.body.error.code, 'BAD_REQUEST');
+ 
+-    const badEmptyRoots = await reqJson(`${srv.baseUrl}/api/v1/config`, {
++    const initCfg = await reqJson(`${srv.baseUrl}/api/v1/config`);
++    assert.equal(initCfg.status, 200);
++    assert.equal(initCfg.body.files.restrictToRoots, false);
++
++    // Empty roots is allowed when restrictToRoots is false
++    const emptyRootsUnrestricted = await reqJson(`${srv.baseUrl}/api/v1/config`, {
+       method: 'PUT',
+       headers: { 'Content-Type': 'application/json' },
+       body: JSON.stringify({ files: { roots: [] } }),
+     });
+-    assert.equal(badEmptyRoots.status, 400);
++    assert.equal(emptyRootsUnrestricted.status, 200);
++    assert.deepEqual(emptyRootsUnrestricted.body.files.roots, []);
+ 
++    // Enabling strict mode with empty roots must be rejected
++    const badStrictEmpty = await reqJson(`${srv.baseUrl}/api/v1/config`, {
++      method: 'PUT',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ files: { restrictToRoots: true, roots: [] } }),
++    });
++    assert.equal(badStrictEmpty.status, 400);
++
++    // Restore mediaRoot for subsequent tests
+     const okUpdate = await reqJson(`${srv.baseUrl}/api/v1/config`, {
+       method: 'PUT',
+       headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify({ playback: { linkBudgetPercent: 70 } }),
++      body: JSON.stringify({ files: { roots: [mediaRoot], restrictToRoots: false }, playback: { linkBudgetPercent: 70 } }),
+     });
+     assert.equal(okUpdate.status, 200);
+     assert.equal(okUpdate.body.playback.linkBudgetPercent, 70);
+   });
+ 
+-  it('scans allowed media roots, blocks traversal, and streams file with Range support', async () => {
+-    const traversal = await reqJson(
++  it('browses any folder, downloads/plays unscanned files directly, and streams with Range support', async () => {
++    // Quick locations (root listing)
++    const quickRes = await reqJson(`${srv.baseUrl}/api/v1/files`);
++    assert.equal(quickRes.status, 200);
++    assert.equal(quickRes.body.restrictToRoots, false);
++    assert.ok(quickRes.body.entries.some((e: any) => e.path === path.resolve(mediaRoot)));
++
++    // Browsing outside mediaRoot works freely by default
++    const outsideBrowse = await reqJson(
+       `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(outsideDir)}`,
+     );
+-    assert.equal(traversal.status, 400);
+-    assert.equal(traversal.body.error.code, 'BAD_REQUEST');
++    assert.equal(outsideBrowse.status, 200);
++    assert.equal(outsideBrowse.body.parent, path.dirname(path.resolve(outsideDir)));
++    const outsideFile = outsideBrowse.body.entries.find((e: any) => e.name === 'private.mkv');
++    assert.ok(outsideFile);
++    assert.equal(outsideFile.media, true);
++
++    // Passing a file path instead of directory to /files returns clean 400 BAD_REQUEST (never 500)
++    const fileAsDir = await reqJson(
++      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
++    );
++    assert.equal(fileAsDir.status, 400);
++    assert.equal(fileAsDir.body.error.code, 'BAD_REQUEST');
++
++    // Direct download (GET, HEAD, Range 206) works from any folder
++    const dlPath = path.join(outsideDir, 'private.mkv');
++    const dlFull = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`);
++    assert.equal(dlFull.status, 200);
++    assert.match(dlFull.headers.get('content-disposition') || '', /^attachment;/);
++    assert.equal(await dlFull.text(), 'TOPSECRET');
++
++    const dlHead = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`, {
++      method: 'HEAD',
++    });
++    assert.equal(dlHead.status, 200);
++    assert.equal(dlHead.headers.get('content-length'), '9');
++
++    const dlRange = await fetch(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(dlPath)}`, {
++      headers: { Range: 'bytes=3-8' },
++    });
++    assert.equal(dlRange.status, 206);
++    assert.equal(dlRange.headers.get('content-range'), 'bytes 3-8/9');
++    assert.equal(await dlRange.text(), 'SECRET');
++
++    // Download endpoint rejects directory paths with 400
++    const dlDir = await reqJson(`${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(outsideDir)}`);
++    assert.equal(dlDir.status, 400);
++    assert.equal(dlDir.body.error.code, 'BAD_REQUEST');
++
++    // Play unscanned file directly by path without running library scan
++    const directPlayByPath = await reqJson(`${srv.baseUrl}/api/v1/play`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ source: { type: 'file', path: dlPath } }),
++    });
++    assert.equal(directPlayByPath.status, 200);
++    assert.equal(directPlayByPath.body.mode, 'direct');
++    assert.ok(directPlayByPath.body.stream.includes('/api/v1/file/'));
++    await fetch(`${srv.baseUrl}/api/v1/play/${directPlayByPath.body.session}/stop`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ positionSec: 0, reason: 'test' }),
++    });
+ 
+     const scan = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
+       method: 'POST',
+@@ -164,7 +238,7 @@ describe('orc Node.js/Express API & security', () => {
+ 
+     const home = await reqJson(`${srv.baseUrl}/api/v1/home`);
+     assert.equal(home.status, 200);
+-    assert.equal(home.body.status.sources, 1);
++    assert.equal(home.body.status.sources, 2);
+     assert.ok(home.body.sections.some((s: any) => s.id === 'files'));
+ 
+     // Start playback and test Range streaming
+@@ -183,6 +257,67 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(rangeRes.headers.get('content-range'), 'bytes 4-9/16');
+     assert.equal(await rangeRes.text(), '456789');
+ 
++    // HEAD request for media file (used by player preflight / seek probes)
++    const headRes = await fetch(`${srv.baseUrl}/api/v1/file/${mediaFile.id}`, {
++      method: 'HEAD',
++      headers: { Range: 'bytes=0-3' },
++    });
++    assert.equal(headRes.status, 206);
++    assert.equal(headRes.headers.get('content-range'), 'bytes 0-3/16');
++    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
++    assert.equal(await headRes.text(), '');
++
++    // 0-byte media file Range must return 416 rather than invalid Content-Range
++    const emptyFilePath = path.join(mediaRoot, 'Empty.2025.mp4');
++    fs.writeFileSync(emptyFilePath, '');
++    const rescan1 = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ roots: [mediaRoot], mode: 'full' }),
++    });
++    const rescan2 = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ roots: [mediaRoot], mode: 'full' }),
++    });
++    assert.equal(rescan1.status, 202);
++    assert.equal(rescan2.status, 202);
++    assert.equal(rescan2.body.jobId, rescan1.body.jobId);
++
++    for (let i = 0; i < 20; i += 1) {
++      const jr = await reqJson(`${srv.baseUrl}/api/v1/jobs/${rescan1.body.jobId}`);
++      if (jr.body.state === 'done' || jr.body.state === 'failed') break;
++      await new Promise((r) => setTimeout(r, 25));
++    }
++    const filesRes2 = await reqJson(
++      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(path.join(mediaRoot, '.'))}&sort=name`,
++    );
++    assert.equal(filesRes2.body.path, path.resolve(mediaRoot));
++    const emptyFile = filesRes2.body.entries.find((e: any) => e.name === 'Empty.2025.mp4');
++    assert.ok(emptyFile && emptyFile.id);
++    const emptyRangeRes = await fetch(`${srv.baseUrl}/api/v1/file/${emptyFile.id}`, {
++      headers: { Range: 'bytes=0-1' },
++    });
++    assert.equal(emptyRangeRes.status, 416);
++
++    // Delete file and rescan -> stale catalog entry must be pruned
++    fs.unlinkSync(emptyFilePath);
++    const rescanPrune = await reqJson(`${srv.baseUrl}/api/v1/library/scan`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ roots: [mediaRoot], mode: 'incremental' }),
++    });
++    assert.equal(rescanPrune.status, 202);
++    for (let i = 0; i < 20; i += 1) {
++      const jr = await reqJson(`${srv.baseUrl}/api/v1/jobs/${rescanPrune.body.jobId}`);
++      if (jr.body.state === 'done' || jr.body.state === 'failed') break;
++      await new Promise((r) => setTimeout(r, 25));
++    }
++    const homeAfterPrune = await reqJson(`${srv.baseUrl}/api/v1/home`);
++    assert.equal(homeAfterPrune.body.status.sources, 2);
++    const deletedStream = await fetch(`${srv.baseUrl}/api/v1/file/${emptyFile.id}`);
++    assert.equal(deletedStream.status, 404);
++
+     // Progress + continue + stop + history
+     const prog = await reqJson(`${srv.baseUrl}/api/v1/progress`, {
+       method: 'POST',
+@@ -238,6 +373,16 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(created.status, 201);
+     assert.equal(created.body.title, 'Big Buck Bunny');
+ 
++    const badPreload = await reqJson(
++      `${srv.baseUrl}/api/v1/torrents/${created.body.hash}/preload`,
++      {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({ fileId: -5 }),
++      },
++    );
++    assert.equal(badPreload.status, 400);
++
+     const preload = await reqJson(
+       `${srv.baseUrl}/api/v1/torrents/${created.body.hash}/preload`,
+       {
+@@ -262,12 +407,27 @@ describe('orc Node.js/Express API & security', () => {
+     });
+     assert.equal(badState.status, 400);
+ 
++    const manyTracks = Array.from({ length: 80 }, (_, idx) => ({
++      idx,
++      lang: idx === 0 ? 'ru' : 'en',
++      title: `Track ${idx}`,
++      extra: 'drop-me',
++    }));
+     const postState = await reqJson(`${srv.baseUrl}/api/v1/tv/state`, {
+       method: 'POST',
+       headers: { 'Content-Type': 'application/json' },
+       body: JSON.stringify({
+         app: { version: '1.0', screen: 'home' },
+         ui: { focusLabel: 'Dune', listIndex: 0, listTotal: 1, menu: 'hidden' },
++        play: {
++          active: true,
++          state: 'playing',
++          positionSec: 10,
++          durationSec: 100,
++          subsTracks: manyTracks,
++          audioTracks: manyTracks.map((t) => ({ idx: t.idx, lang: t.lang, channels: -2, chosen: t.idx === 0 })),
++          bufferedSec: 5,
++        },
+         net: { rttMs: 12, orcReachable: true },
+         accepting: true,
+       }),
+@@ -279,6 +439,10 @@ describe('orc Node.js/Express API & security', () => {
+     assert.equal(getState.body.has, true);
+     assert.equal(getState.body.stale, false);
+     assert.equal(getState.body.state.app.screen, 'home');
++    assert.equal(getState.body.state.play.subsTracks.length, 64);
++    assert.equal(getState.body.state.play.audioTracks.length, 64);
++    assert.equal((getState.body.state.play.subsTracks[0] as any).extra, undefined);
++    assert.equal(getState.body.state.play.audioTracks[0].channels, 0);
+ 
+     const pollPromise = reqJson(`${srv.baseUrl}/api/v1/tv/commands?since=0`);
+     await new Promise((r) => setTimeout(r, 30));
+@@ -296,6 +460,41 @@ describe('orc Node.js/Express API & security', () => {
+     assert.ok(poll.body.epoch);
+   });
+ 
++  it('excludes /tv missing assets from web fallback, disables cache on tv version.json, normalizes config extensions, and wakes long-polls on closeAll()', async () => {
++    const missingTv = await fetch(`${srv.baseUrl}/tv/does-not-exist.js`);
++    assert.equal(missingTv.status, 404);
++    assert.equal(missingTv.headers.get('cache-control'), 'no-store');
++    const missingBody = await missingTv.text();
++    assert.doesNotMatch(missingBody, /AI-терминал|orc\.config\.json/);
++
++    const tvVer = await fetch(`${srv.baseUrl}/tv/version.json`);
++    assert.equal(tvVer.status, 200);
++    assert.equal(tvVer.headers.get('cache-control'), 'no-store');
++
++    const badExtEmpty = await reqJson(`${srv.baseUrl}/api/v1/config`, {
++      method: 'PUT',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ files: { extensions: [' . ', ''] } }),
++    });
++    assert.equal(badExtEmpty.status, 400);
++    assert.equal(badExtEmpty.body.error.code, 'BAD_REQUEST');
++
++    const dedupExt = await reqJson(`${srv.baseUrl}/api/v1/config`, {
++      method: 'PUT',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ files: { extensions: ['mkv', '.MKV', ' .mp4 '] } }),
++    });
++    assert.equal(dedupExt.status, 200);
++    assert.deepEqual(dedupExt.body.files.extensions, ['.mkv', '.mp4']);
++
++    const pollPromise = reqJson(`${srv.baseUrl}/api/v1/tv/commands?since=999`);
++    await new Promise((r) => setTimeout(r, 25));
++    srv.deps.link.closeAll();
++    const closedPoll = await pollPromise;
++    assert.equal(closedPoll.status, 200);
++    assert.deepEqual(closedPoll.body.commands, []);
++  });
++
+   it('redacts secrets in client logs, enforces auth after token rotation, and returns 501 for stubs', async () => {
+     const clog = await reqJson(`${srv.baseUrl}/api/v1/client-log`, {
+       method: 'POST',
+@@ -347,5 +546,139 @@ describe('orc Node.js/Express API & security', () => {
+       headers: { Authorization: `Bearer ${tok}` },
+     });
+     assert.equal(authCfg.status, 200);
++
++    // Query token (?token=...) works on media streaming GET & HEAD endpoints
++    const filesAuthed = await reqJson(
++      `${srv.baseUrl}/api/v1/files?path=${encodeURIComponent(mediaRoot)}&sort=name`,
++      { headers: { Authorization: `Bearer ${tok}` } },
++    );
++    const targetMedia = filesAuthed.body.entries.find(
++      (e: any) => e.name === 'Dune.Part.Two.2024.mp4',
++    );
++    assert.ok(targetMedia && targetMedia.id);
++
++    const mediaQueryGet = await fetch(
++      `${srv.baseUrl}/api/v1/file/${targetMedia.id}?token=${encodeURIComponent(tok)}`,
++    );
++    assert.equal(mediaQueryGet.status, 200);
++    assert.equal(await mediaQueryGet.text(), '0123456789ABCDEF');
++
++    const mediaQueryHead = await fetch(
++      `${srv.baseUrl}/api/v1/file/${targetMedia.id}?token=${encodeURIComponent(tok)}`,
++      { method: 'HEAD' },
++    );
++    assert.equal(mediaQueryHead.status, 200);
++    assert.equal(mediaQueryHead.headers.get('content-length'), '16');
++
++    const dlQueryGet = await fetch(
++      `${srv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(path.join(mediaRoot, 'Dune.Part.Two.2024.mp4'))}&token=${encodeURIComponent(tok)}`,
++    );
++    assert.equal(dlQueryGet.status, 200);
++    assert.equal(await dlQueryGet.text(), '0123456789ABCDEF');
++  });
++
++  it('enforces strict root isolation when ORC_RESTRICT_FILES_TO_ROOTS=true', async () => {
++    const strictSrv = await startTestServer({
++      ORC_AUTH_DISABLED: 'true',
++      ORC_FILES_ROOTS: mediaRoot,
++      ORC_RESTRICT_FILES_TO_ROOTS: 'true',
++    });
++    try {
++      const badBrowse = await reqJson(
++        `${strictSrv.baseUrl}/api/v1/files?path=${encodeURIComponent(outsideDir)}`,
++      );
++      assert.equal(badBrowse.status, 400);
++      assert.equal(badBrowse.body.error.code, 'BAD_REQUEST');
++
++      const badDownload = await reqJson(
++        `${strictSrv.baseUrl}/api/v1/files/download?path=${encodeURIComponent(path.join(outsideDir, 'private.mkv'))}`,
++      );
++      assert.equal(badDownload.status, 400);
++      assert.equal(badDownload.body.error.code, 'BAD_REQUEST');
++
++      const badPlay = await reqJson(`${strictSrv.baseUrl}/api/v1/play`, {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({
++          source: { type: 'file', path: path.join(outsideDir, 'private.mkv') },
++        }),
++      });
++      assert.equal(badPlay.status, 400);
++      assert.equal(badPlay.body.error.code, 'BAD_REQUEST');
++    } finally {
++      await strictSrv.close();
++    }
++  });
++
++  it('persists config updates and rotated token across restarts and rate-limits client logs', async () => {
++    const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orc-persist-'));
++    const configPath = path.join(persistDir, 'orc.config.json');
++    const customRoot = path.join(persistDir, 'media');
++    fs.mkdirSync(customRoot, { recursive: true });
++
++    let srv1 = await startTestServer({
++      ORC_AUTH_DISABLED: 'true',
++      ORC_CONFIG_PATH: configPath,
++      ORC_FILES_ROOTS: mediaRoot,
++    });
++    try {
++      const putRes = await reqJson(`${srv1.baseUrl}/api/v1/config`, {
++        method: 'PUT',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({
++          files: { roots: [customRoot] },
++          playback: { linkBudgetPercent: 65 },
++        }),
++      });
++      assert.equal(putRes.status, 200);
++
++      const rotRes = await reqJson(`${srv1.baseUrl}/api/v1/auth/token/rotate`, {
++        method: 'POST',
++      });
++      assert.equal(rotRes.status, 200);
++      const persistedToken = rotRes.body.token;
++      assert.ok(persistedToken);
++
++      // Rate-limit client logs to 30/min per IP (31st returns stored: false)
++      for (let i = 0; i < 30; i += 1) {
++        const okLog = await reqJson(`${srv1.baseUrl}/api/v1/client-log`, {
++          method: 'POST',
++          headers: { 'Content-Type': 'application/json' },
++          body: JSON.stringify({ stage: 'boot', message: `m${i}` }),
++        });
++        assert.equal(okLog.body.stored, true);
++      }
++      const limitedLog = await reqJson(`${srv1.baseUrl}/api/v1/client-log`, {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({ stage: 'boot', message: 'overflow' }),
++      });
++      assert.equal(limitedLog.status, 202);
++      assert.equal(limitedLog.body.stored, false);
++
++      await srv1.close();
++
++      // Start fresh instance pointing to the same ORC_CONFIG_PATH
++      const srv2 = await startTestServer({
++        ORC_AUTH_DISABLED: 'true',
++        ORC_CONFIG_PATH: configPath,
++      });
++      try {
++        // Token rotation persisted -> unauthenticated config access is rejected
++        const unauth = await reqJson(`${srv2.baseUrl}/api/v1/config`);
++        assert.equal(unauth.status, 401);
++
++        const authed = await reqJson(`${srv2.baseUrl}/api/v1/config`, {
++          headers: { Authorization: `Bearer ${persistedToken}` },
++        });
++        assert.equal(authed.status, 200);
++        assert.deepEqual(authed.body.files.roots, [customRoot]);
++        assert.equal(authed.body.playback.linkBudgetPercent, 65);
++      } finally {
++        await srv2.close();
++      }
++    } finally {
++      fs.rmSync(persistDir, { recursive: true, force: true });
++    }
+   });
+ });
+diff --git a/web/app.js b/web/app.js
+index b2feb57..344f449 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -7,8 +7,15 @@
+   var state = {
+     token: '',
+     ports: {},
++    roots: [],
++    currentPath: '',
++    parentPath: null,
++    restrictToRoots: false,
++    torrserverDown: false,
++    torrentPollTick: 0,
+     torrents: [],
+     torrentError: '',
++    torrentErrorCode: '',
+     inFlight: { health: false, torrents: false, clientLog: false }
+   };
+ 
+@@ -242,9 +249,18 @@
+       });
+     }).then(function (h) {
+       if (!h || typeof h !== 'object') { throw new Error('Некорректный ответ /health'); }
++      var torrDown = h.torrserver === 'down';
++      var criticalDown = h.orc !== 'ok' || h.core === 'down' || h.dns === 'down';
++      var warn = !criticalDown && (
++        torrDown ||
++        h.torrserver === 'degraded' || h.torrserver === 'unknown' ||
++        h.core === 'degraded' || h.core === 'unknown' ||
++        h.dns === 'degraded' || h.dns === 'unknown'
++      );
++      state.torrserverDown = torrDown;
+       var rows = [
+         ['Служба orc', pill(h.orc)],
+-        ['TorrServer', pill(h.torrserver)],
++        ['TorrServer', pill(h.torrserver) + (torrDown ? ' <span class="muted">(не запущен — локальные файлы работают)</span>' : '')],
+         ['Ядро', pill(h.core)],
+         ['DNS', pill(h.dns)],
+         ['Версия', '<span class="mono">' + escapeHtml(h.version || '—') + '</span>'],
+@@ -260,16 +276,14 @@
+       if (tbody) { tbody.innerHTML = html; }
+       var age = $('health-age');
+       if (age) { age.textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU'); }
+-      var worst = [h.orc, h.torrserver, h.core, h.dns];
+-      if (worst.indexOf('down') >= 0) setStatus('есть проблемы', 'bad');
+-      else if (worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0) setStatus('работает частично', 'warn');
++      if (criticalDown) setStatus('есть проблемы', 'bad');
++      else if (torrDown) setStatus('файлы работают (без торрентов)', 'warn');
++      else if (warn) setStatus('работает частично', 'warn');
+       else setStatus('работает', 'ok');
+ 
+       /* Терминальная строка: те же данные, но одной строкой и всегда на виду. */
+-      var bad = worst.indexOf('down') >= 0;
+-      var warn = worst.indexOf('degraded') >= 0 || worst.indexOf('unknown') >= 0;
+-      setSys(bad ? 'offline' : (warn ? 'degraded' : 'online'),
+-             bad ? 'bad' : (warn ? 'warn' : 'ok'));
++      setSys(criticalDown ? 'offline' : (warn ? 'degraded' : 'online'),
++             criticalDown ? 'bad' : (warn ? 'warn' : 'ok'));
+       /* Задержка канала панель → orc: измеряем круг запроса /health. Поле
+          терминальной строки обязано быть живым (docs/14 P-37), иначе оно
+          навсегда остаётся прочерком и строке верить нельзя. */
+@@ -290,6 +304,19 @@
+     });
+   }
+ 
++  function revealAuthPrompt() {
++    var ap = $('auth-panel');
++    if (!ap) { return; }
++    var pEl = ap.querySelector('p');
++    var tokEl = $('token');
++    var saveEl = $('save-token');
++    if (pEl) {
++      pEl.innerHTML = '<span class="tv-warn">Нужен токен доступа</span> — введите токен из конфигурации (поле <code>auth.token</code>) и нажмите «Сохранить в браузере».';
++    }
++    if (tokEl) { tokEl.style.display = ''; }
++    if (saveEl) { saveEl.style.display = ''; }
++  }
++
+   function loadSchema() {
+     return api('/api/v1/meta/schema').then(function (s) {
+       if (!s) { return; }
+@@ -302,7 +329,7 @@
+         var tokEl = $('token');
+         var saveEl = $('save-token');
+         if (s.authDisabled) {
+-          if (pEl) pEl.innerHTML = '<strong style="color: var(--ok);">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
++          if (pEl) pEl.innerHTML = '<strong class="tv-ok">✓ Авторизация отключена (auth.disabled)</strong> — токен не требуется ни для веб-интерфейса, ни для ТВ.';
+           if (tokEl) tokEl.style.display = 'none';
+           if (saveEl) saveEl.style.display = 'none';
+         } else {
+@@ -329,7 +356,7 @@
+       var hash = escapeHtml(hashRaw);
+       var sendPayload = escapeHtml(JSON.stringify({ type: 'torrent', hash: hashRaw, fileId: 0 }));
+       return '<tr>' +
+-        '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hash.slice(0, 16)) + '…</span></td>' +
++        '<td>' + title + '<span class="cell-sub mono">' + escapeHtml(hashRaw.slice(0, 16)) + '…</span></td>' +
+         '<td>' + (t.inDb
+           ? '<span class="pill warn" title="TorrServer держит раздачу в базе, но не в памяти: скорости и сиды у неё нулевые, пока мотор её не поднимет">в базе</span>'
+           : escapeHtml(t.state || '')) + '</td>' +
+@@ -344,10 +371,13 @@
+     });
+     var tt = $('torrents-table');
+     var tbody = tt && tt.querySelector('tbody');
++    var torrOfflineMsg = state.torrentErrorCode === 'UPSTREAM_DOWN' || state.torrserverDown;
+     if (tbody) {
+       tbody.innerHTML = rows.join('') ||
+         '<tr><td colspan="9" class="muted">' + (state.torrents.length ? 'ничего не найдено по фильтру' :
+-          (state.torrentError ? 'ошибка загрузки раздач: ' + escapeHtml(state.torrentError) : 'раздач нет')) + '</td></tr>';
++          (torrOfflineMsg
++            ? 'TorrServer не запущен — торренты отключены (локальные файлы работают)'
++            : (state.torrentError ? 'ошибка загрузки раздач: ' + escapeHtml(state.torrentError) : 'раздач нет'))) + '</td></tr>';
+     }
+     var total = $('torrents-total');
+     if (total) {
+@@ -357,7 +387,8 @@
+         up += state.torrents[i].upBps || 0;
+       }
+       total.textContent = 'раздач: ' + state.torrents.length + ' · ↓ ' + mbps(down) + ' · ↑ ' + mbps(up) +
+-        (state.torrentError ? ' · ошибка обновления: ' + state.torrentError : '');
++        (torrOfflineMsg ? ' · TorrServer не запущен' :
++          (state.torrentError ? ' · ошибка обновления: ' + state.torrentError : ''));
+       txt('stat-torrents', String(state.torrents.length));
+       txt('stat-down', mbps(down));
+       buildTicker();
+@@ -432,52 +463,115 @@
+       /* docs/08 §4: ответ — массив раздач (итоговые скорости считаем на месте). */
+       state.torrents = data && data.length !== undefined ? data : ((data && data.torrents) || []);
+       state.torrentError = '';
++      state.torrentErrorCode = '';
+       renderTorrents();
+     }).catch(function (e) {
++      state.torrentErrorCode = e && e.code ? String(e.code) : '';
+       state.torrentError = (e && e.message ? e.message : 'неизвестная ошибка') +
+         (e && e.code ? ' (' + e.code + ')' : '');
+       /* Ошибка должна остаться видимой и после короткого тоста: при quiet-поллинге
+          каждые 3 с показываем её в секции раздач и не затираем последний снимок. */
+       renderTorrents();
+-      if (e && e.code === 'AUTH_FAILED') { setStatus('нужен токен', 'warn'); }
++      if (e && e.code === 'AUTH_FAILED') {
++        setStatus('нужен токен', 'warn');
++        revealAuthPrompt();
++      }
+       if (!quiet) { fail('не удалось получить раздачи', e); }
+     })['finally'](function () {
+       state.inFlight.torrents = false;
+     });
+   }
+ 
++  function normPath(p) {
++    var s = String(p || '').replace(/^\s+|\s+$/g, '');
++    if (!s) { return ''; }
++    if (/^[a-zA-Z]:[\\/]*$/.test(s)) { return s.slice(0, 2) + '\\'; }
++    if (s === '/') { return '/'; }
++    return s.replace(/[\\/]+$/, '');
++  }
++
++  function parentDir(curPath) {
++    var clean = normPath(curPath);
++    if (!clean || clean === '/' || /^[a-zA-Z]:\\$/.test(clean)) { return ''; }
++    var idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
++    if (idx < 0) { return ''; }
++    if (idx === 0 && clean.charAt(0) === '/') { return '/'; }
++    if (/^[a-zA-Z]:\\/.test(clean) && idx === 2) { return clean.slice(0, 3); }
++    return clean.slice(0, idx);
++  }
++
++  function fileDownloadUrl(filePath) {
++    var url = '/api/v1/files/download?path=' + encodeURIComponent(filePath || '');
++    var t = token();
++    if (t) { url += '&token=' + encodeURIComponent(t); }
++    return url;
++  }
++
+   function loadFiles(path) {
++    if ($('path') && typeof path === 'string') { $('path').value = path; }
+     var url = '/api/v1/files' + (path ? ('?path=' + encodeURIComponent(path)) : '');
+     return api(url).then(function (data) {
+       var entries = (data && data.entries) || [];
++      var curPath = (data && typeof data.path === 'string') ? data.path : (typeof path === 'string' ? path : '');
++      state.currentPath = curPath;
++      if (data && Array.isArray(data.roots)) { state.roots = data.roots.slice(); }
++      if (data && typeof data.restrictToRoots === 'boolean') { state.restrictToRoots = data.restrictToRoots; }
++      var parent = (data && data.parent !== undefined) ? data.parent : parentDir(curPath);
++      state.parentPath = parent;
++      var nav = [];
++      if (curPath) {
++        nav.push('<li><a href="#" class="dir-link" data-path="">↩ к папкам и дискам</a></li>');
++        if (parent !== null && parent !== undefined && normPath(parent) !== normPath(curPath)) {
++          nav.push('<li><a href="#" class="dir-link" data-path="' + escapeHtml(parent) + '">📁 .. (вверх)</a></li>');
++        }
++      }
+       var items = entries.map(function (e) {
+-        var icon = e.type === 'dir' ? '📁' : '🎬';
+-        var label = icon + ' ' + escapeHtml(e.name) +
++        if (e.type === 'dir') {
++          return '<li><a href="#" class="dir-link" data-path="' + escapeHtml(e.path) + '">📁 ' +
++            escapeHtml(e.name) + '</a></li>';
++        }
++        var dlUrl = fileDownloadUrl(e.path || e.name);
++        var icon = (e.media || e.id) ? '🎬 ' : '📄 ';
++        var label = icon + escapeHtml(e.name) +
+           (e.size ? ' <span class="muted">(' + humanSize(e.size) + ')</span>' : '');
+-        /* «На ТВ» умеем только для файлов из каталога: /play резолвит источник по id
+-           библиотеки (f_xxxx). Остальное — честная подсказка, а не кнопка, которая упадёт. */
++        var dlBtn = ' <a class="btn btn-sm" href="' + escapeHtml(dlUrl) + '" download="' +
++          escapeHtml(e.name) + '">скачать</a>';
+         var send = '';
+-        if (e.type !== 'dir' && e.id) {
++        if (e.media || e.id) {
++          var srcPayload = e.id
++            ? { type: 'file', id: e.id, path: e.path }
++            : { type: 'file', path: e.path };
+           send = ' <button class="btn btn-sm tv-send" data-send=\'' +
+-            escapeHtml(JSON.stringify({ type: 'file', id: e.id })) + '\'>на ТВ</button>';
+-        } else if (e.type !== 'dir' && e.media) {
+-          send = ' <span class="muted" title="файл ещё не в каталоге — нажмите «Пересканировать»">не в каталоге</span>';
++            escapeHtml(JSON.stringify(srcPayload)) + '\'>на ТВ</button>';
+         }
+-        return '<li><a href="#" data-path="' + escapeHtml(e.path) + '">' + label + '</a>' + send + '</li>';
++        return '<li><a class="file-dl-link" href="' + escapeHtml(dlUrl) + '" download="' +
++          escapeHtml(e.name) + '">' + label + '</a>' + dlBtn + send + '</li>';
+       });
+       var el = $('files-list');
+       if (!el) { return; }
+-      el.innerHTML = items.join('') ||
+-        '<li class="empty"><span class="big">🗀</span>пусто — укажите путь или разрешённые корни в конфиге</li>';
+-      var links = el.querySelectorAll('a');
++      var allItems = nav.concat(items);
++      el.innerHTML = allItems.join('') ||
++        '<li class="empty"><span class="big">🗀</span>папка пуста</li>';
++      var links = el.querySelectorAll('a.dir-link');
+       for (var i = 0; i < links.length; i++) {
+         links[i].onclick = function (ev) {
+           ev.preventDefault();
+           var a = ev.target.closest ? ev.target.closest('a') : ev.target;
+-          if (a) { loadFiles(a.getAttribute('data-path')); }
++          var nextPath = a ? a.getAttribute('data-path') : null;
++          if (nextPath !== null) { loadFiles(nextPath); }
+         };
+       }
+-    }).catch(function (e) { fail('не удалось получить список', e); });
++    }).catch(function (e) {
++      if (e && e.code === 'AUTH_FAILED') {
++        revealAuthPrompt();
++        var fl = $('files-list');
++        if (fl) {
++          fl.innerHTML = '<li class="empty">Нужен токен доступа — введите его в поле сверху</li>';
++        }
++        return;
++      }
++      fail('не удалось получить список', e);
++    });
+   }
+ 
+   function escapeHtml(s) {
+@@ -498,6 +592,8 @@
+     loadSchema();
+     loadTorrents();
+     loadRoots();
++    loadClientLog();
++    if (window.orc && window.orc.refreshTv) { window.orc.refreshTv(); }
+     var pathEl = $('path');
+     loadFiles(pathEl ? pathEl.value.trim() : '');
+     toast('Токен сохранён', 'ok');
+@@ -521,6 +617,33 @@
+     loadFiles(pathEl ? pathEl.value.trim() : '');
+   });
+ 
++  on('browse-up', 'click', function () {
++    var cur = state.currentPath || ($('path') ? $('path').value.trim() : '');
++    if (!cur) { loadFiles(''); return; }
++    var up = state.parentPath !== null && state.parentPath !== undefined
++      ? state.parentPath
++      : parentDir(cur);
++    loadFiles(up);
++  });
++
++  on('pin-root', 'click', function () {
++    var target = state.currentPath || ($('path') ? $('path').value.trim() : '');
++    if (!target) {
++      toast('Сначала откройте папку, которую хотите закрепить', 'warn');
++      return;
++    }
++    var list = state.roots ? state.roots.slice() : [];
++    var normTarget = normPath(target);
++    var exists = list.some(function (r) { return normPath(r) === normTarget; });
++    if (!exists) { list.push(target); }
++    var btn = $('pin-root');
++    busy(btn, api('/api/v1/config', { method: 'PUT', body: { files: { roots: list } } }))
++      .then(function (cfg) {
++        renderRoots(cfg);
++        toast('Папка закреплена', 'ok');
++      }, function (e) { fail('не удалось закрепить папку', e); });
++  });
++
+   /* ---- папки с фильмами (files.roots) ----
+      Раньше корни задавались только руками в config\orc.config.json. Без них скан
+      находил 0 файлов, у файлов не было id, /play их не находил, а «Главная» на ТВ
+@@ -541,12 +664,16 @@
+ 
+   function renderRoots(cfg) {
+     var roots = (cfg && cfg.files && cfg.files.roots) || [];
++    if (cfg && cfg.files && typeof cfg.files.restrictToRoots === 'boolean') {
++      state.restrictToRoots = cfg.files.restrictToRoots;
++    }
++    state.roots = roots.slice();
+     var el = $('roots');
+     if (el) { el.value = roots.join('\n'); }
+     var box = $('roots-status');
+     if (box) {
+-      box.innerHTML = '<li class="muted">разрешённых папок: ' + roots.length +
+-        (roots.length ? '' : ' — задайте путь и нажмите «Сохранить папки»') + '</li>';
++      box.innerHTML = '<li class="muted">закреплённых папок: ' + roots.length +
++        (roots.length ? '' : ' (можно открывать любую папку в поле выше)') + '</li>';
+     }
+     return roots;
+   }
+@@ -580,7 +707,10 @@
+     }, function (e) {
+       /* 401 — токен ещё не введён (или введён неверный): это не ошибка морды,
+          а обычное состояние первого запуска. Тост здесь только мешал бы. */
+-      if (e && e.code === 'AUTH_FAILED') { return null; }
++      if (e && e.code === 'AUTH_FAILED') {
++        revealAuthPrompt();
++        return null;
++      }
+       fail('не удалось прочитать конфиг', e);
+       return null;
+     });
+@@ -588,7 +718,7 @@
+ 
+   on('roots-save', 'click', function () {
+     var roots = rootsFromText($('roots') ? $('roots').value : '');
+-    if (!roots.length) {
++    if (!roots.length && state.restrictToRoots) {
+       toast('Укажите хотя бы одну папку с фильмами (например D:\\Movies)', 'warn');
+       return;
+     }
+@@ -598,7 +728,8 @@
+     busy(btn, api('/api/v1/config', { method: 'PUT', body: { files: { roots: roots } } }))
+       .then(function (cfg) {
+         renderRoots(cfg);
+-        toast('Папки сохранены — нажмите «Пересканировать»', 'ok');
++        loadFiles('');
++        toast(roots.length ? 'Папки сохранены' : 'Список закреплённых папок очищен', 'ok');
+       }, function (e) { fail('не удалось сохранить папки', e); });
+   });
+ 
+@@ -611,6 +742,29 @@
+     });
+   });
+ 
++  var scanPollGen = 0;
++  var scanPollTimer = null;
++
++  function pollScanJob(jobId, attempt, gen) {
++    if (!jobId || attempt > 40 || gen !== scanPollGen) { return; }
++    api('/api/v1/jobs/' + encodeURIComponent(jobId)).then(function (job) {
++      if (gen !== scanPollGen) { return; }
++      if (!job || (job.state !== 'running' && job.state !== 'queued')) {
++        if (job && job.state === 'done') {
++          var n = job.result && typeof job.result.files === 'number' ? job.result.files : null;
++          toast('Скан завершён' + (n !== null ? ': файлов ' + n : ''), 'ok');
++          var pathEl = $('path');
++          loadFiles(pathEl ? pathEl.value.trim() : '');
++          loadRoots();
++        } else if (job && job.state === 'failed') {
++          toast('Скан завершился с ошибкой: ' + (job.error || 'ошибка'), 'err');
++        }
++        return;
++      }
++      scanPollTimer = window.setTimeout(function () { pollScanJob(jobId, attempt + 1, gen); }, 350);
++    }, function () { /* игнорируем временный сбой опроса задачи */ });
++  }
++
+   on('scan', 'click', function () {
+     /* Пусто — значит сканируем сохранённые files.roots (их и правит блок выше).
+        Несохранённые строки из поля папок сюда не попадают: orc отклонит путь вне
+@@ -619,10 +773,30 @@
+     var roots = pathEl && pathEl.value.trim() ? [pathEl.value.trim()] : [];
+     var btn = $('scan');
+     busy(btn, api('/api/v1/library/scan', { method: 'POST', body: { roots: roots, mode: 'incremental' } }))
+-      .then(function (res) { toast('Задача запущена: ' + (res && res.jobId ? res.jobId : '—'), 'ok'); },
+-            function (e) { fail('не удалось запустить скан', e); });
++      .then(function (res) {
++        var jobId = res && res.jobId ? res.jobId : '';
++        toast('Задача запущена: ' + (jobId || '—'), 'ok');
++        if (jobId) {
++          if (scanPollTimer) { window.clearTimeout(scanPollTimer); scanPollTimer = null; }
++          scanPollGen += 1;
++          pollScanJob(jobId, 0, scanPollGen);
++        }
++      }, function (e) { fail('не удалось запустить скан', e); });
+   });
+ 
++  function bindEnter(inputId, btnId) {
++    on(inputId, 'keydown', function (ev) {
++      if (!ev || (ev.key !== 'Enter' && ev.keyCode !== 13)) { return; }
++      if (ev.preventDefault) { ev.preventDefault(); }
++      var b = $(btnId);
++      if (b && !b.disabled && typeof b.click === 'function') { b.click(); }
++      else if (b && !b.disabled && typeof b.onclick === 'function') { b.onclick(); }
++    });
++  }
++  bindEnter('magnet', 'add-magnet');
++  bindEnter('path', 'browse');
++  bindEnter('token', 'save-token');
++
+   var filterEl = $('torrent-filter');
+   if (filterEl) { filterEl.oninput = renderTorrents; }
+ 
+@@ -652,8 +826,16 @@
+     }
+     if (!sections.length) { return; }
+     var current = sections[0];
+-    for (i = 0; i < sections.length; i += 1) {
+-      if (sections[i].el.getBoundingClientRect().top - 100 <= 0) { current = sections[i]; }
++    var docEl = document.documentElement || document.body;
++    var atBottom = typeof window.innerHeight === 'number' && typeof window.scrollY === 'number' &&
++      docEl && docEl.scrollHeight > window.innerHeight &&
++      (window.innerHeight + window.scrollY >= docEl.scrollHeight - 4);
++    if (atBottom) {
++      current = sections[sections.length - 1];
++    } else {
++      for (i = 0; i < sections.length; i += 1) {
++        if (sections[i].el.getBoundingClientRect().top - 100 <= 0) { current = sections[i]; }
++      }
+     }
+     for (i = 0; i < sections.length; i += 1) {
+       if (sections[i].link === current.link) {
+@@ -681,12 +863,16 @@
+     buildTicker();
+     setInterval(buildTicker, 5000);
+     setInterval(loadHealth, 15000);
+-    loadSchema().then(function () { return loadTorrents(); });
++    loadSchema().then(function () { return loadTorrents(!token()); });
+     /* Живые цифры раздач: без периодического перезапроса панель навсегда
+        показывала снимок первого ответа (нули поднятия из БД), а тикер лишь
+        перерисовывал те же числа. Период как у ТВ — 3 с. */
+     setInterval(function () {
+       if (document.hidden === true) { return; }
++      state.torrentPollTick = (state.torrentPollTick + 1) % 5;
++      if ((state.torrserverDown || state.torrentErrorCode === 'UPSTREAM_DOWN') && state.torrentPollTick !== 0) {
++        return;
++      }
+       loadTorrents(true);
+     }, 3000);
+     loadRoots();
+diff --git a/web/index.html b/web/index.html
+index ca5b0cd..777e1ef 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -145,18 +145,20 @@
+           <div class="kicker">файлы</div>
+           <h3>Файлы на ПК</h3>
+         </div>
+-        <span class="aside">fs · roots</span>
++        <span class="aside">fs · любая папка</span>
+       </header>
+       <div class="row">
+-        <input id="path" type="text" placeholder="D:\Movies (пусто — разрешённые корни)" aria-label="Путь">
++        <input id="path" type="text" placeholder="C:\Users\Miia\Videos или D:\Movies (пусто — диски и папки)" aria-label="Путь">
+         <button id="browse" class="btn">Открыть</button>
++        <button id="browse-up" class="btn" title="Перейти на папку выше">Вверх</button>
++        <button id="pin-root" class="btn" title="Закрепить текущую папку в списке выше">Закрепить</button>
+         <button id="scan" class="btn">Пересканировать</button>
+       </div>
+-      <!-- Папки с фильмами: одна строка — один корень. Это и есть files.roots
+-           из конфига; без него скан находит 0 файлов, и на ТВ пустая «Главная». -->
+-      <label class="kicker" for="roots">папки с фильмами (по одной в строке)</label>
++      <!-- Закреплённые папки с фильмами: одна строка — одна папка. Просматривать,
++           скачивать и отправлять на ТВ можно файлы из любой папки ПК. -->
++      <label class="kicker" for="roots">закреплённые папки (по одной в строке)</label>
+       <textarea id="roots" rows="3" aria-label="Папки с фильмами"
+-        placeholder="D:\Movies&#10;E:\Films"></textarea>
++        placeholder="C:\Users\Miia\Videos&#10;D:\Movies"></textarea>
+       <div class="row">
+         <button id="roots-save" class="btn">Сохранить папки</button>
+         <button id="roots-check" class="btn">Проверить</button>
+diff --git a/web/style.css b/web/style.css
+index 7fc60b3..a051e14 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -481,6 +481,8 @@ kbd {
+ /* ---------- поля и кнопки ---------- */
+ 
+ .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
++#token, #magnet, #torrent-filter, #path { flex: 1 1 280px; max-width: 560px; min-width: 0; }
++.tv-box .row input[type="text"] { flex: 1 1 160px; min-width: 0; }
+ 
+ input[type="text"], input[type="password"], select {
+   padding: 9px 12px;
+@@ -846,7 +848,7 @@ ul.list a:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
+ }
+ 
+ .tv-track-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+-.tv-track-row select { flex: 1 1 150px; }
++.tv-track-row select { flex: 1 1 150px; min-width: 0; max-width: 100%; }
+ 
+ /* «Отправить на ТВ» — главное действие в списках. */
+ .tv-send { white-space: nowrap; }
+@@ -866,6 +868,7 @@ pre {
+   white-space: pre-wrap;
+   word-break: break-all;
+ }
++pre:empty { display: none; }
+ 
+ /* ---------- подвал ---------- */
+ 
+@@ -918,5 +921,8 @@ footer .ports { color: var(--gray); }
+   .sysbar { position: static; }
+   .hero { padding: 32px 0 20px; }
+   section > header h3 { font-size: 22px; }
++  .stats { grid-template-columns: repeat(2, 1fr); }
++  .stats .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
++  .row input[type="text"], .row input[type="password"] { flex: 1 1 100%; min-width: 0; max-width: 100%; }
+   .table-wrap { max-height: none; }
+ }
+diff --git a/web/tv.js b/web/tv.js
+index 5e6c703..bb5fd74 100644
+--- a/web/tv.js
++++ b/web/tv.js
+@@ -39,6 +39,14 @@
+     ['Цветные', ['red', 'green', 'yellow', 'blue']],
+     ['Цифры', ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']]
+   ];
++  var KEY_TITLES = {
++    play: 'Воспроизведение', pause: 'Пауза', stop: 'Стоп',
++    rew: 'Перемотка назад', ff: 'Перемотка вперёд',
++    'return': 'Назад', exit: 'Выход', menu: 'Меню', info: 'Инфо',
++    tools: 'Инструменты', home: 'Домой', chup: 'Канал вверх', chdown: 'Канал вниз',
++    red: 'Красная кнопка', green: 'Зелёная кнопка',
++    yellow: 'Жёлтая кнопка', blue: 'Синяя кнопка'
++  };
+ 
+   function $(id) { return document.getElementById(id); }
+ 
+@@ -103,11 +111,11 @@
+     });
+   }
+ 
+-  /* playSource(source) — «отправить на ТВ»: {type:'file',id} | {type:'torrent',hash,fileId}. */
++  /* playSource(source) — «отправить на ТВ»: {type:'file',id?,path?} | {type:'torrent',hash,fileId}. */
+   function playSource(source) {
+     if (!source) { return; }
+-    if (source.type === 'file' && !source.id) {
+-      fail(new Error('Файл не в каталоге: нажмите «Пересканировать» и повторите'));
++    if (source.type === 'file' && !source.id && !source.path) {
++      fail(new Error('Не указан идентификатор или путь к файлу'));
+       return;
+     }
+     var start = $('tv-from-start') && $('tv-from-start').checked ? 0 : null;
+@@ -236,7 +244,7 @@
+     } else {
+       if (now) {
+         now.innerHTML = '<span class="muted">Ничего не играет. «Отправить на ТВ» — кнопка в ' +
+-          'списках файлов и раздач ниже.</span>';
++          'списках файлов и раздач.</span>';
+       }
+       if (posEl) { posEl.textContent = '0:00'; }
+       if (durEl) { durEl.textContent = '0:00'; }
+@@ -297,21 +305,22 @@
+ 
+   /* ---- авто-повтор удержания: «листать» длинным нажатием, как на пульте ---- */
+ 
++  function clearRepeat() {
++    if (state.repeat) { window.clearInterval(state.repeat); state.repeat = null; }
++  }
++
+   function bindRepeat(node, fn) {
+     if (!node) { return; }
+     node.onmousedown = function () {
+-      if (state.repeat) { window.clearInterval(state.repeat); }
++      clearRepeat();
+       state.repeat = window.setInterval(function () { fn(); }, 300);
+     };
+-    var stop = function () {
+-      if (state.repeat) { window.clearInterval(state.repeat); state.repeat = null; }
+-    };
+-    node.onmouseup = stop;
+-    node.onmouseleave = stop;
+-    node.onblur = stop;
+-    node.onpointercancel = stop;
+-    node.ontouchcancel = stop;
+-    node.ontouchend = stop;
++    node.onmouseup = clearRepeat;
++    node.onmouseleave = clearRepeat;
++    node.onblur = clearRepeat;
++    node.onpointercancel = clearRepeat;
++    node.ontouchcancel = clearRepeat;
++    node.ontouchend = clearRepeat;
+   }
+ 
+   function buildPad() {
+@@ -342,8 +351,10 @@
+         h2 += '<div class="tv-keys-group">' + esc(KEY_GROUPS[g][0]) + '</div>';
+         var group = KEY_GROUPS[g][1];
+         for (i = 0; i < group.length; i += 1) {
+-          h2 += '<button class="tv-key" data-key="' + group[i] + '">' +
+-            esc(group[i]) + '</button>';
++          var kName = group[i];
++          var kTitle = KEY_TITLES[kName] || (/^\d$/.test(kName) ? ('Цифра ' + kName) : kName);
++          h2 += '<button class="tv-key" data-key="' + kName + '" title="' + esc(kTitle) +
++            '" aria-label="' + esc(kTitle) + '">' + esc(kName) + '</button>';
+         }
+       }
+       keys.innerHTML = h2;
+@@ -476,6 +487,19 @@
+         txt('tv-log', JSON.stringify(info, null, 2));
+       }, fail);
+     });
++
++    function bindEnter(inputId, btnId) {
++      on(inputId, 'keydown', function (ev) {
++        if (!ev || (ev.key !== 'Enter' && ev.keyCode !== 13)) { return; }
++        if (ev.preventDefault) { ev.preventDefault(); }
++        var b = $(btnId);
++        if (b && !b.disabled && typeof b.click === 'function') { b.click(); }
++        else if (b && !b.disabled && typeof b.onclick === 'function') { b.onclick(); }
++      });
++    }
++    bindEnter('tv-text', 'tv-text-send');
++    bindEnter('tv-app-id', 'tv-app-launch');
++    bindEnter('tv-url', 'tv-browser-open');
+   }
+ 
+   /* ---- клавиатура как пульт ----
+@@ -572,13 +596,18 @@
+       }
+     });
+     document.addEventListener('visibilitychange', function () {
+-      if (document.hidden === false && state.follow) { poll(false); }
++      if (document.hidden === true) { clearRepeat(); }
++      else if (document.hidden === false && state.follow) { poll(false); }
+     });
+   } else {
+     window.setInterval(bindSendButtons, 1500);
+     bindSendButtons();
+   }
++  if (window.addEventListener) {
++    window.addEventListener('blur', clearRepeat);
++  }
+ 
+-  /* Мост для морды: кнопки «отправить на ТВ» в списках. */
++  /* Мост для морды: кнопки «отправить на ТВ» в списках и немедленный опрос зеркала. */
+   orc.sendToTv = playSource;
++  orc.refreshTv = function () { return poll(true); };
+ }());

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { TVProfile } from './types.js';
 import { errBadRequest } from './types.js';
@@ -23,6 +24,7 @@ export interface OrcConfig {
   };
   files: {
     roots: string[];
+    restrictToRoots: boolean;
     extensions: string[];
     excludeGlobs: string[];
   };
@@ -81,9 +83,10 @@ const VALID_LOG_LEVELS = new Set<LogLevel>(['debug', 'info', 'warn', 'error']);
 
 export class ConfigManager {
   private cfg: OrcConfig;
+  private readonly persistPath: string | null;
 
   constructor(env: NodeJS.ProcessEnv = process.env) {
-    const port = parsePort(env.PORT, 3000);
+    const port = parsePort(env.PORT || env.ORC_API_PORT, 3000);
     const token = (env.ORC_AUTH_TOKEN || '').trim();
     const disabled =
       env.ORC_AUTH_DISABLED === 'false'
@@ -92,11 +95,16 @@ export class ConfigManager {
           ? true
           : token === '';
     const allowLanOnly = env.ORC_ALLOW_LAN_ONLY === 'true';
+    const restrictToRoots = env.ORC_RESTRICT_FILES_TO_ROOTS === 'true';
     const initialRoots = (env.ORC_FILES_ROOTS || '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-      .map((r) => path.resolve(r));
+      .map((r) => normalizeConfigPath(r));
+
+    const rawCfgPath = (env.ORC_CONFIG_PATH || '').trim();
+    this.persistPath =
+      rawCfgPath && rawCfgPath.toLowerCase() !== 'none' ? path.resolve(rawCfgPath) : null;
 
     this.cfg = {
       version: 1,
@@ -115,7 +123,24 @@ export class ConfigManager {
       },
       files: {
         roots: initialRoots,
-        extensions: ['.mkv', '.mp4', '.avi', '.ts', '.m4v', '.mov', '.webm'],
+        restrictToRoots,
+        extensions: [
+          '.mkv',
+          '.mp4',
+          '.avi',
+          '.ts',
+          '.m4v',
+          '.mov',
+          '.webm',
+          '.mpg',
+          '.mpeg',
+          '.m2ts',
+          '.mts',
+          '.wmv',
+          '.flv',
+          '.vob',
+          '.3gp',
+        ],
         excludeGlobs: ['.*', '@eaDir', '$RECYCLE.BIN', 'System Volume Information'],
       },
       catalog: {
@@ -168,6 +193,93 @@ export class ConfigManager {
         allowLanOnly,
       },
     };
+
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    if (!this.persistPath) {
+      return;
+    }
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.persistPath, 'utf8');
+    } catch {
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    } catch {
+      return;
+    }
+    if (!isRecord(parsed)) {
+      return;
+    }
+    const patch: Record<string, unknown> = {};
+    if (isRecord(parsed.files)) {
+      const filesPatch = { ...parsed.files };
+      if (Array.isArray(filesPatch.roots) && filesPatch.roots.length === 0 && !filesPatch.restrictToRoots) {
+        delete filesPatch.roots;
+      }
+      if (Object.keys(filesPatch).length > 0) {
+        patch.files = filesPatch;
+      }
+    }
+    if (isRecord(parsed.playback)) {
+      patch.playback = parsed.playback;
+    }
+    if (isRecord(parsed.log)) {
+      patch.log = parsed.log;
+    }
+    if (Object.keys(patch).length > 0) {
+      try {
+        const applied = this.applyPatch(patch);
+        this.cfg = applied.next;
+      } catch {
+        // Ignore malformed persisted user fields and keep defaults
+      }
+    }
+    if (isRecord(parsed.auth)) {
+      if (typeof parsed.auth.token === 'string' && parsed.auth.token.trim()) {
+        this.cfg.auth.token = parsed.auth.token.trim();
+      }
+      if (typeof parsed.auth.disabled === 'boolean') {
+        this.cfg.auth.disabled = parsed.auth.disabled;
+      }
+      if (typeof parsed.auth.allowLanOnly === 'boolean') {
+        this.cfg.auth.allowLanOnly = parsed.auth.allowLanOnly;
+      }
+    }
+  }
+
+  private saveToDisk(targetCfg: OrcConfig = this.cfg): void {
+    if (!this.persistPath) {
+      return;
+    }
+    const dir = path.dirname(this.persistPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const payload = {
+      version: targetCfg.version,
+      files: targetCfg.files,
+      playback: targetCfg.playback,
+      log: targetCfg.log,
+      auth: targetCfg.auth,
+    };
+    const tmpPath = `${this.persistPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.persistPath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch {
+        // Ignore cleanup failure after write/rename error
+      }
+      throw err;
+    }
   }
 
   public snapshot(): OrcConfig {
@@ -184,8 +296,11 @@ export class ConfigManager {
 
   public rotateToken(): string {
     const nextToken = crypto.randomBytes(24).toString('hex');
-    this.cfg.auth.token = nextToken;
-    this.cfg.auth.disabled = false;
+    const next = this.snapshot();
+    next.auth.token = nextToken;
+    next.auth.disabled = false;
+    this.saveToDisk(next);
+    this.cfg = next;
     return nextToken;
   }
 
@@ -224,6 +339,7 @@ export class ConfigManager {
       core: { ...c.core },
       files: {
         roots: [...c.files.roots],
+        restrictToRoots: c.files.restrictToRoots,
         extensions: [...c.files.extensions],
         excludeGlobs: [...c.files.excludeGlobs],
       },
@@ -254,6 +370,20 @@ export class ConfigManager {
     filesChanged: boolean;
     playbackChanged: boolean;
   } {
+    const applied = this.applyPatch(patch);
+    this.saveToDisk(applied.next);
+    this.cfg = applied.next;
+    return {
+      filesChanged: applied.filesChanged,
+      playbackChanged: applied.playbackChanged,
+    };
+  }
+
+  private applyPatch(patch: Record<string, unknown>): {
+    next: OrcConfig;
+    filesChanged: boolean;
+    playbackChanged: boolean;
+  } {
     const allowedTop = new Set(['files', 'playback', 'log']);
     for (const key of Object.keys(patch)) {
       if (!allowedTop.has(key)) {
@@ -269,6 +399,10 @@ export class ConfigManager {
       if (!isRecord(patch.files)) {
         throw errBadRequest('files должен быть объектом');
       }
+      if ('restrictToRoots' in patch.files) {
+        next.files.restrictToRoots = Boolean(patch.files.restrictToRoots);
+        filesChanged = true;
+      }
       if ('roots' in patch.files) {
         if (!Array.isArray(patch.files.roots)) {
           throw errBadRequest('files.roots должен быть массивом путей');
@@ -281,21 +415,34 @@ export class ConfigManager {
             return item.trim();
           })
           .filter(Boolean);
-        if (cleaned.length === 0) {
-          throw errBadRequest('files.roots не может быть пустым — иначе «полка» станет недоступной');
+        if (cleaned.length === 0 && next.files.restrictToRoots) {
+          throw errBadRequest('files.roots не может быть пустым при включённом ограничении корней');
         }
-        next.files.roots = Array.from(new Set(cleaned.map((p) => path.resolve(p))));
+        next.files.roots = Array.from(new Set(cleaned.map((p) => normalizeConfigPath(p))));
         filesChanged = true;
       }
-      if (Array.isArray(patch.files.extensions) && patch.files.extensions.length > 0) {
-        next.files.extensions = patch.files.extensions
-          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-          .map((s) => (s.startsWith('.') ? s.toLowerCase() : `.${s.toLowerCase()}`));
+      if ('extensions' in patch.files) {
+        if (!Array.isArray(patch.files.extensions)) {
+          throw errBadRequest('files.extensions должен быть массивом расширений');
+        }
+        const exts = Array.from(
+          new Set(
+            patch.files.extensions
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().toLowerCase())
+              .map((s) => (s.startsWith('.') ? s : `.${s}`))
+              .filter((s) => s.length > 1),
+          ),
+        );
+        if (exts.length === 0) {
+          throw errBadRequest('files.extensions не может быть пустым');
+        }
+        next.files.extensions = exts;
         filesChanged = true;
       }
       if (Array.isArray(patch.files.excludeGlobs)) {
-        next.files.excludeGlobs = patch.files.excludeGlobs.filter(
-          (s): s is string => typeof s === 'string',
+        next.files.excludeGlobs = Array.from(
+          new Set(patch.files.excludeGlobs.filter((s): s is string => typeof s === 'string')),
         );
         filesChanged = true;
       }
@@ -355,14 +502,19 @@ export class ConfigManager {
       }
     }
 
-    this.cfg = next;
-    return { filesChanged, playbackChanged };
+    return { next, filesChanged, playbackChanged };
   }
 }
 
 function parsePort(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : fallback;
+}
+
+function normalizeConfigPath(raw: string): string {
+  const trimmed = raw.trim();
+  const normalized = /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+  return path.resolve(normalized);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -39,7 +39,7 @@
       paint();
     }
 
-    function paint() {
+    function paint(focusIdx) {
       if (!container) { return; }
       ORC.ui.clear(container);
       nodes = [];
@@ -76,11 +76,16 @@
         }
       };
       ORC.focus.push(group);
-      ORC.focus.focusFirst();
+      if (focusIdx && focusIdx > 0 && focusIdx < nodes.length) {
+        ORC.focus.focusNode(nodes[focusIdx]);
+      } else {
+        ORC.focus.focusFirst();
+      }
     }
 
     function load(nextPage) {
       page = nextPage || 1;
+      var prevCount = page > 1 ? items.length : 0;
       var gen = ++loadGen;
       ORC.ui.spinner(true);
       return ORC.api.catalog(kind().id, page).then(function (res) {
@@ -89,7 +94,7 @@
         var list = res && res.length !== undefined ? res : (res && res.items) || [];
         items = page > 1 ? items.concat(list) : list;
         note = '';
-        paint();
+        paint(prevCount);
       }).catch(function (err) {
         ORC.ui.spinner(false);
         if (!alive || gen !== loadGen) { return; }

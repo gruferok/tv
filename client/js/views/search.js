@@ -179,8 +179,13 @@
       refresh: function () { if (query) { return doSearch(); } return null; },
       onKey: function (code) {
         var C = ORC.keys.CODES;
-        if (code === C.LEFT) { tabIndex = (tabIndex + TABS.length - 1) % TABS.length; render(document.getElementById('layer-view')); return true; }
-        if (code === C.RIGHT) { tabIndex = (tabIndex + 1) % TABS.length; render(document.getElementById('layer-view')); return true; }
+        if (code === C.LEFT || code === C.RIGHT) {
+          tabIndex = code === C.LEFT
+            ? (tabIndex + TABS.length - 1) % TABS.length
+            : (tabIndex + 1) % TABS.length;
+          if (query) { doSearch(); } else { render(document.getElementById('layer-view')); }
+          return true;
+        }
         if (code === C.GREEN) { askQuery(); return true; }
         return false;
       }
